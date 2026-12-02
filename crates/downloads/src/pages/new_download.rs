@@ -14,20 +14,19 @@ mod url_rule;
 use duplicate::DuplicateHint;
 use fluxdown_ui_components::toast;
 use hints::HintAutofill;
-use probe::LinkProbe;
+use probe::{LinkProbe, RenameEdit};
 
 use std::{
     cell::Cell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
     sync::Arc,
     time::Duration,
 };
 
-use super::download_name::DownloadName;
 use crate::{
     components::{
-        selection_bar::{batch_link_info_text, save_task_info},
+        selection_bar::{batch_link_info_text, save_task_info, task_info_header},
         threads_risk::threads_risk_callout,
     },
     controller::{
@@ -45,8 +44,8 @@ use crate::{
             ProxyChoice, SubfolderError, THREAD_PRESETS, ThreadChoice, UA_PRESET_CUSTOM,
             UA_PRESET_DEFAULT, UA_PRESETS, UrlEntry, append_entries, build_requests, capture_entry,
             captured_referrer, check_subfolder, checksum_spec, compose_request, custom_segments,
-            detect_ua_preset, manual_proxy_url, parse_entries, parse_input, suggested_subfolder,
-            ua_preset_keys, ua_preset_value,
+            detect_ua_preset, manual_proxy_url, parse_entries, parse_manual_input,
+            retain_literal_urls, suggested_subfolder, ua_preset_keys, ua_preset_value,
         },
         save_dir_category::{
             CategoryMode, NewDownloadCategory, category_mode_preference, category_options,
@@ -56,6 +55,7 @@ use crate::{
             CategorySaveDirHistory, read_category_save_dir_history, read_save_dir_history,
             record_category_save_dir, record_save_dir, save_dir_choices,
         },
+        url_range::UrlRangeExpansion,
     },
     strings::NewDownloadStrings,
     submission::{
@@ -66,8 +66,8 @@ use fluxdown_protocol::{
     AgentSnapshot, CloudDevice, LinkDeviceInfo, PendingCaptureDto, QueueDto, SiteAuthCredentialDto,
 };
 use fluxdown_ui_components::{
-    ControlExt as _, FluxIcon, IconControlExt as _, check_row, field_error, field_hint,
-    field_label, form, form_field, form_gap, form_row, input_with_action, option_group, option_row,
+    ControlExt as _, FluxIcon, IconControlExt as _, field_error, field_hint, field_label, form,
+    form_field, form_gap, form_row, input_with_action, option_group, option_row, tooltip_view,
 };
 use fluxdown_ui_i18n::Translator;
 use fluxdown_ui_theme::active_theme;
@@ -98,8 +98,6 @@ const HEADER_NAME_WIDTH: f32 = 168.;
 const SITE_AUTH_LOOKUP_DEBOUNCE: Duration = Duration::from_millis(250);
 /// 保存目录历史下拉的最大高度（超出滚动）。
 const SAVE_DIR_MENU_MAX_HEIGHT: f32 = 320.;
-/// 链接输入框随内容自增高的上限（行，含软换行）；默认一行，超出后框内滚动。与 Web 同值。
-const URLS_MAX_ROWS: usize = 10;
 
 /// 队列下拉候选（显示名由表单按内置队列本地化）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -331,6 +329,9 @@ pub struct NewDownloadView {
     on_submit: NewDownloadSubmit,
     urls: Entity<TextareaState>,
     entries: Vec<UrlEntry>,
+    ranges: UrlRangeExpansion,
+    /// 可能被误识别成模板的外部链接（捕获、TXT 或拖入），只按字面提交。
+    literal_urls: HashSet<String>,
     /// 尚未确认 / 忽略的外部捕获；按 URL 与链接行对应。
     captures: Vec<PendingCaptureDto>,
     save_dir: Entity<InputState>,
@@ -339,7 +340,7 @@ pub struct NewDownloadView {
     threads: ThreadChoice,
     custom_threads: Entity<InputState>,
     rename: Entity<InputState>,
-    download_name: DownloadName,
+    rename_edit: RenameEdit,
     advanced_open: bool,
     http_user: Entity<InputState>,
     http_password: Entity<InputState>,
@@ -403,7 +404,6 @@ impl NewDownloadView {
         let strings = NewDownloadStrings::from_translator(translator.read(cx));
         let urls = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(1, URLS_MAX_ROWS)
                 .default_value(context.initial_urls.join("\n"))
                 .placeholder(strings.url_placeholder.clone())
         });
@@ -453,10 +453,16 @@ impl NewDownloadView {
             context.initial_category_mode.as_deref(),
             &context.category_options,
         );
+        let literal_urls = context
+            .initial_urls
+            .iter()
+            .filter(|url| url.contains('['))
+            .cloned()
+            .collect();
         let mut this = Self {
             threads: ThreadChoice::from_segments(context.segments),
             rename,
-            download_name: DownloadName::default(),
+            rename_edit: RenameEdit::Automatic(SharedString::default()),
             http_user: Self::input(strings.http_auth_user.clone(), window, cx),
             referrer: Self::input(strings.referrer_placeholder.clone(), window, cx),
             referrer_filled: None,
@@ -464,7 +470,7 @@ impl NewDownloadView {
             custom_proxy: Self::input(strings.proxy_placeholder.clone(), window, cx),
             user_agent: Self::input(strings.user_agent_desc.clone(), window, cx),
             checksum: Self::input(strings.checksum_placeholder.clone(), window, cx),
-            probe: LinkProbe::new(strings.rename_placeholder.clone()),
+            probe: LinkProbe::new(),
             duplicate_hint: DuplicateHint::new(duplicate_scope),
             strings,
             translator: translator.clone(),
@@ -476,6 +482,8 @@ impl NewDownloadView {
             on_submit,
             urls,
             entries: Vec::new(),
+            ranges: UrlRangeExpansion::default(),
+            literal_urls,
             captures: Vec::new(),
             save_dir,
             use_subfolder: false,
@@ -552,7 +560,6 @@ impl NewDownloadView {
             &self.save_dir,
             &self.remote_save_dir,
             &self.custom_threads,
-            &self.rename,
             &self.referrer,
         ] {
             cx.subscribe_in(
@@ -580,15 +587,15 @@ impl NewDownloadView {
             },
         )
         .detach();
-        // 重命名框是自动分类的预测输入之一；探测预填走 `set_value`（不发 Change），由探测同步处理。
+        // Programmatic suggestions use `set_value`, which does not emit Change.
         cx.subscribe_in(
             &self.rename,
             window,
-            |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::Change = event {
-                    this.sync_category(window, cx);
-                    this.sync_duplicate_hint(window, cx);
-                }
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.rename_changed(window, cx),
+                InputEvent::Blur => this.rename_blurred(window, cx),
+                InputEvent::PressEnter { shift: false, .. } => this.submit(false, None, window, cx),
+                _ => {}
             },
         )
         .detach();
@@ -623,14 +630,11 @@ impl NewDownloadView {
 
     /// 按当前语言重设全部输入框占位（打开表单时语言可能尚未从偏好恢复）。
     fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 占位随探测结果：探测名只作提示，语言切换时不能把它重置回默认文案。
-        let rename_placeholder = self.rename_placeholder();
-        self.probe.set_placeholder(rename_placeholder.clone());
         let strings = &self.strings;
         let inputs = [
             (&self.save_dir, &strings.save_dir_placeholder),
             (&self.custom_threads, &strings.threads_custom_hint),
-            (&self.rename, &rename_placeholder),
+            (&self.rename, &strings.rename_placeholder),
             (&self.http_user, &strings.http_auth_user),
             (&self.http_password, &strings.http_auth_password),
             (&self.custom_proxy, &strings.proxy_placeholder),
@@ -662,8 +666,11 @@ impl NewDownloadView {
     }
 
     fn refresh_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let parsed = parse_input(&self.urls.read(cx).value(), false);
+        let value = self.urls.read(cx).value();
+        retain_literal_urls(&value, &mut self.literal_urls);
+        let parsed = parse_manual_input(&value, &self.literal_urls);
         self.entries = parsed.entries;
+        self.ranges = parsed.ranges;
         self.sync_site_auth(window, cx);
         self.sync_referrer(&parsed.hints.referrer, window, cx);
         self.sync_hints(parsed.hints, window, cx);
@@ -712,11 +719,19 @@ impl NewDownloadView {
             self.save_dir
                 .update(cx, |input, cx| input.set_value(save_dir, window, cx));
         }
+        // 已存在的同 URL 行也将用于确认这一捕获。
+        self.literal_urls.extend(
+            fresh
+                .iter()
+                .filter(|capture| capture.url.contains('['))
+                .map(|capture| capture.url.clone()),
+        );
         let text = append_entries(
             &current,
             fresh
                 .iter()
                 .map(|capture| capture_entry(&capture.url, &capture.file_name)),
+            &mut self.literal_urls,
         );
         self.urls
             .update(cx, |input, cx| input.set_value(text, window, cx));
@@ -733,6 +748,7 @@ impl NewDownloadView {
                 url,
                 ..UrlEntry::default()
             }),
+            &mut self.literal_urls,
         );
         if text == current.trim_end() {
             return;
@@ -941,6 +957,7 @@ impl NewDownloadView {
             || self.preview_gate.is_active()
             || self.manifest.is_some()
             || self.entries.is_empty()
+            || self.ranges.limit_exceeded
         {
             return false;
         }
@@ -1381,7 +1398,7 @@ impl NewDownloadView {
     }
 
     fn pick_torrent_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking {
+        if self.picking || self.ranges.limit_exceeded {
             return;
         }
         self.picking = true;
@@ -1404,7 +1421,7 @@ impl NewDownloadView {
             let Ok(()) = this.update_in(cx, |this, window, cx| {
                 this.picking = false;
                 cx.notify();
-                if paths.is_empty() {
+                if paths.is_empty() || this.ranges.limit_exceeded {
                     return;
                 }
                 let options = TorrentFileOptions {
@@ -1480,7 +1497,11 @@ impl NewDownloadView {
                     return;
                 }
                 let count = imported.len();
-                let merged = append_entries(&this.urls.read(cx).value(), imported);
+                let merged = append_entries(
+                    &this.urls.read(cx).value(),
+                    imported,
+                    &mut this.literal_urls,
+                );
                 this.urls
                     .update(cx, |input, cx| input.set_value(merged, window, cx));
                 this.refresh_entries(window, cx);
@@ -1826,17 +1847,9 @@ impl NewDownloadView {
 
     /// 链接：标签行右侧显示已识别条数；多行输入下方是种子 / 文本导入入口。
     fn render_urls(&self, cx: &mut Context<Self>) -> Div {
-        let theme = active_theme(cx);
-        let spacing = theme.tokens().spacing;
+        let spacing = active_theme(cx).tokens().spacing;
         let count = self.entries.len();
         let has_text = !self.urls.read(cx).value().trim().is_empty();
-        let url_box = {
-            let tokens = theme.tokens();
-            Textarea::new(&self.urls)
-                .w_full()
-                .text_size(tokens.typography.sm.size)
-                .line_height(tokens.typography.sm.line_height)
-        };
         v_flex()
             .w_full()
             .gap(spacing.xs + spacing.xxs)
@@ -1849,10 +1862,37 @@ impl NewDownloadView {
                         this.child(field_hint(self.strings.format_url_count(count), cx))
                     }),
             )
-            .child(url_box)
-            .when(has_text && count == 0, |this| {
-                this.child(field_error(self.strings.no_valid_url.clone(), cx))
+            .child(Self::textarea(&self.urls, px(72.), 3., cx))
+            .child(field_hint(self.strings.url_range_hint.clone(), cx))
+            .when(self.ranges.limit_exceeded, |this| {
+                this.child(field_error(self.strings.url_range_limit.clone(), cx))
             })
+            .children(self.ranges.preview.map(|(first, last)| {
+                v_flex().w_full().min_w_0().children(
+                    std::iter::once(first)
+                        .chain((last != first).then_some(last))
+                        .enumerate()
+                        .filter_map(|(position, index)| {
+                            let url = SharedString::from(self.entries.get(index)?.url.clone());
+                            Some(
+                                field_hint(url.clone(), cx)
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis_middle()
+                                    .id(("url-range-preview", position))
+                                    .tooltip(move |window, cx| {
+                                        tooltip_view(url.clone(), window, cx)
+                                    }),
+                            )
+                        }),
+                )
+            }))
+            .when(
+                has_text && count == 0 && !self.ranges.limit_exceeded,
+                |this| this.child(field_error(self.strings.no_valid_url.clone(), cx)),
+            )
             .children(self.render_probe_status(cx))
             .children(self.render_duplicate_hint(cx))
             .when(!self.captures.is_empty() && !self.is_remote(), |this| {
@@ -1867,7 +1907,9 @@ impl NewDownloadView {
                             .icon(FluxIcon::FolderOpen)
                             .label(self.strings.open_torrent.clone())
                             .control(cx)
-                            .disabled(self.picking || self.is_remote())
+                            .disabled(
+                                self.picking || self.is_remote() || self.ranges.limit_exceeded,
+                            )
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.pick_torrent_files(window, cx);
                             })),
@@ -2185,34 +2227,9 @@ impl NewDownloadView {
         if self.is_batch() {
             return None;
         }
-        let this = cx.weak_entity();
-        let auto = check_row(
-            "new-download-auto-name",
-            self.download_name.is_auto(),
-            self.strings.name_auto.clone(),
-            move |checked, window, cx| {
-                let Ok(()) = this.update(cx, |this, cx| {
-                    this.set_auto_name(checked, window, cx);
-                }) else {
-                    return;
-                };
-            },
-            cx,
-        )
-        .flex_none();
         Some(form_field(
             self.strings.rename.clone(),
-            h_flex()
-                .w_full()
-                .gap(active_theme(cx).tokens().spacing.sm)
-                .child(
-                    Input::new(&self.rename)
-                        .control(cx)
-                        .flex_1()
-                        .min_w_0()
-                        .disabled(self.download_name.is_auto()),
-                )
-                .child(auto),
+            Input::new(&self.rename).control(cx).w_full().min_w_0(),
             None,
             cx,
         ))
@@ -2616,7 +2633,9 @@ impl NewDownloadView {
                                 .read(cx)
                                 .text("taskInfoExportFailed")
                                 .to_owned();
-                            save_task_info(batch_link_info_text(&this.entries), failed, window, cx);
+                            let header = task_info_header(this.translator.read(cx));
+                            let text = batch_link_info_text(header, &this.entries);
+                            save_task_info(text, failed, window, cx);
                         })),
                 )
             })

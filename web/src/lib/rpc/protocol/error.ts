@@ -65,6 +65,7 @@ export type ErrorReason =
   | 'taskFilesNotDeleted'
   | 'taskFileClearPending'
   | 'browserRequestRequired'
+  | 'taskRestartTimeout'
   | 'rssImageProxyUnverifiable'
   | 'pairingCodeInvalid'
   | 'pairingSessionExpired'
@@ -103,7 +104,19 @@ export type ErrorReason =
   | 'referralAlreadyUsed'
   | 'referralPlanExcluded'
   | 'referralCodeTaken'
+  | 'assistantQuotaExceeded'
+  | 'assistantConfirmExpired'
+  | 'assistantSessionLimit'
+  | 'cloudThemeInvalid'
+  | 'cloudThemeUnchanged'
+  | 'cloudThemePendingLimit'
+  | 'cloudThemeNameTaken'
+  | 'cloudThemeTooSimilar'
   | 'subscriptionConflict'
+  | 'syncInvalidHeaders'
+  | 'syncCredentialRequired'
+  | 'syncFeatureMissing'
+  | 'storageUnavailable'
   | 'unknown';
 
 /** Safe plugin diagnostics mirrored from `fluxdown_protocol::PluginFailureDetail`. */

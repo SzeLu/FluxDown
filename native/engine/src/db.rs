@@ -20,6 +20,8 @@ pub use bt_guard::{
     BtGuardEventQuery, BtGuardEventRow, BtGuardLedgerRow, BtGuardPrune, BtGuardStrikeRow,
 };
 
+const RSS_TASK_REMOVED: &str = "task_removed";
+
 #[derive(Error, Debug)]
 pub enum DbError {
     #[error("database error: {0}")]
@@ -49,17 +51,90 @@ pub enum ConfigPatchError {
     InvalidStoredRevision(String),
 }
 
+// Keep deletion/restart and resume on the same task-ID-scoped checkpoint predicate.
+macro_rules! resume_checkpoint_sql {
+    ($id:literal) => {
+        concat!(
+            "CASE WHEN EXISTS (SELECT 1 FROM task_segments WHERE task_id = ",
+            $id,
+            ")
+               OR EXISTS (SELECT 1 FROM ed2k_blocks WHERE task_id = ",
+            $id,
+            ")
+               OR EXISTS (SELECT 1 FROM config WHERE key IN
+                   ('hls_resume_' || ",
+            $id,
+            ", 'hls_audio_resume_' || ",
+            $id,
+            "))
+             THEN 1 ELSE 0 END"
+        )
+    };
+}
+
+macro_rules! select_cleanup_tasks {
+    ($where_clause:literal) => {
+        concat!(
+            "SELECT id, save_dir, file_name, url, status, downloaded_bytes,
+                    exists_decision, file_missing, http_partial_name, audio_partial_name, audio_output_name, ",
+            resume_checkpoint_sql!("tasks.id"),
+            " AS has_checkpoint FROM tasks ",
+            $where_clause
+        )
+    };
+}
+
 /// [`Db::load_deletion_facts`] 的结果：批量删除决定逐任务删哪些文件所需的全部库内事实。
 #[derive(Debug, Default)]
-pub struct DeletionFacts {
-    /// 任务 → 「文件已存在」决定原值（'' / rename / overwrite / skip）；缺失 = 任务不存在。
-    pub exists_decisions: HashMap<String, String>,
-    /// 带独立音轨（`audio_url` 非空）的任务。
-    pub has_audio_url: HashSet<String>,
+pub(crate) struct DeletionFacts {
+    pub tasks: Vec<DeletionTask>,
     /// 任务 → 已登记的衍生产物文件名。
     pub artifacts: HashMap<String, Vec<String>>,
-    /// `(save_dir, file_name)` → 把该名字登记为自己 `file_name` 的全部任务 id。
-    pub file_owners: HashMap<(String, String), Vec<String>>,
+    /// Directory → registered filename → all task IDs that claim it.
+    pub file_owners: HashMap<String, HashMap<String, Vec<String>>>,
+}
+
+/// 同一条数据库记录中的路径、运行状态与归属，不能分开读取。
+#[derive(Debug)]
+pub(crate) struct DeletionTask {
+    pub task_id: String,
+    pub save_dir: String,
+    pub file_name: String,
+    pub url: String,
+    pub status: i32,
+    pub downloaded_bytes: i64,
+    pub has_checkpoint: bool,
+    pub file_clear_state: FileClearState,
+    pub unowned_path: bool,
+    pub http_partial_name: String,
+    pub audio_partial_name: String,
+    pub audio_output_name: String,
+}
+
+impl DeletionTask {
+    fn from_row(row: AnyRow) -> Result<Self, sqlx::Error> {
+        let decision: String = row.try_get("exists_decision")?;
+        let http_partial_name = row.try_get("http_partial_name")?;
+        Ok(Self {
+            task_id: row.try_get("id")?,
+            save_dir: row.try_get("save_dir")?,
+            file_name: row.try_get("file_name")?,
+            url: row.try_get("url")?,
+            status: row.try_get("status")?,
+            downloaded_bytes: row.try_get("downloaded_bytes")?,
+            has_checkpoint: row.try_get::<i32, _>("has_checkpoint")? != 0,
+            file_clear_state: match row.try_get::<i32, _>("file_missing")? {
+                2 => FileClearState::Cleared,
+                3 => FileClearState::Pending,
+                4 => FileClearState::RestartPending,
+                _ => FileClearState::None,
+            },
+            unowned_path: crate::file_exists::ExistsDecision::from_db(&decision).has_unowned_path(),
+            http_partial_name,
+            audio_partial_name: row.try_get("audio_partial_name")?,
+            audio_output_name: row.try_get("audio_output_name")?,
+        })
+    }
 }
 
 /// 一条 `DELETE FROM config WHERE key IN (...)` 覆盖的任务数（每任务 5 个键，
@@ -127,6 +202,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     orig_etag TEXT NOT NULL DEFAULT '',
     orig_last_modified TEXT NOT NULL DEFAULT '',
     audio_url TEXT NOT NULL DEFAULT '',
+    http_partial_name TEXT NOT NULL DEFAULT '',
+    audio_partial_name TEXT NOT NULL DEFAULT '',
+    audio_output_name TEXT NOT NULL DEFAULT '',
     file_missing INTEGER NOT NULL DEFAULT 0,
     file_hash TEXT NOT NULL DEFAULT '',
     range_verified INTEGER NOT NULL DEFAULT 1,
@@ -219,6 +297,7 @@ CREATE TABLE IF NOT EXISTS task_groups (
     name TEXT NOT NULL,
     source_url TEXT NOT NULL DEFAULT '',
     save_dir TEXT NOT NULL DEFAULT '',
+    base_dir TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS link_devices (
@@ -439,6 +518,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     orig_etag TEXT NOT NULL DEFAULT '',
     orig_last_modified TEXT NOT NULL DEFAULT '',
     audio_url TEXT NOT NULL DEFAULT '',
+    http_partial_name TEXT NOT NULL DEFAULT '',
+    audio_partial_name TEXT NOT NULL DEFAULT '',
+    audio_output_name TEXT NOT NULL DEFAULT '',
     file_missing INTEGER NOT NULL DEFAULT 0,
     file_hash TEXT NOT NULL DEFAULT '',
     range_verified INTEGER NOT NULL DEFAULT 1,
@@ -531,6 +613,7 @@ CREATE TABLE IF NOT EXISTS task_groups (
     name TEXT NOT NULL,
     source_url TEXT NOT NULL DEFAULT '',
     save_dir TEXT NOT NULL DEFAULT '',
+    base_dir TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS link_devices (
@@ -996,6 +1079,17 @@ fn group_from_row(row: &AnyRow) -> Result<GroupInfo, sqlx::Error> {
     })
 }
 
+/// 任务组的目录事实（[`Db::load_group_dir_facts`]），供删除成员后的空目录清理使用。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupDirFacts {
+    pub group_id: String,
+    pub name: String,
+    /// 组根目录。
+    pub save_dir: String,
+    /// 组根推导前的基础目录（用户选的 / 分类或归档结果）；空 = 旧版组。
+    pub base_dir: String,
+}
+
 /// [`Db::fission_into_group`] 的单个兄弟任务描述（清单中母任务之外的条目）。
 #[derive(Debug, Clone, Default)]
 pub struct GroupSiblingSpec {
@@ -1018,6 +1112,8 @@ pub struct FissionSpec {
     pub group_id: String,
     pub group_name: String,
     pub group_save_dir: String,
+    /// 组根推导前的基础目录（见 [`GroupDirFacts::base_dir`]）。
+    pub group_base_dir: String,
     pub group_source_url: String,
     pub mother_task_id: String,
     pub mother_resolver_item: String,
@@ -1413,6 +1509,14 @@ impl Db {
         Ok(db)
     }
 
+    /// 关闭连接池并等待所有连接释放（所有 clone 共享同一连接池）。
+    ///
+    /// 之后任何查询都会失败。用于需要立即释放数据库文件句柄的场景：Windows 上
+    /// 仅 `drop` 时连接异步关闭，紧接着删除数据目录会撞 `ERROR_SHARING_VIOLATION`。
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+
     /// 获取本机文件租约；PostgreSQL 还会在 schema 初始化前获取全局 advisory lock。
     pub async fn connect_exclusive(
         url: &str,
@@ -1620,6 +1724,14 @@ impl Db {
             .await?;
         self.add_column_if_missing("tasks", "audio_url", "TEXT NOT NULL DEFAULT ''")
             .await?;
+        for column in [
+            "http_partial_name",
+            "audio_partial_name",
+            "audio_output_name",
+        ] {
+            self.add_column_if_missing("tasks", column, "TEXT NOT NULL DEFAULT ''")
+                .await?;
+        }
         // 任务请求上下文（cookies/referrer/extra_headers JSON）持久化：resume
         // 时恢复鉴权上下文。鉴权站点（cookie+token 双因子的 fnOS、带
         // Authorization 的私有服务）没有它们 resume 必然 4xx。
@@ -1688,6 +1800,9 @@ impl Db {
         // 多文件任务组：group_id 关联 task_groups.id（空 = 不属于任何组）；
         // resolver_item 为二段解析标识（不透明字符串，专用 getter，不进 TaskInfo）。
         self.add_column_if_missing("tasks", "group_id", "TEXT NOT NULL DEFAULT ''")
+            .await?;
+        // 组根推导前的基础目录：空目录清理止于此;旧组为空,回退按组名判定组根归属。
+        self.add_column_if_missing("task_groups", "base_dir", "TEXT NOT NULL DEFAULT ''")
             .await?;
         self.add_column_if_missing("tasks", "resolver_item", "TEXT NOT NULL DEFAULT ''")
             .await?;
@@ -2259,7 +2374,7 @@ impl Db {
     ///
     /// 一条语句内聚合 + 写入（主键前缀索引，≤ 512 行），不把段行搬进内存；
     /// `segments_epoch` 守卫使被新 spawn 夺权后的旧下载器 0 行生效。与
-    /// `restart_task` 的 `delete_segments`（同事务删段 + 进度归零）并发时不得
+    /// `delete_segments`（同事务删段 + 进度归零）并发时不得
     /// 出现「读到删前段和、写在归零之后」：SQLite 单语句天然原子；pg 读已提交
     /// 下子查询快照早于行锁，故先 `FOR UPDATE` 锁任务行，再以锁后的新快照聚合。
     pub async fn sync_task_progress_from_segments(
@@ -2493,7 +2608,8 @@ impl Db {
             "UPDATE tasks SET status = 0, file_missing = 4, downloaded_bytes = 0, total_bytes = 0,
                  src_cdn_bytes = 0, src_proxy_bytes = 0, src_nic_bytes = 0,
                  error_message = '', completed_at = '', file_hash = '', exists_decision = '',
-                 orig_etag = '', orig_last_modified = '', range_verified = 1
+                 orig_etag = '', orig_last_modified = '', range_verified = 1,
+                 http_partial_name = '', audio_partial_name = '', audio_output_name = ''
              WHERE id = $1 AND status = 3 AND file_missing IN (1, 2)",
         )
         .bind(id)
@@ -3093,28 +3209,6 @@ impl Db {
         Ok(())
     }
 
-    pub(crate) async fn rename_task_output(
-        &self,
-        task_id: &str,
-        file_name: &str,
-        companion: Option<(&Path, &Path)>,
-    ) -> Result<(), DbError> {
-        let Some((old, new)) = companion else {
-            return self
-                .set_task_file_name_with_source(task_id, file_name, false)
-                .await;
-        };
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("UPDATE tasks SET file_name = $1, name_inferred = 0 WHERE id = $2")
-            .bind(file_name)
-            .bind(task_id)
-            .execute(&mut *tx)
-            .await?;
-        Self::rename_registered_artifact(&mut tx, task_id, old, new).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
     pub(crate) async fn rename_registered_artifact(
         tx: &mut sqlx::Transaction<'_, Any>,
         task_id: &str,
@@ -3135,6 +3229,42 @@ impl Db {
             .execute(&mut **tx)
             .await?;
         }
+        Ok(())
+    }
+
+    pub(crate) async fn rename_task_outputs(
+        &self,
+        task: &str,
+        name: &str,
+        partial: Option<(&str, &str)>,
+        audio: Option<(&str, &str)>,
+        audio_partial: Option<(&str, &str)>,
+    ) -> Result<(), DbError> {
+        let (old_partial, new_partial) = partial.unzip();
+        let (old_audio, new_audio) = audio.unzip();
+        let (old_audio_partial, new_audio_partial) = audio_partial.unzip();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE tasks SET file_name = $1, name_inferred = 0, exists_decision = '',
+                 http_partial_name = CASE WHEN http_partial_name = $2 THEN $3 ELSE http_partial_name END,
+                 audio_output_name = CASE WHEN audio_output_name = $4 THEN $5 ELSE audio_output_name END,
+                 audio_partial_name = CASE WHEN audio_partial_name = $6 THEN $7 ELSE audio_partial_name END
+             WHERE id = $8",
+        )
+        .bind(name)
+        .bind(old_partial)
+        .bind(new_partial)
+        .bind(old_audio)
+        .bind(new_audio)
+        .bind(old_audio_partial)
+        .bind(new_audio_partial)
+        .bind(task)
+        .execute(&mut *tx)
+        .await?;
+        if let Some((old, new)) = audio {
+            Self::rename_registered_artifact(&mut tx, task, Path::new(old), Path::new(new)).await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -3273,6 +3403,25 @@ impl Db {
         Ok(results)
     }
 
+    /// Only paused/failed tasks may be stopped by partial-only cleanup.
+    pub(crate) async fn unfinished_cleanup_ids(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<String>, DbError> {
+        let mut eligible = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(500) {
+            let placeholders = numbered_placeholders(chunk.len());
+            let sql =
+                format!("SELECT id FROM tasks WHERE status IN (2, 4) AND id IN ({placeholders})");
+            let mut query = sqlx::query_scalar::<Any, String>(AssertSqlSafe(sql));
+            for id in chunk {
+                query = query.bind(id.as_str());
+            }
+            eligible.extend(query.fetch_all(&self.pool).await?);
+        }
+        Ok(eligible)
+    }
+
     /// Recheck detached scan results before the actor removes task records.
     pub async fn unexpectedly_missing_task_ids(
         &self,
@@ -3298,6 +3447,23 @@ impl Db {
 
     /// 删除任务及其 RSS 回链，返回状态/回链实际改变的订阅源 ID（去重）。
     pub async fn delete_task(&self, id: &str) -> Result<Vec<String>, DbError> {
+        self.delete_task_with_rss_reason(id, RSS_TASK_REMOVED).await
+    }
+
+    #[cfg(feature = "bt")]
+    pub(crate) async fn delete_duplicate_torrent_task(
+        &self,
+        id: &str,
+    ) -> Result<Vec<String>, DbError> {
+        self.delete_task_with_rss_reason(id, "duplicate_torrent")
+            .await
+    }
+
+    async fn delete_task_with_rss_reason(
+        &self,
+        id: &str,
+        reason: &str,
+    ) -> Result<Vec<String>, DbError> {
         // RAII 事务：任何 `?` 提前返回时 Drop 自动 ROLLBACK，不会泄漏事务。
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM task_segments WHERE task_id = $1")
@@ -3326,10 +3492,13 @@ impl Db {
         // 已下载条目变为已读，而非 New：否则下一轮抓取会自动重新派发。
         // 已忽略/过滤等状态原样保留，只清除无效任务回链；与任务删除同事务。
         let mut affected_sources: Vec<String> = sqlx::query_scalar(
-            "UPDATE rss_items SET status = CASE WHEN status = $1 THEN $2 ELSE status END, task_id = '' WHERE task_id = $3 RETURNING source_id",
+            "UPDATE rss_items SET status = CASE WHEN status = $1 THEN $2 ELSE status END, \
+             reason = CASE WHEN status = $1 THEN $3 ELSE reason END, \
+             task_id = '' WHERE task_id = $4 RETURNING source_id",
         )
         .bind(RssItemStatus::Downloaded.as_i32())
         .bind(RssItemStatus::Ignored.as_i32())
+        .bind(reason)
         .bind(id)
         .fetch_all(&mut *tx)
         .await?;
@@ -3392,7 +3561,9 @@ impl Db {
                 query.execute(&mut *tx).await?;
             }
             let rss_sql = format!(
-                "UPDATE rss_items SET status = CASE WHEN status = {downloaded} THEN {ignored} ELSE status END, task_id = '' WHERE task_id IN ({placeholders}) RETURNING source_id",
+                "UPDATE rss_items SET status = CASE WHEN status = {downloaded} THEN {ignored} ELSE status END, \
+                 reason = CASE WHEN status = {downloaded} THEN '{RSS_TASK_REMOVED}' ELSE reason END, \
+                 task_id = '' WHERE task_id IN ({placeholders}) RETURNING source_id",
                 downloaded = RssItemStatus::Downloaded.as_i32(),
                 ignored = RssItemStatus::Ignored.as_i32(),
             );
@@ -3471,37 +3642,91 @@ impl Db {
         Ok(rows)
     }
 
+    pub(crate) async fn record_http_partial(&self, task: &str, name: &str) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE tasks SET http_partial_name = $1, downloaded_bytes = 0,
+                 src_cdn_bytes = 0, src_proxy_bytes = 0, src_nic_bytes = 0 WHERE id = $2",
+        )
+        .bind(name)
+        .bind(task)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn record_audio_partial(&self, task: &str, name: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE tasks SET audio_partial_name = $1 WHERE id = $2")
+            .bind(name)
+            .bind(task)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn record_audio_output(&self, task: &str, name: &str) -> Result<(), DbError> {
+        let result = sqlx::query(
+            "UPDATE tasks SET audio_partial_name = '', audio_output_name = $1 WHERE id = $2",
+        )
+        .bind(name)
+        .bind(task)
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(sqlx::Error::RowNotFound.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn audio_partial_name(&self, task: &str) -> Result<String, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT audio_partial_name FROM tasks WHERE id = $1")
+                .bind(task)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    pub(crate) async fn audio_output_name(&self, task: &str) -> Result<String, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT audio_output_name FROM tasks WHERE id = $1")
+                .bind(task)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Read the path and evidence for named-file cleanup from one database snapshot.
+    pub(crate) async fn load_cleanup_task(
+        &self,
+        id: &str,
+    ) -> Result<Option<DeletionTask>, DbError> {
+        let row = sqlx::query(select_cleanup_tasks!("WHERE id = $1"))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(DeletionTask::from_row).transpose()?)
+    }
+
     /// 批量删除前一次读出整批任务的删除上下文，替代逐任务查询
     /// （`get_exists_decision` / `load_audio_url` / `load_task_artifacts` /
     /// `list_task_ids_by_file`）。
     ///
-    /// `save_dirs` 是批内任务涉及的保存目录：`file_owners` 只覆盖这些目录下登记的产物名，
-    /// 足以回答「某目录下某名字还归不归批外任务」。
-    pub async fn load_deletion_facts(
+    /// 产物名归属索引只覆盖这些任务实际所在的保存目录。
+    pub(crate) async fn load_deletion_facts(
         &self,
         ids: &[String],
-        save_dirs: &[String],
     ) -> Result<DeletionFacts, DbError> {
         const CHUNK: usize = 500;
         let mut facts = DeletionFacts::default();
         for chunk in ids.chunks(CHUNK) {
             let placeholders = numbered_placeholders(chunk.len());
-            let sql = format!(
-                "SELECT id, exists_decision, audio_url FROM tasks WHERE id IN ({placeholders})"
-            );
+            let sql = format!(select_cleanup_tasks!("WHERE id IN ({})"), placeholders);
             let mut query = sqlx::query(AssertSqlSafe(sql));
             for id in chunk {
                 query = query.bind(id.as_str());
             }
             for row in query.fetch_all(&self.pool).await? {
-                let id: String = row.try_get("id")?;
-                let audio_url: String = row.try_get("audio_url")?;
-                if !audio_url.is_empty() {
-                    facts.has_audio_url.insert(id.clone());
-                }
-                facts
-                    .exists_decisions
-                    .insert(id, row.try_get("exists_decision")?);
+                facts.tasks.push(DeletionTask::from_row(row)?);
             }
 
             let sql = format!(
@@ -3519,27 +3744,44 @@ impl Db {
                     .push(row.try_get("file_name")?);
             }
         }
+        let mut save_dirs: Vec<_> = facts
+            .tasks
+            .iter()
+            .map(|task| task.save_dir.as_str())
+            .collect();
+        save_dirs.sort_unstable();
+        save_dirs.dedup();
         for chunk in save_dirs.chunks(CHUNK) {
             let placeholders = numbered_placeholders(chunk.len());
             // Cleared and restart-pending rows retain historical names, not file claims.
             let sql = format!(
-                "SELECT id, save_dir, file_name FROM tasks WHERE save_dir IN ({placeholders})
-                 AND file_missing NOT IN (2, 4)
+                "SELECT id, save_dir, file_name, audio_partial_name, audio_output_name,
+                        CASE WHEN status <> 3 THEN http_partial_name ELSE '' END AS http_partial_name
+                 FROM tasks WHERE save_dir IN ({placeholders}) AND file_missing NOT IN (2, 4)
                  UNION ALL
-                 SELECT tasks.id, tasks.save_dir, task_artifacts.file_name FROM task_artifacts
-                 JOIN tasks ON tasks.id = task_artifacts.task_id
+                 SELECT tasks.id, tasks.save_dir, task_artifacts.file_name, '', '', ''
+                 FROM task_artifacts JOIN tasks ON tasks.id = task_artifacts.task_id
                  WHERE tasks.save_dir IN ({placeholders}) AND tasks.file_missing NOT IN (2, 4)"
             );
             let mut query = sqlx::query(AssertSqlSafe(sql));
             for dir in chunk {
-                query = query.bind(dir.as_str());
+                query = query.bind(*dir);
             }
             for row in query.fetch_all(&self.pool).await? {
-                facts
-                    .file_owners
-                    .entry((row.try_get("save_dir")?, row.try_get("file_name")?))
-                    .or_default()
-                    .push(row.try_get("id")?);
+                let save_dir: String = row.try_get("save_dir")?;
+                let id: String = row.try_get("id")?;
+                let owners = facts.file_owners.entry(save_dir).or_default();
+                for column in [
+                    "file_name",
+                    "audio_partial_name",
+                    "audio_output_name",
+                    "http_partial_name",
+                ] {
+                    let name: String = row.try_get(column)?;
+                    if !name.is_empty() {
+                        owners.entry(name).or_default().push(id.clone());
+                    }
+                }
             }
         }
         Ok(facts)
@@ -3695,6 +3937,35 @@ impl Db {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Check for task-bound progress or a reserved single-stream partial, even
+    /// if the writer stopped before saving its first byte.
+    pub(crate) async fn has_resume_checkpoint(&self, task_id: &str) -> Result<bool, DbError> {
+        let found: i32 = sqlx::query_scalar(concat!(
+            "SELECT CASE WHEN EXISTS (
+                 SELECT 1 FROM tasks WHERE id = $1 AND status <> 3 AND file_missing NOT IN (2, 4)
+                   AND http_partial_name = file_name || $2
+             ) THEN 1 ELSE ",
+            resume_checkpoint_sql!("$1"),
+            " END"
+        ))
+        .bind(task_id)
+        .bind(crate::downloader::TEMP_EXT)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(found != 0)
+    }
+
+    pub(crate) async fn has_segment_checkpoint(&self, task_id: &str) -> Result<bool, DbError> {
+        let found: i32 = sqlx::query_scalar(
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM task_segments WHERE task_id = $1)
+             THEN 1 ELSE 0 END",
+        )
+        .bind(task_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(found != 0)
     }
 
     pub async fn load_segments(&self, task_id: &str) -> Result<Vec<SegmentInfo>, DbError> {
@@ -4173,6 +4444,18 @@ impl Db {
         Ok(lease)
     }
 
+    /// CDN 加速网络关闭：抹掉待上传样本与未确认租约（值已为空时不写）。
+    pub async fn discard_cdn_reports(&self) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE config SET value = '' \
+             WHERE key IN ('cdn_pending_reports', 'cdn_report_lease') AND value <> ''",
+        )
+        .execute(&self.pool)
+        .await?;
+        self.cdn_lease_known_empty.store(true, Ordering::Release);
+        Ok(())
+    }
+
     /// Delete a config entry by key.
     pub async fn delete_config(&self, key: &str) -> Result<(), DbError> {
         sqlx::query("DELETE FROM config WHERE key = $1")
@@ -4244,8 +4527,13 @@ impl Db {
         file_name: &str,
     ) -> Result<Vec<String>, DbError> {
         let rows = sqlx::query(
-            "SELECT id FROM tasks WHERE save_dir = $1 AND file_name = $2
-             AND file_missing NOT IN (2, 4)",
+            "SELECT id FROM tasks WHERE save_dir = $1 AND file_missing NOT IN (2, 4)
+             AND (file_name = $2 OR audio_output_name = $2 OR audio_partial_name = $2
+                  OR (status <> 3 AND http_partial_name = $2))
+             UNION
+             SELECT tasks.id FROM task_artifacts JOIN tasks ON tasks.id = task_artifacts.task_id
+             WHERE tasks.save_dir = $1 AND tasks.file_missing NOT IN (2, 4)
+               AND task_artifacts.file_name = $2",
         )
         .bind(save_dir)
         .bind(file_name)
@@ -4316,6 +4604,8 @@ impl Db {
             // 多 CDN 节点并发下载（实验性）：默认关；节点上限 0=自动（按文件
             // 大小/并发推导），1..=8 手动。
             ("cdn_multi_enabled", "0"),
+            // CDN 加速网络（众包测速上报 + 云端推荐节点）：默认开，可在设置关闭。
+            ("cdn_crowd_enabled", "1"),
             ("cdn_max_nodes", "0"),
             ("multi_nic_enabled", "0"),
             ("max_concurrent_tasks", "5"),
@@ -4354,6 +4644,7 @@ impl Db {
             ("proxy_password", ""),
             ("proxy_no_list", ""),
             ("global_user_agent", ""),
+            (crate::site_request_headers::KEY, ""),
             // 本机 API 服务器（axum，见 native/api）：探活 / 脚本接管 /
             // aria2 兼容 / 管理 API。仅监听 127.0.0.1；token 为空表示
             // 接管/aria2 端点不鉴权（仍受自定义请求头门禁 + 下载确认弹框
@@ -4425,6 +4716,10 @@ impl Db {
             ("ed2k_nodes_dat_count", "0"),
             ("ed2k_nodes_dat_updated_at", "0"),
         ]);
+        // 数据纪元：建库时生成一次（已存在则保留），换库 / 重置数据目录后自然不同；
+        // 云同步把观察基线绑定到它，纪元变化时按新设备合并、不推墓碑。
+        let data_epoch = uuid::Uuid::new_v4().simple().to_string();
+        defaults.push(("data_epoch", data_epoch.as_str()));
         // 同一事务写入，避免首次启动中断后只留下 BT 范围的一个边界。
         let mut transaction = self.pool.begin().await?;
         for (key, value) in &defaults {
@@ -5450,6 +5745,7 @@ impl Db {
 
     /// 插入任务组行。`created_at` 内部生成（Unix 秒字符串），与
     /// [`Self::insert_task_with_tls_policy`] 惯例一致，不暴露给调用方。
+    /// `base_dir` 是组根推导前的基础目录（见 [`GroupDirFacts::base_dir`]）。
     ///
     /// # Examples
     ///
@@ -5457,7 +5753,8 @@ impl Db {
     /// # async fn run() -> Result<(), fluxdown_engine::db::DbError> {
     /// use fluxdown_engine::db::Db;
     /// let db = Db::connect("sqlite::memory:").await?;
-    /// db.insert_group("g1", "我的相册", "https://pan.example.com/s/x", "/tmp/我的相册").await?;
+    /// db.insert_group("g1", "我的相册", "https://pan.example.com/s/x", "/tmp/我的相册", "/tmp")
+    ///     .await?;
     /// assert_eq!(db.load_all_groups().await?.len(), 1);
     /// # Ok(())
     /// # }
@@ -5468,18 +5765,37 @@ impl Db {
         name: &str,
         source_url: &str,
         save_dir: &str,
+        base_dir: &str,
     ) -> Result<(), DbError> {
         sqlx::query(
-            "INSERT INTO task_groups (id, name, source_url, save_dir, created_at) VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO task_groups (id, name, source_url, save_dir, base_dir, created_at) VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(id)
         .bind(name)
         .bind(source_url)
         .bind(save_dir)
+        .bind(base_dir)
         .bind(chrono_now())
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// 全部任务组的目录事实（删除成员后的空目录清理用）。
+    pub async fn load_group_dir_facts(&self) -> Result<Vec<GroupDirFacts>, DbError> {
+        let rows = sqlx::query("SELECT id, name, save_dir, base_dir FROM task_groups")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut facts = Vec::with_capacity(rows.len());
+        for row in &rows {
+            facts.push(GroupDirFacts {
+                group_id: row.try_get("id")?,
+                name: row.try_get("name")?,
+                save_dir: row.try_get("save_dir")?,
+                base_dir: row.try_get("base_dir")?,
+            });
+        }
+        Ok(facts)
     }
 
     /// 全部任务组，按创建时间倒序（新建的组排前面，与 [`Self::load_all_tasks`]
@@ -5730,12 +6046,13 @@ impl Db {
 
         let now = chrono_now();
         sqlx::query(
-            "INSERT INTO task_groups (id, name, source_url, save_dir, created_at) VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO task_groups (id, name, source_url, save_dir, base_dir, created_at) VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(&spec.group_id)
         .bind(&spec.group_name)
         .bind(&spec.group_source_url)
         .bind(&spec.group_save_dir)
+        .bind(&spec.group_base_dir)
         .bind(&now)
         .execute(&mut *tx)
         .await?;
@@ -6714,7 +7031,7 @@ mod tests {
     /// `remove_dir_all` 会静默失败——残留目录曾在 temp 累积 1400+ 个，且是
     /// 历史 flaky（陈旧库被继承）的根因，必须先 close 再删。
     async fn close_test_db(db: &Db, dir: std::path::PathBuf) {
-        db.pool.close().await;
+        db.close().await;
 
         if let Err(error) = std::fs::remove_dir_all(dir)
             && error.kind() != std::io::ErrorKind::NotFound
@@ -7414,6 +7731,7 @@ mod tests {
             "我的相册",
             "https://pan.example.com/s/x",
             "/tmp/我的相册",
+            "/tmp",
         )
         .await
         .expect("insert group");
@@ -7595,7 +7913,7 @@ mod tests {
     async fn set_task_group_and_resolver_item_roundtrip() {
         let (db, dir) = open_test_db().await;
         insert_task(&db, "t1").await;
-        db.insert_group("g1", "组", "", "/tmp/g1")
+        db.insert_group("g1", "组", "", "/tmp/g1", "/tmp")
             .await
             .expect("insert group");
         db.set_task_group("t1", "g1").await.expect("set group");
@@ -7619,7 +7937,7 @@ mod tests {
     #[tokio::test]
     async fn group_member_ids_orders_by_queue_order() {
         let (db, dir) = open_test_db().await;
-        db.insert_group("g1", "组", "", "/tmp/g1")
+        db.insert_group("g1", "组", "", "/tmp/g1", "/tmp")
             .await
             .expect("insert group");
         insert_task(&db, "second").await;
@@ -7638,10 +7956,10 @@ mod tests {
     #[tokio::test]
     async fn gc_empty_groups_deletes_orphan_group_rows_only() {
         let (db, dir) = open_test_db().await;
-        db.insert_group("empty", "空组", "", "/tmp/empty")
+        db.insert_group("empty", "空组", "", "/tmp/empty", "/tmp")
             .await
             .expect("insert empty group");
-        db.insert_group("populated", "有成员组", "", "/tmp/populated")
+        db.insert_group("populated", "有成员组", "", "/tmp/populated", "/tmp")
             .await
             .expect("insert populated group");
         insert_task(&db, "member").await;
@@ -7727,6 +8045,7 @@ mod tests {
             group_id: "g1".to_string(),
             group_name: "我的相册".to_string(),
             group_save_dir: "/tmp/我的相册".to_string(),
+            group_base_dir: "/tmp".to_string(),
             group_source_url: "https://pan.example.com/s/x".to_string(),
             mother_task_id: "mother".to_string(),
             mother_resolver_item: "f1".to_string(),
@@ -9161,14 +9480,14 @@ mod tests {
         }
     }
 
-    /// PostgreSQL 冒烟（需要本地 pg 实例）：
-    /// `PG_TEST_URL=postgres://postgres:pw@localhost/postgres \
-    ///  cargo test -p fluxdown_engine -- --ignored pg_smoke`
+    /// PostgreSQL 冒烟（仅在一次性测试库串行执行；使用同一 schema）：
+    /// `PG_TEST_URL=postgres://localhost/fluxdown_smoke_disposable \
+    ///  cargo test -p fluxdown_engine --lib pg_smoke -- --ignored --test-threads=1`
     #[tokio::test]
     #[ignore = "requires a running PostgreSQL instance (set PG_TEST_URL)"]
     async fn pg_smoke_roundtrip() {
         let url = std::env::var("PG_TEST_URL")
-            .unwrap_or_else(|_| "postgres://postgres:pw@localhost/postgres".to_owned());
+            .expect("set PG_TEST_URL to a disposable PostgreSQL database");
         let db = Db::connect(&url).await.expect("connect pg");
         let id = format!("pg-smoke-{}", std::process::id());
         // 清理上次残留（幂等）。
@@ -9202,6 +9521,7 @@ mod tests {
             .expect("present");
         assert_eq!(task.total_bytes, 5_000_000_000);
         assert_eq!(task.downloaded_bytes, 3_000_000_000, "GREATEST 钳制生效");
+        assert!(!db.has_resume_checkpoint(&id).await.expect("no checkpoint"));
 
         // 分段 + 配置 upsert。
         db.insert_segments(
@@ -9213,6 +9533,36 @@ mod tests {
         let segs = db.load_segments(&id).await.expect("load segs");
         assert_eq!(segs.len(), 2);
         assert_eq!(segs[1].end_byte, 4_999_999_999);
+        assert!(
+            db.has_resume_checkpoint(&id)
+                .await
+                .expect("resume checkpoint")
+        );
+        assert!(
+            db.has_segment_checkpoint(&id)
+                .await
+                .expect("segment checkpoint")
+        );
+        db.record_audio_partial(&id, "big.audio.m4a.fdownloading")
+            .await
+            .expect("register audio partial");
+        let facts = db
+            .load_deletion_facts(std::slice::from_ref(&id))
+            .await
+            .expect("deletion facts");
+        let [task] = facts.tasks.as_slice() else {
+            panic!("expected one task in deletion facts");
+        };
+        assert!(task.has_checkpoint);
+        assert_eq!(task.audio_partial_name, "big.audio.m4a.fdownloading");
+        assert!(facts.file_owners["/tmp"][&task.audio_partial_name].contains(&id));
+        db.update_task_status(&id, 2, "").await.expect("pause task");
+        assert_eq!(
+            db.unfinished_cleanup_ids(std::slice::from_ref(&id))
+                .await
+                .expect("cleanup eligibility"),
+            std::slice::from_ref(&id)
+        );
         db.set_config("pg_smoke_key", "v1").await.expect("set");
         db.set_config("pg_smoke_key", "v2").await.expect("upsert");
         assert_eq!(
@@ -9250,6 +9600,73 @@ mod tests {
             .is_empty()
         );
         db.delete_config("pg_smoke_key").await.expect("clean cfg");
+    }
+
+    #[tokio::test]
+    async fn task_file_ownership_upgrade_sqlite() -> Result<(), DbError> {
+        let db = Db::connect_uninitialized("sqlite::memory:").await?;
+        task_file_ownership_upgrade(&db, SQLITE_SCHEMA).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an empty, disposable PostgreSQL database (set PG_OWNERSHIP_UPGRADE_URL)"]
+    async fn pg_ownership_upgrade() -> anyhow::Result<()> {
+        let url = std::env::var("PG_OWNERSHIP_UPGRADE_URL")?;
+        anyhow::ensure!(url.starts_with("postgres://") || url.starts_with("postgresql://"));
+        let db = Db::connect_uninitialized(&url).await?;
+        let empty: i32 =
+            sqlx::query_scalar("SELECT CASE WHEN to_regclass('tasks') IS NULL THEN 1 ELSE 0 END")
+                .fetch_one(&db.pool)
+                .await?;
+        anyhow::ensure!(
+            empty == 1,
+            "ownership upgrade requires a fresh disposable database"
+        );
+        task_file_ownership_upgrade(&db, POSTGRES_SCHEMA).await?;
+        Ok(())
+    }
+
+    async fn task_file_ownership_upgrade(db: &Db, schema: &str) -> Result<(), DbError> {
+        let legacy = [
+            "http_partial_name",
+            "audio_partial_name",
+            "audio_output_name",
+        ]
+        .into_iter()
+        .fold(schema.to_owned(), |ddl, name| {
+            ddl.replace(&format!("    {name} TEXT NOT NULL DEFAULT '',\n"), "")
+        });
+        sqlx::raw_sql(AssertSqlSafe(legacy))
+            .execute(&db.pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO tasks (id, url, file_name, save_dir, status, created_at)
+             VALUES ('legacy-audio', 'https://example.com/v.mpd', 'v.mp4', '/tmp', 3, '1')",
+        )
+        .execute(&db.pool)
+        .await?;
+        db.init_schema().await?;
+        let id = "legacy-audio";
+        let task = db
+            .load_cleanup_task(id)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)?;
+        assert_eq!((task.file_name.as_str(), task.status), ("v.mp4", 3));
+        assert!(task.http_partial_name.is_empty());
+        assert!(task.audio_partial_name.is_empty());
+        assert!(
+            task.audio_output_name.is_empty(),
+            "upgrade must not guess ownership"
+        );
+        db.record_audio_output(id, "v.audio.m4a").await?;
+        let ids = [id.to_owned()];
+        let facts = db.load_deletion_facts(&ids).await?;
+        assert_eq!(
+            facts.file_owners["/tmp"]["v.audio.m4a"].as_slice(),
+            ids.as_slice()
+        );
+        db.delete_task(id).await?;
+        Ok(())
     }
 
     #[tokio::test]
@@ -9318,7 +9735,7 @@ mod tests {
     #[ignore = "requires a running PostgreSQL instance (set PG_TEST_URL)"]
     async fn pg_smoke_bt_guard_roundtrip() {
         let url = std::env::var("PG_TEST_URL")
-            .unwrap_or_else(|_| "postgres://postgres:pw@localhost/postgres".to_owned());
+            .expect("set PG_TEST_URL to a disposable PostgreSQL database");
         let db = Db::connect(&url).await.expect("connect pg");
         let tag = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -10746,7 +11163,14 @@ mod tests {
         let reopened = Db::open(&dir).await.expect("reopen");
         reopened.init_default_config("/tmp").await.expect("restart");
         let after = reopened.get_all_config().await.expect("config");
-        for key in ["bt_port_start", "bt_port_end", "ed2k_listen_port"] {
+        // 端口与数据纪元都只在建库时生成，重启不得改变。
+        assert!(!config["data_epoch"].is_empty());
+        for key in [
+            "bt_port_start",
+            "bt_port_end",
+            "ed2k_listen_port",
+            "data_epoch",
+        ] {
             assert_eq!(config.get(key), after.get(key), "{key} changed on restart");
         }
         close_test_db(&reopened, dir).await;

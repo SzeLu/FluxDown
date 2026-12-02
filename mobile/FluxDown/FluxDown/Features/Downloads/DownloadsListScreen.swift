@@ -333,7 +333,7 @@ struct DownloadsListScreen: View {
                         tone: .warning,
                         systemImage: FluxSymbol.offline,
                         slim: true,
-                        action: chrome.link == .failed ? BannerAction(title: L("mobileRetry")) { switchHost(container.host, force: true) } : nil
+                        action: chrome.link == .failed ? BannerAction(title: L("mobileRetry"), handler: retryCurrentHost) : nil
                     )
                     .bannerRow()
                 }
@@ -445,11 +445,11 @@ struct DownloadsListScreen: View {
                 #endif
                 Button(L("copyUrl"), systemImage: FluxSymbol.copy) { copySelectedLinks() }
                     .disabled(model.selection.isEmpty)
-                Button(L("exportTaskInfoTxt"), systemImage: "square.and.arrow.down") {
+                Button(L("exportTaskInfoTxt"), systemImage: "doc.text") {
                     let rows = TaskInfoRow.selected(
                         local: model.selectedTasks(), remote: model.selectedRemoteTasks(), visibleIds: model.list.visibleIds
                     )
-                    if !rows.isEmpty { taskInfoExport = TaskInfoDocument(rows) }
+                    if !rows.isEmpty { taskInfoExport = TaskInfoDocument(rows, labels: .localized) }
                 }
                 .disabled(!caps.canExport)
             }
@@ -468,13 +468,14 @@ struct DownloadsListScreen: View {
         HostTitleMenuItems(status: linkStatus)
     }
 
-    /// 切换主机（toast：切换中 / 已切换 / 失败原因）；`force` = 重连当前主机。
-    private func switchHost(_ ref: HostRef, force: Bool = false) {
-        guard !container.isSwitching, force || ref.id != container.host.id else { return }
+    /// 重试当前主机，不改变下次启动要恢复的手动选择。
+    private func retryCurrentHost() {
+        guard !container.isSwitching else { return }
+        let ref = container.host
         let name = ref.localizedName
         toasts.show(text: L("mobileHostSwitching", ["name": name]), tone: .info, systemImage: FluxSymbol.remoteHost)
         Task {
-            switch await container.switchHost(ref) {
+            switch await container.switchHost(ref, remember: false, forceReconnect: true) {
             case .success:
                 toasts.show(text: L("mobileHostSwitched", ["name": name]), tone: .success, systemImage: FluxSymbol.done)
             case let .failure(error):
@@ -617,18 +618,28 @@ nonisolated struct TaskInfoRow {
     }
 }
 
+nonisolated struct TaskInfoLabels {
+    let name: String
+    let url: String
+    let size: String
+
+    @MainActor static var localized: Self {
+        Self(name: L("taskInfoColumnName"), url: L("taskInfoColumnUrl"), size: L("taskInfoColumnSize"))
+    }
+}
+
 nonisolated struct TaskInfoDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.plainText] }
     let data: Data
 
-    init(_ rows: [TaskInfoRow]) {
+    init(_ rows: [TaskInfoRow], labels: TaskInfoLabels) {
         func cell(_ value: String) -> String {
             value.replacingOccurrences(of: "\\", with: "\\\\")
                 .replacingOccurrences(of: "\t", with: "\\t")
                 .replacingOccurrences(of: "\r", with: "\\r")
                 .replacingOccurrences(of: "\n", with: "\\n")
         }
-        var text = "Name\tURL\tSize (bytes)"
+        var text = "\(cell(labels.name))\t\(cell(labels.url))\t\(cell(labels.size))"
         for row in rows {
             let url = row.url.lowercased().hasPrefix("torrent-file://") ? "" : row.url
             let size = row.size.map { String($0) } ?? ""

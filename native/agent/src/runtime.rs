@@ -16,7 +16,7 @@ use crate::event_hub::AgentEventHub;
 use crate::gateway::{GatewayService, GatewayShell, load_or_create_bearer};
 use crate::lifecycle::Lifecycle;
 use crate::power::PowerService;
-use crate::server_mode::{ServerHandle, ServerHandleParts, ServerRuntime, TokenSeed};
+use crate::server_mode::{ServerHandle, ServerHandleParts, ServerRuntime, SetupGate, TokenSeed};
 use crate::shell::{ShellHost, ShellServices, ShellState};
 use crate::startup_failure::{StartupError, StartupReport};
 use crate::state::{AgentState, StateError, StateStore};
@@ -364,13 +364,19 @@ async fn run_agent(
         (config, switches, token)
     };
     let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
-    let bootstrap = server_config.map(|config| ServerBootstrap {
-        seed: TokenSeed {
-            preset: config.token.clone(),
-            force: config.token_force,
-        },
-        ready: ready_tx,
+    let setup_gate = server_config.as_ref().map(|config| {
+        Arc::new(SetupGate::new(store.data_dir()).with_copy(config.setup_code_copy.clone()))
     });
+    let bootstrap = server_config
+        .zip(setup_gate.clone())
+        .map(|(config, setup_gate)| ServerBootstrap {
+            seed: TokenSeed {
+                preset: config.token.clone(),
+                force: config.token_force,
+            },
+            ready: ready_tx,
+            setup_gate,
+        });
     let readiness_task = tokio::spawn(await_daemon_ready(DaemonReadiness {
         daemon: daemon.clone(),
         state: shared_state.clone(),
@@ -431,12 +437,16 @@ async fn run_agent(
     } else {
         // NMH 需要实时速度（扩展弹窗）：自持一个任务事件泵，与网关的泵互不依赖。
         let task_events = crate::task_events::TaskEventHub::spawn(&events);
+        let sniff_base = cloud_api.clone();
         let nmh = crate::nmh::NmhService::new(daemon.clone(), capture.clone())
             .with_task_events(task_events)
             .with_sniff_rules(Arc::new(crate::sniff_rules::SniffRuleStore::new(
                 store.data_dir().join("sniff-rules"),
                 crate::egress::Egress::daemon(daemon.clone()),
-            )));
+                // 每次拉取现取地址：调试构建改了 FluxCloud 端点后立即跟随。
+                Arc::new(move || sniff_base.endpoint().base_url),
+            )))
+            .with_cloud(cloud_api.clone());
         let nmh_cancel = cancel.clone();
         let (endpoint_ready, endpoint_live) = tokio::sync::oneshot::channel();
         // 浏览器扩展靠 NMH 注册找到中继：端点开始监听后再按归属规则自愈，并存安装的中继
@@ -484,6 +494,7 @@ async fn run_agent(
             data_dir: store.data_dir().to_path_buf(),
             target: update_target,
             egress: crate::egress::Egress::daemon(daemon.clone()),
+            member: crate::update::MemberCredentials::fixed(Arc::new(cloud_api.clone())),
             request_restart: {
                 let lifecycle = lifecycle.clone();
                 Box::new(move || lifecycle.request_restart())
@@ -494,6 +505,11 @@ async fn run_agent(
     if server.is_none() {
         update.start_silent_updates(shell.clone(), cancel.clone());
     }
+    let assistant = Arc::new(crate::assistant::AssistantService::new(
+        cloud_api.clone(),
+        events.clone(),
+        cancel.clone(),
+    ));
     let cloud = Arc::new(cloud_api);
     let gateway = GatewayService::new(
         daemon.clone(),
@@ -520,8 +536,12 @@ async fn run_agent(
     )
     .with_server_mode(server.is_some())
     .with_logging_dir(paths.daemon_data_dir.clone())
-    .with_link(link.clone());
+    .with_link(link.clone())
+    .with_assistant(assistant.clone());
     let gateway_service = Arc::new(gateway);
+    // 助手的本机工具经网关调用 daemon / agent；账号登出 / 切换时由它的后台循环清空状态。
+    assistant.attach_tools(gateway_service.clone());
+    let assistant_task = tokio::spawn(assistant.run());
     let shell_task = tokio::spawn(crate::shell::run_controller(
         ShellServices {
             state: shell.clone(),
@@ -570,6 +590,9 @@ async fn run_agent(
     }
     let server_handle = match server_config {
         Some(config) => {
+            let Some(setup_gate) = setup_gate.clone() else {
+                return Err(std::io::Error::other("server mode is missing its setup gate").into());
+            };
             crate::server_mode::log_web_ui(config);
             Some(Arc::new(ServerHandle::new(ServerHandleParts {
                 token: api_token.clone(),
@@ -584,6 +607,7 @@ async fn run_agent(
                 demo: config.effective_demo_url(bound).is_some(),
                 allow_local_platform: config.allow_local_platform,
                 link: Some(link.clone()),
+                setup_gate,
             })?))
         }
         None => None,
@@ -641,6 +665,7 @@ async fn run_agent(
         ("CDN", cdn_task),
         ("BT guard", bt_guard_task),
         ("cloud notify", notify_task),
+        ("assistant", assistant_task),
         ("cloud sync", sync_task),
         ("remote tasks", remote_task),
         ("device link", link_task),
@@ -713,10 +738,11 @@ struct DaemonReadiness {
     link: Arc<crate::link::LinkService>,
 }
 
-/// server 模式在 daemon 就绪后的一次性引导：预置密钥策略 + 就绪信号。
+/// server 模式在 daemon 就绪后的一次性引导：预置密钥、首次设置引导码与就绪信号。
 struct ServerBootstrap {
     seed: TokenSeed,
     ready: tokio::sync::watch::Sender<bool>,
+    setup_gate: Arc<SetupGate>,
 }
 
 /// Gateway 已先行服务；这里等 daemon 首次就绪并完成一次性 legacy 迁移。迁移途中 daemon 断开
@@ -782,21 +808,31 @@ async fn await_daemon_ready(readiness: DaemonReadiness) -> AgentResult {
                 ));
             }
         }
-        let state = state.lock().await;
-        api_switches.update(
-            state.gateway.takeover_enabled,
-            state.gateway.jsonrpc_enabled,
-            state.gateway.api_enabled,
-            state.gateway.mcp_enabled,
-            state.gateway.cors_enabled,
-        );
-        api_token.set(state.gateway_user_token.clone());
-        // 令牌与开关都已就位：放行首次设置 / 状态接口（避免 setup 在迁移前落定、被迁移覆盖）。
-        if let Some(server) = &server
-            && server.ready.send(true).is_err()
-        {
-            // Gateway 已退出时没有 readiness 接收者，无须把正常关停当成引导失败。
-            tracing::debug!("server readiness receiver closed during shutdown");
+        let token_set = {
+            let state = state.lock().await;
+            api_switches.update(
+                state.gateway.takeover_enabled,
+                state.gateway.jsonrpc_enabled,
+                state.gateway.api_enabled,
+                state.gateway.mcp_enabled,
+                state.gateway.cors_enabled,
+            );
+            api_token.set(state.gateway_user_token.clone());
+            !state.gateway_user_token.trim().is_empty()
+        };
+        // 引导码必须在放行 setup 之前就位。写失败则不放行，避免退回匿名抢注。
+        if let Some(server) = &server {
+            if let Err(error) = server.setup_gate.prepare(token_set).await {
+                tracing::error!(
+                    path = %server.setup_gate.path().display(),
+                    error = %error,
+                    "could not prepare the first-run setup bootstrap file"
+                );
+                return Err(error.into());
+            }
+            if server.ready.send(true).is_err() {
+                tracing::debug!("server readiness receiver closed during shutdown");
+            }
         }
         Ok(())
     };
@@ -1045,6 +1081,9 @@ pub(crate) async fn finalize_device_identity(
     let before = state.account_uid.clone();
     state.adopt_session_account();
     changed |= state.account_uid != before;
+    // 旧 `local_only_keys` 迁入逐项同步选择，并按新目录重推 `local_only_keys` 投影。
+    changed |= !state.sync_choices_migrated;
+    state.refresh_sync_projection();
     if changed {
         store.save(state).await?;
     }

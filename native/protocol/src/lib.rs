@@ -5,9 +5,11 @@
 pub mod agent;
 pub mod app_icon;
 pub mod aria2_options;
+pub mod assistant;
 pub mod browser_extension;
 pub mod capture_link;
 pub mod cloud_notify;
+pub mod cloud_theme;
 pub mod coalesce;
 pub mod daemon;
 pub mod daemon_config;
@@ -17,6 +19,7 @@ pub mod event;
 pub mod handshake;
 pub mod local_service;
 pub mod method;
+pub mod net_diag;
 pub mod plugin_i18n;
 pub mod plugin_view;
 pub mod proxy_rules;
@@ -25,22 +28,39 @@ pub mod settings;
 pub mod shell_open;
 pub mod shortcuts;
 pub mod sound;
+pub mod sync_collections;
 pub mod table_sync;
 pub mod task_activity;
 pub mod task_edit;
 pub use task_edit::{EditTaskParams, TaskEditCapabilities, TaskEditSnapshot, TaskPropertiesDto};
 pub mod update_prompt;
 pub mod user_agent_presets;
+pub use assistant::{
+    ASSISTANT_CLIENT_TOOL_PROTOCOL, ASSISTANT_MAX_RUNS, ASSISTANT_MAX_TITLE_CHARS,
+    ASSISTANT_PREVIEW_MAX_ITEMS, AssistantAskParams, AssistantAskResult, AssistantAttachmentParams,
+    AssistantAttachmentResult, AssistantChannel, AssistantClearedSessions, AssistantConfigDto,
+    AssistantConfirmParams, AssistantConfirmationState, AssistantExportFormat,
+    AssistantExportParams, AssistantExportResult, AssistantIssueDto, AssistantIssueParams,
+    AssistantMessageDto, AssistantRateParams, AssistantRenameParams, AssistantRunDto,
+    AssistantRunItemDto, AssistantRunStatus, AssistantSessionDetail, AssistantSessionDto,
+    AssistantSessionIdParams, AssistantSessionKind, AssistantSessionPage, AssistantSessionsParams,
+    AssistantSettingChangeDto, AssistantStateDto, AssistantToolCallDto, AssistantToolEffect,
+    AssistantToolPreviewDto, AssistantToolStatus,
+};
+pub use net_diag::{
+    NetAddressScope, NetDnsServerDto, NetInterfaceDto, NetInterfaceKind, NetInterfacesDto,
+    NetMeasureParams, NetMeasureResultDto, NetMeasureSourceDto, NetRouteMeasureDto,
+};
 pub use task_activity::{
     TaskActivityDto, TaskActivityPage, TaskActivityQuery, TaskRuntimeDto, TaskSegmentDto,
     TaskSourceBytesDto, TaskSpeedHistoryDto, TaskSpeedHistoryQuery,
 };
 
 pub use agent::{
-    AgentLoginResult, AgentPreferencesDto, AgentPreferencesPatchResult, AgentSessionDto,
-    AuthVerificationDto, CUSTOM_CATEGORIES_PREF_KEY, CaptureCreateGroupParams,
-    CapturePreviewParams, CaptureResolveParams, CategoryRouteDto, CategoryRuleDto,
-    CloudConnectionDto, CloudConnectionState, CloudDevice, CloudEndpointDto,
+    AVATAR_SOURCE_MAX_BYTES, AgentLoginResult, AgentPreferencesDto, AgentPreferencesPatchResult,
+    AgentSessionDto, AuthVerificationDto, AvatarCrop, CUSTOM_CATEGORIES_PREF_KEY,
+    CaptureCreateGroupParams, CapturePreviewParams, CaptureResolveParams, CategoryRouteDto,
+    CategoryRuleDto, CloudConnectionDto, CloudConnectionState, CloudDevice, CloudEndpointDto,
     CloudEndpointSetParams, CloudOrder, CloudPlan, CloudPlanCampaign, CloudPlanCampaignStage,
     CloudProfile, CloudReferralCode, CloudReferralCodesResult, CloudReferralRecord,
     CloudReferralRecordsResult, CloudReferralRule, CloudReferralSummary,
@@ -56,12 +76,16 @@ pub use agent::{
     PlatformIntegrationDto, PlatformOpenPathParams, PlatformToggleParams,
     PlatformUrlProtocolParams, PluginFavoriteResultDto, PluginFavoriteSetRequest,
     PluginFavoritesDto, PowerAction, PowerArmParams, PowerLowSpeedCondition, PowerStatusDto,
-    PrivatePluginInstallRequest, PrivatePluginListDto, REMOTE_COMMAND_MANY_MAX, ReleaseNoteDto,
-    RemoteCommandAction, RemoteCommandFailure, RemoteCommandManyParams, RemoteCommandManyResult,
-    RemoteCommandParams, RemoteDispatchParams, RemoteDispatchResult, RemoteTaskDto,
-    RemoteTaskStatus, ShellStatusDto, SyncLocalOnlyParams, SyncStatusDto, TrayUnavailableReason,
-    UpdateCheckParams, UpdateFailure, UpdateInstallKind, UpdateManualReason, UpdatePhase,
-    UpdateStatusDto,
+    PrivatePluginInstallRequest, PrivatePluginListDto, ProfileAvatarSetParams,
+    REMOTE_COMMAND_MANY_MAX, ReleaseNoteDto, RemoteCommandAction, RemoteCommandFailure,
+    RemoteCommandManyParams, RemoteCommandManyResult, RemoteCommandParams, RemoteDispatchParams,
+    RemoteDispatchResult, RemoteTaskDto, RemoteTaskStatus, ShellStatusDto, SyncAcceptPendingParams,
+    SyncBulkChangeDto, SyncBulkParams, SyncBulkPlanDto, SyncCollectionPolicyDto,
+    SyncCollectionPolicyParams, SyncDeletes, SyncHistoryEntryDto, SyncHistoryRevertParams,
+    SyncIncoming, SyncLocalOnlyParams, SyncPendingDto, SyncPendingIdParams, SyncPendingKind,
+    SyncPrefer, SyncScopeDto, SyncScopeGroupDto, SyncScopeItemDto, SyncScopeItemKind,
+    SyncScopeItemState, SyncStatusDto, TrayUnavailableReason, UpdateCheckParams, UpdateFailure,
+    UpdateInstallKind, UpdateManualReason, UpdatePhase, UpdateStatusDto,
 };
 pub use cloud_notify::{
     CLOUD_NOTIFY_EMAIL_MAX_ADDRESSES, CLOUD_NOTIFY_RECENT_DELIVERIES,
@@ -73,6 +97,10 @@ pub use cloud_notify::{
     CloudNotifyTelegramBindDto, CloudNotifyTelegramBindStatusDto,
     CloudNotifyTelegramBindStatusParams, CloudNotifyTestResult, CloudNotifyUsageDto, TaskNoticeDto,
     TaskNoticeTaskDto,
+};
+pub use cloud_theme::{
+    CloudThemeContentDto, CloudThemeDto, CloudThemeGetParams, CloudThemeListDto, CloudThemeMineDto,
+    CloudThemeReviewStatus, CloudThemeShareParams, CloudThemeSubmissionDto,
 };
 pub use daemon::{
     AddTaskWebSeedParams, BT_FILE_PRIORITY_HIGH, BT_FILE_PRIORITY_MAXIMUM, BT_FILE_PRIORITY_NORMAL,
@@ -172,18 +200,18 @@ pub use plugin_view::{
     normalize_view, plugin_route_id, view_schema,
 };
 pub use rpc::{
-    APP_VERSION, CLOSE_REASON_SERVICE_QUIT, CLOSE_REASON_SERVICE_RESTART, ClientHello,
-    JSONRPC_VERSION, MAX_INBOUND_RPC_MESSAGE_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION,
-    RequestId, RpcFailureResponse, RpcIncoming, RpcNotification, RpcRequest, RpcResponse,
-    RpcSuccessResponse, ServiceHello, ServiceRole, is_older_app_version, negotiate_protocol,
-    validate_first_request,
+    APP_VERSION, CLOSE_REASON_SERVICE_QUIT, CLOSE_REASON_SERVICE_RESTART, CancelRequestParams,
+    ClientHello, JSONRPC_VERSION, MAX_INBOUND_RPC_MESSAGE_BYTES, MIN_PROTOCOL_VERSION,
+    PROTOCOL_VERSION, RequestId, RpcFailureResponse, RpcIncoming, RpcNotification, RpcRequest,
+    RpcResponse, RpcSuccessResponse, ServiceHello, ServiceRole, is_older_app_version,
+    negotiate_protocol, validate_first_request,
 };
 pub use settings::{
     CUSTOM_THEMES_KEY, FILE_ICON_PACK_KEY, MAX_CUSTOM_THEME_ID_LEN, MAX_SYNC_VALUE_BYTES,
-    SYNC_SETTING_SPECS, SettingOwner, SettingSpec, SettingValueKind, custom_theme_fits_sync,
-    custom_theme_id, custom_theme_key, daemon_config_to_value, is_custom_theme_id,
-    is_icon_pack_ref, setting_spec, setting_value_kind, sync_scope_key, validate_value,
-    value_to_daemon_config,
+    SYNC_CATALOG_GENERATION, SYNC_SETTING_SPECS, SettingOwner, SettingSpec, SettingValueKind,
+    SyncGroup, custom_theme_fits_sync, custom_theme_id, custom_theme_key, daemon_config_to_value,
+    is_custom_theme_id, is_device_value, is_icon_pack_ref, setting_spec, setting_value_kind,
+    sync_group, sync_scope_key, validate_value, value_to_daemon_config,
 };
 pub use table_sync::{
     InvalidPageCursor, LoadedTables, TABLE_SYNC_BACKLOG_LIMIT, TASK_PAGE_DEFAULT_LIMIT,

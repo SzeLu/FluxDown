@@ -86,6 +86,10 @@ pub mod multi_nic;
 pub mod naming;
 /// 网络传输失败的类型化分类（换路 / 自动重试的唯一判据，平台与语言无关）。
 pub mod net_failure;
+/// 本机网卡事实：类型、链路速率、MTU、默认路由与 DNS 服务器（网络诊断用，不含地址）。
+pub mod net_iface;
+/// 按真实下载出口测量来源吞吐（网络诊断用，数据读入内存即丢弃）。
+pub mod net_probe;
 pub(crate) mod output;
 /// 系统 PAC：脚本获取与缓存、按下载链接决策、失败代理记忆。
 pub(crate) mod pac;
@@ -118,6 +122,8 @@ pub mod segment_coordinator;
 pub mod selection;
 /// 站点 HTTP Basic 认证凭据（per-host 保存 + 建任务时自动套用）。
 pub mod site_auth;
+/// Host-local default HTTP headers for download requests.
+pub mod site_request_headers;
 /// 任务整个下载期的速度曲线与统计（持久化，任务完成后可回看）。
 pub mod speed_history;
 pub mod speed_limiter;
@@ -375,6 +381,14 @@ impl Engine {
             selector.clone(),
         )?;
         manager.set_protocol_proxies(&db.get_all_config().await?);
+        if let Some(raw) = db.get_config(site_request_headers::KEY).await? {
+            match site_request_headers::SiteRequestHeaders::parse(&raw) {
+                Ok(rules) => manager.set_site_request_headers(rules),
+                Err(error) => {
+                    logger::log_info!("[engine] Invalid site request header rules: {error}");
+                }
+            }
+        }
         // 组装并注入插件管理器（feature 关时整块不编译，下载主链路零变化）。
         #[cfg(feature = "plugins")]
         {

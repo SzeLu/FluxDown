@@ -1,7 +1,7 @@
 import { defineMessages } from "../define";
 
 /** /pricing/: plan columns, free-vs-premium comparison, pricing-model notes, web purchase dialog. */
-export const pricing = defineMessages({
+export const pricing = defineMessages("pricing", {
   en: {
     meta: {
       title: "Pricing — FluxDown",
@@ -126,6 +126,10 @@ export const pricing = defineMessages({
       fieldOrigin: "Origin ID",
       fieldPlan: "Current plan",
       notMe: "Not my account",
+      cancel: "Cancel",
+      switchAccount: "Use another account",
+      hasAccount: "Already have an account?",
+      signInToBuy: "Sign in to buy",
       confirmPay: "Confirm & pay",
       wechatBadge: "WeChat Pay",
       scanTitle: "Scan with WeChat to pay",
@@ -192,6 +196,8 @@ export const pricing = defineMessages({
         expired: "Order expired, please start over",
         failed: "Payment failed, please start over",
         referralInvalid: "Referral code is invalid, or referral discounts are unavailable",
+        referralSelfUse: "You can’t use your own referral code to buy a plan",
+        referralUseAnother: "You can’t use your own referral code to buy a plan. Enter a valid code from someone else.",
         referralDisabled: "Referral discounts are currently unavailable",
         referralAlreadyUsed: "This account has already used a referral code — clear it to continue at the regular price",
         referralPlanExcluded: "This plan doesn't accept referral codes — clear it to continue",
@@ -321,6 +327,10 @@ export const pricing = defineMessages({
       fieldOrigin: "Origin ID",
       fieldPlan: "当前套餐",
       notMe: "不是我的账号",
+      cancel: "取消",
+      switchAccount: "换一个账号购买",
+      hasAccount: "已有账户？",
+      signInToBuy: "登录后购买",
       confirmPay: "确认并付款",
       wechatBadge: "微信支付",
       scanTitle: "使用微信扫码支付",
@@ -385,6 +395,8 @@ export const pricing = defineMessages({
         expired: "订单已过期，请重新下单",
         failed: "支付失败，请重新下单",
         referralInvalid: "推荐码无效，或推荐优惠暂未开放",
+        referralSelfUse: "禁止使用自己的推荐码购买套餐",
+        referralUseAnother: "禁止使用自己的推荐码购买套餐，请填写他人的有效推荐码",
         referralDisabled: "推荐优惠暂未开放",
         referralAlreadyUsed: "该账号已使用过推荐码，清空推荐码后可按原价购买",
         referralPlanExcluded: "该套餐不支持使用推荐码，请清空后继续",

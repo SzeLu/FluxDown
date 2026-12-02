@@ -10,11 +10,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -57,6 +60,7 @@ import com.fluxdown.app.ui.label
 import com.fluxdown.app.ui.launchDocumentPicker
 import com.fluxdown.app.ui.rememberTaskInfoExport
 import com.fluxdown.app.ui.rememberLocalDirectoryPicker
+import com.fluxdown.core.host.HostSession
 import com.fluxdown.core.host.ImportRules
 import com.fluxdown.core.host.groupImportBatches
 import com.fluxdown.core.host.isError
@@ -143,7 +147,16 @@ private fun NewDownloadSheetImpl(visible: Boolean, route: SheetRoute.NewDownload
     val actions = LocalTaskActions.current
     val haptics = FluxTheme.haptics
     val context = LocalContext.current
-    val form = remember { NewDownloadState.create(route.prefill, container.store.state.value, route.external, route.targetId) }
+    var appliedRoute by remember { mutableStateOf(route) }
+    var draft by remember { mutableStateOf<Pair<String, NewDownloadState>?>(null) }
+    LaunchedEffect(container, visible) {
+        if (visible && draft == null) {
+            val host = container.hostSelection.hostForNewDownloadDraft()
+            appliedRoute = route
+            draft = host.id to NewDownloadState.create(route.prefill, container.store.state.value, route.external, route.targetId)
+        }
+    }
+    val (draftHostId, form) = draft ?: return
     val hostRef by container.host.collectAsStateWithLifecycle()
     val requestedLocalDir = form.saveDir.takeIf { form.hasExternalSaveDir && hostRef is HostRef.Local }
     var localConfirmation by remember(requestedLocalDir) { mutableStateOf<LocalDirectoryConfirmation?>(null) }
@@ -155,12 +168,15 @@ private fun NewDownloadSheetImpl(visible: Boolean, route: SheetRoute.NewDownload
     }
     val needsDirectory = requestedLocalDir != null && localConfirmation?.path == null
     LaunchedEffect(route) {
+        if (route == appliedRoute) return@LaunchedEffect
+        appliedRoute = route
         // 打开期间的后续唤起追加进同一表单（批量协议唤起逐条到达）
         route.external?.let(form::addExternal)
-        val extra = route.prefill.trim()
-        if (extra.isNotEmpty() && form.urlText.lineSequence().none { it.trim() == extra }) {
-            form.urlText = form.urlText.trimEnd().let { if (it.isEmpty()) extra else "$it\n$extra" }
-        }
+        val existing = form.urlText.lineSequence().map(String::trim).toHashSet()
+        val extra = route.prefill.trim().lineSequence()
+            .filter { it.isNotBlank() && existing.add(it.trim()) }
+            .joinToString("\n")
+        form.appendText(extra)
     }
     var advancedOpen by remember { mutableStateOf(false) }
     val dismiss by rememberUpdatedState(onDismiss)
@@ -205,11 +221,11 @@ private fun NewDownloadSheetImpl(visible: Boolean, route: SheetRoute.NewDownload
         )
     }
 
-    fun rememberMode() {
+    fun rememberMode(session: HostSession) {
         if (target == null) {
-            val session = container.session
             val mode = form.rememberedMode() ?: return
             container.appScope.launch {
+                if (container.session !== session) return@launch
                 try {
                     session.patchPreferences(
                         mapOf(NewDownloadState.LAST_CATEGORY_MODE_KEY to JsonValue.of(mode)),
@@ -222,8 +238,14 @@ private fun NewDownloadSheetImpl(visible: Boolean, route: SheetRoute.NewDownload
         }
     }
     fun submit(startPaused: Boolean, queueId: String) {
-        if (form.submitting) return
+        if (form.submitting || form.rangeLimitExceeded) return
         val state = container.store.state.value
+        if (container.host.value.id != draftHostId) {
+            haptics.reject()
+            overlays.toast(context.str(R.string.mobileDownloadDraftHostChanged), FluxToastKind.Error)
+            return
+        }
+        val session = container.session
         if (state.isReadOnly) {
             haptics.reject()
             overlays.toast(s.readOnly, FluxToastKind.Error, FluxIcons.WifiOff)
@@ -252,8 +274,8 @@ private fun NewDownloadSheetImpl(visible: Boolean, route: SheetRoute.NewDownload
         val batches = groupImportBatches(requests)
         if (requests.size > ImportRules.CHUNK_SIZE) {
             // 多块导入：交给进程级导入中心，进度 / 取消在下载页顶部，关闭本 Sheet 不影响它；汇总提示由 ImportEffects 给出
-            rememberMode()
-            container.imports.start(container.session, batches, startPaused, notify = true)
+            rememberMode(session)
+            container.imports.start(session, batches, startPaused, notify = true)
             haptics.confirm()
             submitted()
             dismiss()
@@ -262,12 +284,12 @@ private fun NewDownloadSheetImpl(visible: Boolean, route: SheetRoute.NewDownload
         // 单块导入：Sheet 内联等待（提交中状态）；全部成功才关闭，失败 + 未提交的条目留在表单里供重试
         form.submitting = true
         container.appScope.launch {
-            val summary = container.imports.start(container.session, batches, startPaused, notify = false).await()
+            val summary = container.imports.start(session, batches, startPaused, notify = false).await()
             form.submitting = false
             val notice = summary.notice()
             val text = importNoticeText(context.resources, notice, summary.succeeded, startPaused) { actions.errorText(it) }
             if (summary.succeeded > 0) {
-                rememberMode()
+                rememberMode(session)
                 submitted()
             }
             if (summary.unfinished.isEmpty()) {
@@ -284,10 +306,15 @@ private fun NewDownloadSheetImpl(visible: Boolean, route: SheetRoute.NewDownload
 
     /** 「下载到」其他设备：逐条下发链接 / 文件名 / 保存目录；全部成功关闭，有失败时只把失败的链接留在文本框里。 */
     fun submitRemote(target: DispatchTarget) {
-        if (form.submitting) return
+        if (form.submitting || form.rangeLimitExceeded) return
         if (container.store.state.value.isReadOnly) {
             haptics.reject()
             overlays.toast(s.readOnly, FluxToastKind.Error, FluxIcons.WifiOff)
+            return
+        }
+        if (container.host.value.id != draftHostId) {
+            haptics.reject()
+            overlays.toast(context.str(R.string.mobileDownloadDraftHostChanged), FluxToastKind.Error)
             return
         }
         if (form.entries.isEmpty()) {
@@ -309,7 +336,9 @@ private fun NewDownloadSheetImpl(visible: Boolean, route: SheetRoute.NewDownload
         form.dispatchFailure = null
         form.dispatchProgress = 0 to items.size
         container.appScope.launch {
-            val summary = Dispatcher.run(items, target, saveDir, session) { done -> form.dispatchProgress = done to items.size }
+            val summary = Dispatcher.run(items, target, saveDir, session, isSessionCurrent = { container.session === session }) { done ->
+                form.dispatchProgress = done to items.size
+            }
             form.dispatchProgress = null
             form.submitting = false
             val outcome = Dispatcher.outcome(context, summary, target)
@@ -341,12 +370,13 @@ private fun NewDownloadSheetImpl(visible: Boolean, route: SheetRoute.NewDownload
     ) {
         NewDownloadContent(
             form, targets, target,
+            draftHostId = draftHostId,
             requestedLocalDir = requestedLocalDir,
             localConfirmation = localConfirmation,
             onOpenAdvanced = { advancedOpen = true },
             // 本机建了任务：记住分类模式、拉起前台服务；表单里没有待提交的链接时关闭（同 iOS `importTorrents`）
-            onTorrentImported = {
-                rememberMode()
+            onTorrentImported = { session ->
+                rememberMode(session)
                 submitted()
                 if (form.urlText.isBlank()) dismiss()
             },
@@ -415,10 +445,11 @@ private fun NewDownloadContent(
     form: NewDownloadState,
     targets: List<DispatchTarget>,
     target: DispatchTarget?,
+    draftHostId: String,
     requestedLocalDir: String?,
     localConfirmation: LocalDirectoryConfirmation?,
     onOpenAdvanced: () -> Unit,
-    onTorrentImported: () -> Unit,
+    onTorrentImported: (HostSession) -> Unit,
 ) {
     val container = LocalAppContainer.current
     val overlays = LocalFluxOverlays.current
@@ -461,8 +492,7 @@ private fun NewDownloadContent(
                 haptics.reject()
                 overlays.toast(importNone, FluxToastKind.Warn)
             } else {
-                val (merged, added) = appendEntries(form.urlText, found)
-                form.urlText = merged
+                val added = form.addImported(found)
                 overlays.toast(importFound.fill("count" to added), FluxToastKind.Success, FluxIcons.FileText)
             }
         }
@@ -470,11 +500,17 @@ private fun NewDownloadContent(
     var importingTorrent by remember { mutableStateOf(false) }
     val taskActions = LocalTaskActions.current
     val torrentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
-        if (uris.isEmpty() || importingTorrent || form.submitting) return@rememberLauncherForActivityResult
+        if (uris.isEmpty() || importingTorrent || form.submitting || form.rangeLimitExceeded) return@rememberLauncherForActivityResult
         if (!form.saveDirValid) {
             haptics.reject()
             return@rememberLauncherForActivityResult
         }
+        if (container.host.value.id != draftHostId) {
+            haptics.reject()
+            overlays.toast(context.str(R.string.mobileDownloadDraftHostChanged), FluxToastKind.Error)
+            return@rememberLauncherForActivityResult
+        }
+        val session = container.session
         val saveDir = writableDownloadDirectory(context, container.host.value, form, localConfirmation) ?: run {
             haptics.reject()
             overlays.toast(context.str(R.string.mobileSaveDirNotWritable, "dir" to (localConfirmation?.path ?: form.saveDir.trim())), FluxToastKind.Error)
@@ -487,13 +523,14 @@ private fun NewDownloadContent(
             val created = try {
                 TorrentImport.submit(
                     context, container, overlays, taskActions::errorText, uris, saveDir, queueId, startPaused = false,
+                    session = session,
                 )
             } finally {
                 importingTorrent = false
             }
             if (created > 0) {
                 haptics.confirm()
-                onTorrentImported()
+                onTorrentImported(session)
             } else {
                 haptics.reject()
             }
@@ -545,6 +582,7 @@ private fun NewDownloadContent(
                 mono = true,
                 singleLine = false,
                 rows = 5,
+                maxRows = 5,
                 // 多行批量链接框不能用 KeyboardType.Uri：小米 / 搜狗 / 百度等输入法对 URI 变体固定给「前往」键，
                 // 无视 TYPE_TEXT_FLAG_MULTI_LINE，回车换不了行（#1010）。Text + Default 才稳定出换行键。
                 keyboardOptions = KeyboardOptions(
@@ -554,6 +592,7 @@ private fun NewDownloadContent(
                     imeAction = ImeAction.Default,
                 ),
                 error = when {
+                    form.rangeLimitExceeded -> str(R.string.urlRangeLimit)
                     hasText && noEntries -> str(R.string.newDownloadNoValidUrl)
                     !hasText && form.showEmptyError -> str(R.string.mobileEnterUrl)
                     else -> null
@@ -573,6 +612,12 @@ private fun NewDownloadContent(
                     })
                 },
             )
+            FluxText(
+                str(R.string.urlRangeHint),
+                style = type.sm,
+                color = c.inkFaint,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
             FluxButton(
                 str(R.string.importTxtFile),
                 { launchDocumentPicker(overlays, noFilePicker) { importLauncher.launch(arrayOf("text/*", "application/octet-stream")) } },
@@ -587,7 +632,7 @@ private fun NewDownloadContent(
                 size = ButtonSize.Sm,
                 icon = FluxIcons.FileUp,
                 fullWidth = true,
-                enabled = !busy && !importingTorrent && target == null &&
+                enabled = !busy && !form.rangeLimitExceeded && !importingTorrent && target == null &&
                     (requestedLocalDir == null || localConfirmation?.path != null),
             )
             // 种子只能在当前主机建任务：「下载到」选了其他设备时禁用并说明（同 iOS `torrentButton(remote:)`）
@@ -601,9 +646,10 @@ private fun NewDownloadContent(
             }
         }
 
-        // 预览：前 3 条
+        // 范围预览只展示实际生成的首尾链接；没有范围时仍预览前 3 条。
         if (form.entries.isNotEmpty()) {
-            val shown = form.entries.take(3)
+            val hasRanges = form.hasUrlRanges
+            val shown = if (hasRanges) form.rangePreview else form.entries.take(3)
             val index = remember(categories) { CategoryIndex(categories) }
             GlassSection {
                 shown.forEach { e ->
@@ -613,9 +659,26 @@ private fun NewDownloadContent(
                         val cat = index.categoryOf(name, e.url).fileCategory()
                         FluxListRow(
                             title = name,
-                            subtitle = hostOrNull(e.url) ?: proto.previewTag(),
+                            modifier = if (hasRanges) Modifier.heightIn(max = 96.dp) else Modifier,
+                            subtitle = if (hasRanges) e.url else hostOrNull(e.url) ?: proto.previewTag(),
                             leading = { FileTile(fileTileIcon(cat, proto == TaskProtocol.Bt), c.category(cat), size = FileTileSize.Sm) },
                             trailing = { FluxTag(proto.previewTag()) },
+                            onClick = if (hasRanges) ({
+                                overlays.showDialog(
+                                    FluxDialogSpec(
+                                        title = context.str(R.string.downloadUrl),
+                                        buttons = listOf(FluxDialogButton(context.str(R.string.confirm))),
+                                        body = {
+                                            FluxText(
+                                                e.url,
+                                                modifier = Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
+                                                style = type.monoS,
+                                                color = c.inkMuted,
+                                            )
+                                        },
+                                    ),
+                                )
+                            }) else null,
                         )
                     }
                 }
@@ -629,9 +692,9 @@ private fun NewDownloadContent(
                     enabled = !busy,
                 )
             }
-            if (form.entries.size > 3) {
+            if (form.entries.size > shown.size) {
                 FluxText(
-                    str(R.string.mobileNewDownloadPreviewMore, "n" to (form.entries.size - 3)),
+                    str(R.string.mobileNewDownloadPreviewMore, "n" to (form.entries.size - shown.size)),
                     style = type.monoS,
                     color = c.inkFaint,
                     modifier = Modifier.padding(horizontal = 6.dp),
@@ -680,16 +743,7 @@ private fun NewDownloadContent(
             }),
         )
 
-        // 重命名（仅单条）
-        if (form.single) {
-            FluxField(
-                value = form.rename,
-                onValueChange = { form.rename = it },
-                label = str(R.string.renameTask),
-                placeholder = str(R.string.autoDetectFilename),
-                enabled = !busy,
-            )
-        }
+        if (form.single) DownloadFileNameField(form, enabled = !busy)
 
         // 线程数
         if (form.threadsApplicable) {
@@ -952,15 +1006,7 @@ private fun RemoteDestination(form: NewDownloadState, target: DispatchTarget, en
         ),
         enabled = enabled,
     )
-    if (form.single) {
-        FluxField(
-            value = form.rename,
-            onValueChange = { form.rename = it },
-            label = str(R.string.renameTask),
-            placeholder = str(R.string.autoDetectFilename),
-            enabled = enabled,
-        )
-    }
+    if (form.single) DownloadFileNameField(form, enabled)
     val progress = form.dispatchProgress
     val failure = form.dispatchFailure
     when {
@@ -971,6 +1017,27 @@ private fun RemoteDestination(form: NewDownloadState, target: DispatchTarget, en
         )
         failure != null -> FluxBanner(text = failure, kind = FluxBannerKind.Error, slim = true)
     }
+}
+
+@Composable
+private fun DownloadFileNameField(form: NewDownloadState, enabled: Boolean) {
+    // Let the user clear the field before typing a replacement. Blank already submits in auto mode.
+    var blankDraft by remember(form) { mutableStateOf<String?>(null) }
+    FluxField(
+        value = blankDraft ?: form.displayedFileName,
+        onValueChange = {
+            blankDraft = it.takeIf(String::isBlank)
+            form.rename = it
+        },
+        label = str(R.string.colFileName),
+        placeholder = str(R.string.autoDetectFilename),
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+        ),
+        enabled = enabled,
+        onFocusChange = { if (!it) blankDraft = null },
+    )
 }
 
 private fun threadItem(label: String, checked: Boolean, onClick: () -> Unit) =
@@ -1061,6 +1128,7 @@ private fun NewDownloadFooter(
     val count = form.entries.size
     val selected = queues.firstOrNull { it.queueId == form.queueId } ?: queues.firstOrNull()
     val startLabel = if (count > 1) str(R.string.startBatchDownload, "count" to count) else str(R.string.startDownload)
+    val submitEnabled = !form.submitting && !form.rangeLimitExceeded
     if (target != null) {
         // 下发只有「立即开始」：没有队列，也没有稍后下载（同 iOS / GPUI）
         FluxSheetFooter {
@@ -1070,7 +1138,7 @@ private fun NewDownloadFooter(
                 modifier = Modifier.weight(1f),
                 variant = ButtonVariant.Primary,
                 icon = FluxIcons.ArrowDown,
-                enabled = !form.submitting,
+                enabled = submitEnabled,
                 loading = form.submitting,
             )
         }
@@ -1106,7 +1174,7 @@ private fun NewDownloadFooter(
                     { submit(true, queueId) },
                     modifier = Modifier.weight(1f),
                     icon = FluxIcons.Clock,
-                    enabled = !form.submitting && !needsDirectory,
+                    enabled = submitEnabled && !needsDirectory,
                 )
                 FluxSplitButton(
                     label = startLabel,
@@ -1116,7 +1184,7 @@ private fun NewDownloadFooter(
                     },
                     modifier = Modifier.weight(1.4f),
                     icon = FluxIcons.ArrowDown,
-                    enabled = !form.submitting && !needsDirectory,
+                    enabled = submitEnabled && !needsDirectory,
                     menuLabel = moreLabel,
                     menuActions = a11y,
                 )

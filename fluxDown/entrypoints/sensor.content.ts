@@ -676,7 +676,7 @@ export default defineContentScript({
       if (!href || !href.toLowerCase().startsWith("magnet:")) return;
       e.preventDefault();
       e.stopPropagation();
-      sendAction({ action: "downloadUrls", urls: [href], referrer: location.href })
+      sendAction({ action: "interceptMagnet", url: href, referrer: location.href })
         .then((res) => {
           // 未被 FluxDown 接管（被拒绝 / 后台无响应）时交还系统处理程序，避免点击变死链
           if (!res || res.success === false) location.href = href;
@@ -718,8 +718,8 @@ export default defineContentScript({
     });
 
     // ===== 启动序列 =====
-    // MAIN world 钩子由清单声明式注入（page-hooks.content.ts，document_start），先于页面脚本运行；
-    // 本脚本无需注入或等待它，配置下发后经 hooks 握手确认。
+    // MAIN world 钩子由后台按规则与站点配置动态注册（page-hooks-registration.ts，document_start），先于页面脚本运行；
+    // 本脚本无需注入或等待它，配置下发后经 hooks 握手确认（本站不需要钩子时没有钩子应答）。
     // 1. 浮钮
     float = createFloatButton({ ctx, tracker, pageUrl: () => matchPageUrl(top) });
 

@@ -25,10 +25,12 @@ use serde_json::{Value, json};
 use crate::port::{PortFuture, SettingsPort};
 
 mod mutation;
+mod sync;
 
 mod cloud_notify;
 
 pub(crate) use cloud_notify::CloudDeliveryLog;
+pub(crate) use sync::catalog_key;
 
 /// 本地编辑到写回 RPC 的合并窗口。
 const FLUSH_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -95,9 +97,13 @@ pub(crate) fn rpc_error_text(
     translator: &fluxdown_ui_i18n::Translator,
     error: &RpcErrorData,
 ) -> String {
-    translator
-        .text(SettingsErrorKind::from_rpc(error).i18n_key())
-        .to_owned()
+    let key = match error.reason {
+        Some(ErrorReason::SyncInvalidHeaders) => "errReasonSyncInvalidHeaders",
+        Some(ErrorReason::SyncCredentialRequired) => "errReasonSyncCredentialRequired",
+        Some(ErrorReason::SyncFeatureMissing) => "errReasonSyncFeatureMissing",
+        _ => SettingsErrorKind::from_rpc(error).i18n_key(),
+    };
+    translator.text(key).to_owned()
 }
 
 /// 一次设置写回的可展示错误。
@@ -114,6 +120,8 @@ pub struct SettingsStore {
     gateway: GatewayStatusDto,
     shell: ShellStatusDto,
     preferences: AgentPreferencesDto,
+    /// 云同步范围树里的集合成员与待处理项（Webhook 页的同步来源与待补填草稿）。
+    sync_members: sync::SyncMembers,
     sync: SyncStatusDto,
     queues: Vec<QueueDto>,
     plugins: Vec<PluginDto>,
@@ -192,6 +200,7 @@ impl SettingsStore {
             shell: ShellStatusDto::default(),
             preferences: AgentPreferencesDto::default(),
             sync: SyncStatusDto::default(),
+            sync_members: sync::SyncMembers::default(),
             queues: Vec::new(),
             plugins: Vec::new(),
             components: Vec::new(),
@@ -667,6 +676,10 @@ impl SettingsStore {
 
     // ───────────────────────── daemon 配置 ─────────────────────────
 
+    pub(crate) fn daemon_value(&self, key: &str) -> Option<&str> {
+        self.daemon.values.get(key).map(String::as_str)
+    }
+
     /// daemon 原始字符串值；缺省取协议目录默认值。
     #[must_use]
     pub fn daemon_str(&self, key: &str) -> String {
@@ -794,6 +807,15 @@ impl SettingsStore {
         }
         let synced = preference_is_synced(key);
         if let Some(spec) = setting_spec(key) {
+            if spec.owner == SettingOwner::Collection {
+                // 集合键由 agent 按成员同步（`agent.sync.*`），不得经偏好或 daemon 配置写入。
+                self.set_error(
+                    SettingsErrorKind::InvalidArgument,
+                    "collection keys are written by the agent",
+                    cx,
+                );
+                return;
+            }
             if !value.is_null()
                 && let Err(error) = fluxdown_protocol::validate_value(spec.key, &value)
             {
@@ -994,22 +1016,34 @@ impl SettingsStore {
             Self::absorb_integration,
         );
     }
-    pub fn set_file_association(&mut self, enabled: bool, cx: &mut Context<Self>) {
+    /// `opt_out`：该关联的 opt-out 偏好键；用户在系统确认框里拒绝移交时撤销它。
+    pub fn set_file_association(
+        &mut self,
+        enabled: bool,
+        opt_out: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
         self.call_with(
             "integration",
             method::AGENT_PLATFORM_SET_FILE_ASSOCIATION,
             json!({ "enabled": enabled }),
             cx,
-            Self::absorb_integration,
+            Self::absorb_association(opt_out),
         );
     }
-    pub fn set_url_protocol(&mut self, scheme: &str, enabled: bool, cx: &mut Context<Self>) {
+    pub fn set_url_protocol(
+        &mut self,
+        scheme: &str,
+        enabled: bool,
+        opt_out: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
         self.call_with(
             "integration",
             method::AGENT_PLATFORM_SET_URL_PROTOCOL,
             json!({ "scheme": scheme, "enabled": enabled }),
             cx,
-            Self::absorb_integration,
+            Self::absorb_association(opt_out),
         );
     }
     fn absorb_integration(&mut self, result: Result<Value, RpcErrorData>, _cx: &mut Context<Self>) {
@@ -1017,6 +1051,22 @@ impl SettingsStore {
             && let Ok(dto) = serde_json::from_value::<PlatformIntegrationDto>(value)
         {
             self.integration = Some(dto);
+        }
+    }
+    /// 关联开关的回调。`Cancelled` = 用户在 macOS 确认框里拒绝了变更：关闭时选「继续使用
+    /// FluxDown」→ 系统默认仍是 FluxDown，撤销刚写的 opt-out（否则开关显示关闭、捕获入口
+    /// 还会拦截系统交来的文件 / 链接）；开启时拒绝 → opt-out 本就为 false。不报错，重新探测。
+    fn absorb_association(
+        opt_out: Option<&'static str>,
+    ) -> impl FnOnce(&mut Self, Result<Value, RpcErrorData>, &mut Context<Self>) + 'static {
+        move |this, result, cx| match result {
+            Err(error) if error.code == ApplicationErrorCode::Cancelled => {
+                if let Some(key) = opt_out {
+                    this.set_pref_bool(key, false, cx);
+                }
+                this.load_integration(cx);
+            }
+            result => this.absorb_integration(result, cx),
         }
     }
 
@@ -1532,7 +1582,11 @@ impl SettingsStore {
 /// 偏好写入是否进入云同步：只有同步目录内（且未被排除）的键才上云；
 /// 窗口边界、侧栏设备区显隐等设备本地键一律 `sync:false`。
 fn preference_is_synced(key: &str) -> bool {
-    setting_spec(key).is_some_and(|spec| spec.owner != SettingOwner::Excluded)
+    setting_spec(key).is_some_and(|spec| match spec.owner {
+        SettingOwner::Daemon | SettingOwner::Agent | SettingOwner::Preferences => true,
+        // 集合键由 agent 按成员同步，不经偏好写入。
+        SettingOwner::Collection | SettingOwner::Excluded => false,
+    })
 }
 
 /// 解码 daemon 响应；形状不符返回 `None`（调用方据此显示错误，不得静默吞掉）。
@@ -1763,9 +1817,18 @@ mod tests {
         // 侧栏设备区显隐、窗口边界是设备本地偏好，不得随账号同步到其他设备。
         assert!(!preference_is_synced("ui.show_sidebar_devices"));
         assert!(!preference_is_synced("desktop.window.main"));
-        // 提示音偏好是设备本地键：每台设备的音频文件路径各不相同。
+        // 提示音偏好进同步目录（内置音效跨设备同步），但 `file:<绝对路径>` 值只对本设备有意义，
+        // 协议层的设备值判定负责不推送、不被云端值覆盖。
         for key in fluxdown_protocol::sound::SOUND_PREF_KEYS {
-            assert!(!preference_is_synced(key), "{key}");
+            assert!(preference_is_synced(key), "{key}");
+            let device_file = json!(format!(
+                "{}/tmp/ding.wav",
+                fluxdown_protocol::sound::SOUND_VALUE_FILE_PREFIX
+            ));
+            assert!(
+                fluxdown_protocol::is_device_value(key, &device_file),
+                "{key}"
+            );
         }
         assert!(!preference_is_synced(fluxdown_ui_theme::FONT_FAMILY_KEY));
         assert!(!preference_is_synced(
@@ -1777,6 +1840,9 @@ mod tests {
         assert!(preference_is_synced("appearance.theme_mode"));
         assert!(preference_is_synced("bt.enable_dht"));
         assert!(preference_is_synced("custom_categories"));
+        for scope in fluxdown_protocol::sync_collections::COLLECTION_SCOPES {
+            assert!(!preference_is_synced(scope), "{scope}");
+        }
     }
 
     #[test]

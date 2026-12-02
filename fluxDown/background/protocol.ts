@@ -16,6 +16,7 @@ import type { RulesListItem } from "./rule-view";
 import type { DashManifest } from "@/utils/dash-manifest";
 import type { HlsPlaylistInfo } from "@/utils/hls-playlist";
 import type { MediaCandidate } from "@/utils/media-candidates";
+import type { ManualServerChange } from "@/utils/manual-servers";
 import type { ResourceDebugLog } from "@/utils/resource-debug-log";
 import type {
   DetectedResource,
@@ -110,6 +111,7 @@ export interface TabView {
   hiddenLowConfidence: number;
   counts: Partial<Record<ResourceType | "all", number>>;
   handoff: HandoffState;
+  canChoosePageTarget: boolean;
   site: { host: string; profileKey: string | null; profile: SiteProfileFields };
   probe: ProbeState;
 }
@@ -248,10 +250,17 @@ export type SendChannel = "local" | "remote";
 
 export interface SendResult {
   success: boolean;
+  /** 用户取消选择目标，尚未投递。 */
+  cancelled?: true;
   message?: string;
   channel?: SendChannel;
   /** 桌面端直接建好的任务 ID；交给桌面确认框（尚未建任务）或批量发送时为空。 */
   taskId?: string;
+}
+
+export interface CandidateSelection {
+  candidateId: string;
+  variantId?: string;
 }
 
 export interface PageLink {
@@ -353,14 +362,25 @@ export interface MessageMap {
     req: { tabId?: number; resourceIds: string[]; channel?: SendChannel };
     res: SendResult;
   };
+  downloadSelection: {
+    req: { tabId?: number; candidates: CandidateSelection[]; resourceIds: string[] };
+    res: SendResult;
+  };
   downloadUrls: {
     req: { urls: string[]; referrer?: string; tabId?: number; channel?: SendChannel };
     res: SendResult;
   };
+  interceptMagnet: { req: { url: string; referrer: string }; res: SendResult };
   handoffPage: { req: { tabId: number }; res: SendResult };
   clearResources: { req: { tabId?: number }; res: { ok: boolean } };
   collectLinks: { req: { tabId: number }; res: { links: ClassifiedLink[] } };
   openPanel: { req: Record<never, never>; res: { ok: boolean } };
+  /** 分享本地规则到 FluxCloud 社区规则（经本机桌面端；只接受扩展页发来的消息）。 */
+  sniffRuleShare: { req: { request: SniffShareRequest }; res: SniffShareReply<SniffShareResult> };
+  /** 我的分享列表；桌面端未登录时 `signedIn: false`（不联网）。只接受扩展页发来的消息。 */
+  sniffRuleShares: { req: Record<never, never>; res: SniffShareReply<SniffSharesList> };
+  /** 撤回分享（待审 → 撤回；已上架 → 移出社区包）。只接受扩展页发来的消息。 */
+  sniffRuleWithdraw: { req: { id: string }; res: SniffShareReply<{ share: SniffShareDto }> };
   rulesTest: { req: RulesTestRequest; res: RulesTestResult };
   rulesSyncNow: { req: Record<never, never>; res: RuleSyncResult };
   getHostStatus: { req: Record<never, never>; res: HostStatus };
@@ -368,6 +388,8 @@ export interface MessageMap {
   /** 规则全文（列表只带精简字段）；不存在或被隐藏（发布构建的内置规则）时为 null。 */
   ruleGet: { req: { id: string }; res: SniffRuleV1 | null };
   rulesSyncStatus: { req: Record<never, never>; res: RuleSyncStatus };
+  /** 命名服务器配置变更，只接受扩展页发来的消息。 */
+  updateManualServers: { req: { change: ManualServerChange }; res: { ok: boolean } };
   /**
    * 页面脚本状态。`refresh`：none = 只读缓存；stale = 缓存超过 1 分钟才同步；force = 立即同步（选项页打开 / 手动重新检查）。
    * 只接受扩展页发来的消息。
@@ -430,3 +452,101 @@ export interface TabViewPush {
 }
 
 export type { RuleRef };
+
+// ===== 嗅探规则分享（本机桌面端 → FluxCloud） =====
+
+/**
+ * 分享检查报告里的一条问题（FluxCloud 检查器）。`code` 稳定、供 UI 本地化；`message` 是中文原文（兜底）。
+ * `localRuleId` 指向分享的本地规则（服务端按 id 改写映射补上；本地预检直接带）。
+ */
+export interface SniffShareIssue {
+  code: string;
+  message: string;
+  ruleId?: string;
+  localRuleId?: string;
+  param?: string;
+  test?: string;
+  setId?: string;
+  sample?: string;
+}
+
+/** 分享样例：`effect` = 规则应当改变该地址上的行为；`none` = 不应改变。 */
+export interface SniffShareSample {
+  url: string;
+  pageUrl?: string;
+  expect: "effect" | "none";
+}
+
+/** 显式测试（规则仓测试格式：`call` 为引擎调用名，`expect` 只比较期望里出现的键）。 */
+export interface SniffShareTest {
+  name?: string;
+  call: string;
+  args: unknown[];
+  expect: unknown;
+  options?: { sniffImages?: boolean };
+}
+
+/** `sniff_rule_share` 请求体（原样转发给 FluxCloud）：规则为 local 层，首条为主规则。 */
+export interface SniffShareRequest {
+  key?: string;
+  title: string;
+  description?: string;
+  rules: SniffRuleV1[];
+  samples?: SniffShareSample[];
+  tests?: SniffShareTest[];
+}
+
+export type SniffShareDisplayStatus = "pending" | "active" | "rejected" | "delisted" | "withdrawn";
+
+/** FluxCloud 的分享条目（用户视角）。 */
+export interface SniffShareDto {
+  id: string;
+  key: string;
+  title: string;
+  description: string;
+  sites: string[];
+  /** 存储状态。 */
+  status: "active" | "delisted" | "withdrawn";
+  displayStatus: SniffShareDisplayStatus;
+  listed: boolean;
+  ruleIds: string[];
+  publishedRevision: number | null;
+  latest: {
+    revision: number;
+    status: "pending" | "approved" | "rejected" | "superseded" | "withdrawn";
+    submittedAt: string;
+    reviewedAt: string | null;
+    reviewNote: string | null;
+  };
+  delistReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SniffShareResult {
+  share: SniffShareDto;
+  warnings: SniffShareIssue[];
+}
+
+export interface SniffSharesList {
+  /** false = 本机桌面端未登录 FluxCloud（未联网，`shares` 为空）。 */
+  signedIn: boolean;
+  shares: SniffShareDto[];
+}
+
+/**
+ * 分享请求失败。`code`：
+ * - 扩展侧：`desktop_required`（远程模式 / 无本机桌面端）、`host_outdated`（桌面端不支持分享）、
+ *   `host_unavailable`（桌面端不可达）、`host_error`（其它传输 / 应答异常）、`forbidden`（非扩展页调用）；
+ * - 桌面端 / FluxCloud：`not_signed_in`、`session_expired`、`account_disabled`、`cloud_unreachable`、`rate_limited`、
+ *   `sniff_rule_*` / `sniff_rules_*`（原样透传）、其余 `cloud_error`。`sniff_rule_check_failed` 带 `issues`。
+ */
+export interface SniffShareFailure {
+  ok: false;
+  code: string;
+  /** 桌面端给出的可读原因（本地化缺失时兜底）。 */
+  message: string;
+  issues: SniffShareIssue[];
+}
+
+export type SniffShareReply<T> = { ok: true; data: T } | SniffShareFailure;

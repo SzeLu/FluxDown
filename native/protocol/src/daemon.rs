@@ -2260,6 +2260,36 @@ pub struct SettingFieldDto {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub localizations:
         std::collections::BTreeMap<String, crate::plugin_i18n::SettingLocalizationDto>,
+    /// 是否随云同步上云；manifest `"sync": false` 或 `password` / `folder` 控件为 `false`。
+    #[serde(default = "default_true")]
+    pub sync: bool,
+}
+
+/// `daemon.plugin.removals` 结果：用户 / 同步执行卸载留下的删除事实（identity → 卸载时刻 unix 毫秒）。
+/// 插件从列表消失但没有删除记录（目录丢失、被隔离）不算卸载，云同步据此只重装不推墓碑。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PluginRemovalsDto {
+    pub removals: std::collections::BTreeMap<String, i64>,
+}
+
+/// `daemon.plugin.updateSettings` 宽松模式（`lenient: true`）的结果：合法键已写入，被拒的键逐条返回。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSettingsUpdateResultDto {
+    pub ok: bool,
+    #[serde(default)]
+    pub rejected: Vec<PluginSettingRejectionDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSettingRejectionDto {
+    pub key: String,
+    pub message: String,
 }
 
 /// plugin 层嗅探规则包（`daemon.plugin.sniffRules`）：`pack` 为 `null` 表示从未有过插件规则
@@ -2409,6 +2439,10 @@ pub struct PluginDto {
     /// （不受公开市场更新 / 撤回影响，由私有目录单独对账）。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
+    /// 云同步用安装来源：`market` / `private` / `local` / `dev` / `legacy`（旧版安装、来源未知）。
+    /// 只有 `market` / `private`（以及市场索引有同 identity 的 `legacy`）可跨设备同步。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2870,7 +2904,7 @@ pub struct GroupDto {
     pub name: String,
     /// 原始分享/清单链接（展示/复制用）。
     pub source_url: String,
-    /// 组根目录（子任务落盘 = 本值 + 清单条目的相对路径）。
+    /// 组根目录（= 基础保存目录 + 成员公共目录；子任务落盘 = 本值 + 去掉公共目录后的相对路径）。
     pub save_dir: String,
     /// Unix 秒级时间戳（字符串）。
     pub created_at: String,
@@ -2920,11 +2954,11 @@ pub struct CreateGroupRequest {
     /// 原始分享/清单链接（组行 `source_url`，展示/复制用）。
     #[serde(default)]
     pub source_url: String,
-    /// 组名（空 = 组根目录直接用 `save_dir`）。
+    /// 组名（仅用于显示，不参与目录）；全体成员共享公共目录时宿主改用该目录名。
     #[serde(default)]
     pub group_name: String,
-    /// 基础保存目录（组根目录 = `save_dir/sanitize(group_name)`）；
-    /// 空 = 使用全局默认保存目录。
+    /// 基础保存目录；组根 = 本目录 + 全体成员相对路径的公共目录，成员按去掉公共目录后的
+    /// 相对路径落在组根下（磁盘布局与 `rel_path` 一致）。空 = 使用全局默认保存目录。
     #[serde(default)]
     pub save_dir: String,
     /// 命名队列 ID（空 = 默认队列）。
@@ -2966,12 +3000,14 @@ pub struct CreateGroupRequest {
     pub items: Vec<GroupItemRequest>,
 }
 
-/// 创建任务组响应（`POST /api/v1/groups`）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 创建任务组响应（`POST /api/v1/groups`）。只有一个条目时不建组，直接建普通任务：
+/// 此时 `groupId` 为空、`taskId` 为新任务 ID；建组时 `taskId` 为空。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct CreateGroupResponse {
     pub group_id: String,
+    pub task_id: String,
 }
 
 /// 前置预解析请求（`POST /api/v1/resolve/preview`）。只读、不建任务、
@@ -4164,7 +4200,8 @@ pub struct Ed2kServerSubRefreshResponse {
     pub total_sources: i64,
     /// 缓存更新时间（Unix 秒；本次未成功时沿用旧值）。
     pub updated_at: i64,
-    /// 全部源失败时的错误摘要（成功时为空）。
+    /// 失败源的错误摘要（`源: 原因`，`; ` 拼接）：任一源失败即非空，含 `success = true` 的部分失败；
+    /// 全部源成功时为空。
     pub error: String,
 }
 
@@ -4329,7 +4366,7 @@ pub struct TokenResponse {
     pub note: String,
 }
 
-/// 首次运行状态（`GET /api/v1/setup/status`，**无鉴权**）。
+/// 首次运行状态（`GET /api/v1/setup/status`，无鉴权，不回传引导码）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
@@ -4338,15 +4375,24 @@ pub struct SetupStatusResponse {
     pub setup_required: bool,
     /// 访问密钥最短长度（前端提示与校验用，避免两端各写一份常量）。
     pub min_length: i64,
+    /// 密钥仍空且已装入一次性引导码。不回传密文。
+    #[serde(default)]
+    pub needs_bootstrap: bool,
 }
 
-/// 首次运行设置访问密钥请求（`POST /api/v1/setup`，**无鉴权**）。
+/// 首次运行设置访问密钥请求（`POST /api/v1/setup`）。
+///
+/// 密钥仍空时必须携带与 `<agent data_dir>/setup-bootstrap` 一致的引导码
+/// （body 字段或 `X-FluxDown-Bootstrap`），否则 401。已设密钥时 409。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SetupRequest {
     /// 用户设定的访问密钥；规则见 `config::validate_access_key`。
     pub token: String,
+    /// 一次性引导码。密钥仍空时必填。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap: Option<String>,
 }
 
 // ---------------------------------------------------------------------------

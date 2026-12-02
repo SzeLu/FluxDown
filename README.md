@@ -70,14 +70,14 @@ Desktop RSS only collects history on the first fetch. **Download all eligible** 
 Download-list exports include selected tasks from the current host and selected FluxCloud remote tasks, even when only remote tasks are selected.
 The URL column for a FluxCloud remote task is available only if its source device shares download URLs.
 
-Task exports are UTF-8 text with `Name`, `URL`, and `Size (bytes)` columns separated by tabs. Decode `\\`, `\t`, `\r`, and `\n` as a backslash, tab, carriage return, and line feed respectively, in a single pass after splitting fields. Unknown values are blank; resolved plugin lists do not expose direct per-file URLs. The desktop and Web clipboard action additionally prefixes text starting with spreadsheet formula markers or a quote (after leading whitespace) with an apostrophe; TXT files do not add that prefix.
+Task exports are UTF-8 text with three tab-separated columns: name, URL, and size in bytes. The header row uses the app's current UI language (English: `Name`, `URL`, `Size (bytes)`), so parse columns by position, not by header text. Decode `\\`, `\t`, `\r`, and `\n` as a backslash, tab, carriage return, and line feed respectively, in a single pass after splitting fields. Unknown values are blank; resolved plugin lists do not expose direct per-file URLs. The desktop and Web clipboard action additionally prefixes text starting with spreadsheet formula markers or a quote (after leading whitespace) with an apostrophe; TXT files do not add that prefix.
 
 New-download batches use explicit `out=` names first, then available names from the link itself (HTTP(S)/FTP file paths, magnet `dn`, or eD2k file names). Links without a known name leave that field blank.
 A new-download batch exports the byte size declared by an eD2k file link, including `0` for a valid empty file. Links without known size metadata leave the size blank.
 
 Resolved plugin lists export only checked files, including checked files hidden by the current search or filter. The name column contains each file's relative path. Where variant selection is available, an explicitly chosen variant with unknown size leaves the size blank, even if the default item size is known.
 
-**Privacy:** local downloads do not require a FluxCloud account. Cloud features are optional. Anonymous installation and daily-active statistics are controlled by `analytics_enabled` and can be disabled; they do not collect download/task information. This is not a zero-telemetry application.
+**Privacy:** local downloads do not require a FluxCloud account. Cloud features are optional. Anonymous installation and daily-active statistics are controlled by `analytics_enabled` and can be disabled; they do not collect download/task information. The CDN acceleration network (`cdn_crowd_enabled`, on by default) anonymously shares node speed measurements for direct HTTPS downloads (domain, CDN node IP, speed — never URL paths, file names or account details) and can be disabled in Settings → Download → Connection; see the [privacy policy](https://fluxdown.com/privacy/#cdn-network). This is not a zero-telemetry application.
 
 ## FluxDown vs. IDM
 
@@ -125,7 +125,7 @@ From a checkout, use the supplied [Compose configuration](docker/docker-compose.
 docker compose -f docker/docker-compose.yml up -d
 ```
 
-Open `http://<server>:17800/` and set an access key in the first-run wizard. The key must contain 8–128 visible ASCII characters, including both a letter and a digit. Set it up on a trusted network before exposing the service; use an HTTPS reverse proxy for remote access.
+Open `http://<server>:17800/` and complete the first-run wizard: it asks for a one-time setup code, then lets you set an access key. For Docker, read the code from `docker logs <container>` or from `agent/setup-bootstrap` in the data volume; the Synology, fnOS and QNAP packages put `FluxDown-setup-code.txt` in the download (Public) shared folder, and OpenWrt shows it in LuCI. The key must contain 8–128 visible ASCII characters, including both a letter and a digit. Set it up on a trusted network before exposing the service; use an HTTPS reverse proxy for remote access.
 
 **Browser extension:** Viewing remote progress and removing tasks requires the host’s Management API. If an existing Docker deployment can accept downloads but cannot list tasks, open the server’s Web UI, enable **Settings → API Service → Management API**, then test the connection again in the extension. If you use a reverse proxy, make sure it forwards `/api/v1/` requests. Remote Only shows the server automatically; in Desktop First, select Remote server in the task panel. Removing tasks does not delete downloaded files.
 
@@ -356,6 +356,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
+
+## Thanks
+
+<a href="https://www.ghxi.com"><img src="https://img.lovestu.com/uploads/2019/12/2020logo.png" alt="果核剥壳" height="40"></a>
+
+- Thanks to [果核剥壳 (ghxi.com)](https://www.ghxi.com) for listing FluxDown.
+- Recommended: [果核看图 (pic.ghxi.com)](https://pic.ghxi.com), an image viewer from the 果核 team.
 
 ## License
 

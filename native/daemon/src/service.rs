@@ -12,12 +12,12 @@ use fluxdown_engine::log_info;
 use fluxdown_protocol::method;
 use fluxdown_protocol::{
     ApplicationErrorCode, CREATE_TASKS_BATCH_ID_MAX_LEN, CREATE_TASKS_MAX_ITEMS,
-    CdnConfigApplyParams, CdnReportAckParams, CreateGroupRequest, CreateQueueRequest,
-    DaemonConfigPatch, DaemonCreateTaskParams, DaemonCreateTasksParams, DaemonCreateTasksResult,
-    DaemonDeleteTasksParams, DaemonTaskIdsParams, MigrationAckParams, RpcErrorData, RpcErrorObject,
-    RpcRequest, RpcResponse, SelectionResolutionDto, ServiceHello, SiteAuthCredentialDto,
-    SiteAuthDeleteParams, SiteAuthMatchParams, SnapshotBody, TaskActivityQuery,
-    TaskSpeedHistoryQuery,
+    CdnConfigApplyParams, CdnReportAckParams, CreateGroupRequest, CreateGroupResponse,
+    CreateQueueRequest, DaemonConfigPatch, DaemonCreateTaskParams, DaemonCreateTasksParams,
+    DaemonCreateTasksResult, DaemonDeleteTasksParams, DaemonTaskIdsParams, MigrationAckParams,
+    RpcErrorData, RpcErrorObject, RpcRequest, RpcResponse, SelectionResolutionDto, ServiceHello,
+    SiteAuthCredentialDto, SiteAuthDeleteParams, SiteAuthMatchParams, SnapshotBody,
+    TaskActivityQuery, TaskSpeedHistoryQuery,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -663,6 +663,20 @@ impl DaemonService {
                 })
                 .await
             }
+            method::DAEMON_TASK_CLEAN_UNFINISHED => {
+                let params = parse_params::<DaemonTaskIdsParams>(params)?;
+                match self
+                    .actor
+                    .execute(ActorOperation::CleanUnfinishedTasks {
+                        task_ids: params.task_ids,
+                    })
+                    .await
+                {
+                    Ok(ActorResult::CleanedUnfinished(deleted)) => to_value(deleted),
+                    Ok(_) => Err(internal_error("unexpected actor result".to_owned())),
+                    Err(error) => Err(actor_error(error)),
+                }
+            }
             method::DAEMON_QUEUE_LIST => {
                 to_value(self.events.inspect(|snapshot| snapshot.queues.clone()))
             }
@@ -790,7 +804,10 @@ impl DaemonService {
                     })
                     .await
                 {
-                    Ok(ActorResult::Created(group_id)) => to_value(json!({ "groupId": group_id })),
+                    Ok(ActorResult::GroupCreated(created)) => to_value(CreateGroupResponse {
+                        group_id: created.group_id().unwrap_or_default().to_owned(),
+                        task_id: created.task_id().unwrap_or_default().to_owned(),
+                    }),
                     Ok(_) => Err(internal_error("unexpected actor result".to_owned())),
                     Err(error) => Err(actor_error(error)),
                 }
@@ -1408,6 +1425,28 @@ impl DaemonService {
             method::DAEMON_PLUGIN_UPDATE_SETTINGS => {
                 let params = parse_params::<PluginSettingsParams>(params)?;
                 let entries = params.entries.into_iter().collect::<Vec<_>>();
+                if params.lenient {
+                    // 云同步应用插件配置：逐键校验，合法键写入，被拒的键逐条返回。
+                    let rejected = self
+                        .plugin_manager()?
+                        .update_settings_lenient(&params.identity, &entries)
+                        .await
+                        // 被拒的单键已在结果里；到这里的是插件缺失 / 写库失败等整体错误，
+                        // 不能报 InvalidArgument（agent 会当作旧 daemon 整批拒收而不再重试）。
+                        .map_err(|error| internal_error(format!("{error:#}")))?;
+                    return to_value(fluxdown_protocol::daemon::PluginSettingsUpdateResultDto {
+                        ok: true,
+                        rejected: rejected
+                            .into_iter()
+                            .map(|(key, message)| {
+                                fluxdown_protocol::daemon::PluginSettingRejectionDto {
+                                    key,
+                                    message,
+                                }
+                            })
+                            .collect(),
+                    });
+                }
                 self.plugin_manager()?
                     .update_settings(&params.identity, &entries)
                     .await
@@ -1418,6 +1457,15 @@ impl DaemonService {
                         other => invalid_argument("entries", &other.to_string()),
                     })?;
                 Ok(json!({ "ok": true }))
+            }
+            #[cfg(feature = "plugins")]
+            method::DAEMON_PLUGIN_REMOVALS => {
+                let removals = self
+                    .plugin_manager()?
+                    .removals()
+                    .await
+                    .map_err(|error| internal_error(format!("{error:#}")))?;
+                to_value(fluxdown_protocol::daemon::PluginRemovalsDto { removals })
             }
             #[cfg(feature = "plugins")]
             method::DAEMON_PLUGIN_INSTALL => {
@@ -1656,6 +1704,7 @@ impl DaemonService {
             | method::DAEMON_PLUGIN_INSTALL_DEV
             | method::DAEMON_PLUGIN_RELOAD_DEV
             | method::DAEMON_PLUGIN_UNINSTALL
+            | method::DAEMON_PLUGIN_REMOVALS
             | method::DAEMON_PLUGIN_MARKET_LIST
             | method::DAEMON_PLUGIN_MARKET_INSTALL
             | method::DAEMON_PLUGIN_IGNORE_RETRY
@@ -1796,6 +1845,24 @@ impl DaemonService {
                     .await
                     .map_err(|error| internal_error(format!("{error:#}")))?;
                 to_value(fluxdown_engine_protocol::egress_plan_to_dto(plan))
+            }
+            method::DAEMON_NET_INTERFACES => {
+                to_value(fluxdown_engine_protocol::net_interfaces_to_dto(
+                    fluxdown_engine::net_iface::collect().await,
+                ))
+            }
+            method::DAEMON_NET_MEASURE_ROUTES => {
+                let params = parse_params::<fluxdown_protocol::NetMeasureParams>(params)?;
+                let request = fluxdown_engine_protocol::net_measure_request(params);
+                match self
+                    .actor
+                    .execute(ActorOperation::MeasureRoutes { request })
+                    .await
+                {
+                    Ok(ActorResult::NetMeasure(result)) => to_value(result),
+                    Ok(_) => Err(internal_error("unexpected actor result".to_owned())),
+                    Err(error) => Err(actor_error(error)),
+                }
             }
             #[cfg(feature = "bt")]
             method::DAEMON_BT_GUARD_STATE
@@ -2797,6 +2864,8 @@ struct PluginEnabledParams {
 struct PluginSettingsParams {
     identity: String,
     entries: HashMap<String, String>,
+    #[serde(default)]
+    lenient: bool,
 }
 
 #[cfg(feature = "plugins")]
@@ -3080,6 +3149,13 @@ fn actor_error(error: ActorCallError) -> RpcErrorObject {
                 fluxdown_engine::downloader::POST_ONLY_RESUME_MESSAGE,
                 RpcErrorData::new(ApplicationErrorCode::Conflict, false)
                     .with_reason(fluxdown_protocol::ErrorReason::BrowserRequestRequired),
+            )
+        }
+        ActorCallError::Operation(error @ ActorError::TaskRestartTimeout) => {
+            RpcErrorObject::application(
+                error.to_string(),
+                RpcErrorData::new(ApplicationErrorCode::Conflict, false)
+                    .with_reason(fluxdown_protocol::ErrorReason::TaskRestartTimeout),
             )
         }
         ActorCallError::Operation(ActorError::TaskStateConflict(message)) => {

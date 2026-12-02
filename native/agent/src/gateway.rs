@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::api_host::AgentApiHost;
+use crate::assistant::{AssistantError, AssistantService};
 use crate::capture::{BlobError, BlobKind, CaptureError, CaptureService, DaemonBlobClient};
 use crate::cloud::{CloudApi, CloudAuthService, CloudError};
 use crate::cloud_notify::CloudNotifyService;
@@ -73,6 +74,8 @@ pub struct GatewayService {
     sync: Arc<SyncService>,
     remote: Arc<RemoteTaskService>,
     notify: Arc<CloudNotifyService>,
+    /// AI 助手；嵌入式宿主不装配（`agent.assistant.*` 返回 Unsupported）。
+    assistant: Option<Arc<AssistantService>>,
     capture: Arc<CaptureService>,
     blobs: Arc<DaemonBlobClient>,
     private_plugins: PrivatePluginService,
@@ -126,6 +129,13 @@ impl GatewayService {
         );
         let private_plugins =
             PrivatePluginService::new(Arc::clone(&cloud), Arc::clone(&daemon), Arc::clone(&blobs));
+        // 云同步的集合对账用:私有来源插件走与「安装私有插件」同一条路径;自动安装插件后发本机通知。
+        sync.attach_private_plugins(PrivatePluginService::new(
+            Arc::clone(&cloud),
+            Arc::clone(&daemon),
+            Arc::clone(&blobs),
+        ));
+        sync.attach_notifier(Arc::clone(&local.notifier));
         Self {
             daemon,
             events,
@@ -134,6 +144,7 @@ impl GatewayService {
             sync,
             remote,
             notify,
+            assistant: None,
             capture,
             blobs,
             private_plugins,
@@ -197,6 +208,19 @@ impl GatewayService {
             self.hello.capabilities.push(capability);
         }
         self
+    }
+
+    /// 装配 AI 助手（`agent.assistant.*`）。
+    #[must_use]
+    pub(crate) fn with_assistant(mut self, assistant: Arc<AssistantService>) -> Self {
+        self.assistant = Some(assistant);
+        self
+    }
+
+    fn assistant(&self) -> Result<&Arc<AssistantService>, RpcErrorData> {
+        self.assistant
+            .as_ref()
+            .ok_or_else(|| RpcErrorData::new(ApplicationErrorCode::Unsupported, false))
     }
 
     /// 构造 RPC 响应，并把连接级上下文（「本机来源」判定、会话凭据）透传给 [`Self::dispatch_with`]。
@@ -443,6 +467,8 @@ impl GatewayService {
                 )
                 .await
             }
+            method::AGENT_PROFILE_SET_AVATAR => self.set_avatar(request.params).await,
+            method::AGENT_PROFILE_CLEAR_AVATAR => self.clear_avatar().await,
             method::AGENT_DEVICE_LIST => self.device_list().await,
             method::AGENT_REMOTE_RECONNECT => {
                 if !self.cloud.is_authenticated().await {
@@ -489,6 +515,18 @@ impl GatewayService {
                     .await
                     .and_then(to_value)
             }
+            method::AGENT_CLOUD_THEME_LIST => cloud_value(self.cloud.cloud_themes().await),
+            method::AGENT_CLOUD_THEME_GET => {
+                let request =
+                    parse_params::<fluxdown_protocol::CloudThemeGetParams>(request.params)?;
+                cloud_value(self.cloud.cloud_theme(&request.theme_id).await)
+            }
+            method::AGENT_CLOUD_THEME_SHARE => {
+                let request =
+                    parse_params::<fluxdown_protocol::CloudThemeShareParams>(request.params)?;
+                cloud_value(self.cloud.share_cloud_theme(&request).await)
+            }
+            method::AGENT_CLOUD_THEME_MINE => cloud_value(self.cloud.cloud_theme_mine().await),
             method::AGENT_REFERRAL_SUMMARY => {
                 cloud_value(self.cloud.referral("/summary", Method::GET, None).await)
             }
@@ -590,6 +628,70 @@ impl GatewayService {
                     parse_params::<fluxdown_protocol::CloudNotifyDeliveriesParams>(request.params)?;
                 cloud_value(self.notify.deliveries(&params).await)
             }
+            method::AGENT_ASSISTANT_GET => to_value(self.assistant()?.get().await),
+            method::AGENT_ASSISTANT_REFRESH => assistant_value(self.assistant()?.refresh().await),
+            method::AGENT_ASSISTANT_SESSIONS => {
+                let params =
+                    parse_params::<fluxdown_protocol::AssistantSessionsParams>(request.params)?;
+                assistant_value(self.assistant()?.sessions(params).await)
+            }
+            method::AGENT_ASSISTANT_SESSION => {
+                let params =
+                    parse_params::<fluxdown_protocol::AssistantSessionIdParams>(request.params)?;
+                assistant_value(self.assistant()?.session(params).await)
+            }
+            method::AGENT_ASSISTANT_DELETE_SESSION => {
+                let params =
+                    parse_params::<fluxdown_protocol::AssistantSessionIdParams>(request.params)?;
+                assistant_ok(self.assistant()?.delete_session(params).await)
+            }
+            method::AGENT_ASSISTANT_CLEAR_SESSIONS => {
+                assistant_value(self.assistant()?.clear_sessions().await)
+            }
+            method::AGENT_ASSISTANT_ASK => {
+                let params = parse_params::<fluxdown_protocol::AssistantAskParams>(request.params)?;
+                assistant_value(self.assistant()?.ask(params).await)
+            }
+            method::AGENT_ASSISTANT_CANCEL => {
+                let params =
+                    parse_params::<fluxdown_protocol::AssistantSessionIdParams>(request.params)?;
+                assistant_ok(self.assistant()?.cancel(params).await)
+            }
+            method::AGENT_ASSISTANT_CONFIRM => {
+                let params =
+                    parse_params::<fluxdown_protocol::AssistantConfirmParams>(request.params)?;
+                assistant_ok(self.assistant()?.confirm(params).await)
+            }
+            method::AGENT_ASSISTANT_RATE => {
+                let params =
+                    parse_params::<fluxdown_protocol::AssistantRateParams>(request.params)?;
+                assistant_ok(self.assistant()?.rate(params).await)
+            }
+            method::AGENT_ASSISTANT_CONFIRM_ISSUE => {
+                let params =
+                    parse_params::<fluxdown_protocol::AssistantIssueParams>(request.params)?;
+                assistant_value(self.assistant()?.confirm_issue(params).await)
+            }
+            method::AGENT_ASSISTANT_DISCARD_ISSUE => {
+                let params =
+                    parse_params::<fluxdown_protocol::AssistantIssueParams>(request.params)?;
+                assistant_ok(self.assistant()?.discard_issue(params).await)
+            }
+            method::AGENT_ASSISTANT_RENAME_SESSION => {
+                let params =
+                    parse_params::<fluxdown_protocol::AssistantRenameParams>(request.params)?;
+                assistant_value(self.assistant()?.rename_session(params).await)
+            }
+            method::AGENT_ASSISTANT_EXPORT_SESSION => {
+                let params =
+                    parse_params::<fluxdown_protocol::AssistantExportParams>(request.params)?;
+                assistant_value(self.assistant()?.export_session(params).await)
+            }
+            method::AGENT_ASSISTANT_ATTACHMENT => {
+                let params =
+                    parse_params::<fluxdown_protocol::AssistantAttachmentParams>(request.params)?;
+                assistant_value(self.assistant()?.attachment(params).await)
+            }
             method::AGENT_SYNC_GET => to_value(self.sync.status().await),
             method::AGENT_SYNC_ENABLE => sync_value(self.sync.set_enabled(true).await),
             method::AGENT_SYNC_DISABLE => sync_value(self.sync.set_enabled(false).await),
@@ -598,7 +700,68 @@ impl GatewayService {
                 let params =
                     parse_params::<fluxdown_protocol::SyncLocalOnlyParams>(request.params)?;
                 self.sync
-                    .set_local_only(&params.keys, params.local_only)
+                    .set_local_only(&params.keys, params.local_only, params.prefer)
+                    .await
+                    .map_err(sync_error_data)
+                    .and_then(to_value)
+            }
+            method::AGENT_SYNC_ACK_GENERATION => self
+                .sync
+                .ack_generation()
+                .await
+                .map_err(sync_error_data)
+                .and_then(to_value),
+            method::AGENT_SYNC_SCOPE => to_value(self.sync.scope().await),
+            method::AGENT_SYNC_SET_COLLECTION_POLICY => {
+                let params =
+                    parse_params::<fluxdown_protocol::SyncCollectionPolicyParams>(request.params)?;
+                self.sync
+                    .set_collection_policy(&params.collection, params.policy)
+                    .await
+                    .map_err(sync_error_data)
+                    .and_then(to_value)
+            }
+            method::AGENT_SYNC_PENDING => to_value(self.sync.pending().await),
+            method::AGENT_SYNC_ACCEPT_PENDING => {
+                let params =
+                    parse_params::<fluxdown_protocol::SyncAcceptPendingParams>(request.params)?;
+                self.sync
+                    .accept_pending(params)
+                    .await
+                    .map_err(sync_error_data)
+                    .and_then(to_value)
+            }
+            method::AGENT_SYNC_DISMISS_PENDING => {
+                let params =
+                    parse_params::<fluxdown_protocol::SyncPendingIdParams>(request.params)?;
+                self.sync
+                    .dismiss_pending(&params.id)
+                    .await
+                    .map_err(sync_error_data)
+                    .and_then(to_value)
+            }
+            method::AGENT_SYNC_OVERWRITE_CLOUD => {
+                let params = parse_params::<fluxdown_protocol::SyncBulkParams>(request.params)?;
+                self.sync
+                    .overwrite_cloud(params.dry_run)
+                    .await
+                    .map_err(sync_error_data)
+                    .and_then(to_value)
+            }
+            method::AGENT_SYNC_RESTORE_FROM_CLOUD => {
+                let params = parse_params::<fluxdown_protocol::SyncBulkParams>(request.params)?;
+                self.sync
+                    .restore_from_cloud(params.dry_run)
+                    .await
+                    .map_err(sync_error_data)
+                    .and_then(to_value)
+            }
+            method::AGENT_SYNC_HISTORY => to_value(self.sync.history().await),
+            method::AGENT_SYNC_REVERT => {
+                let params =
+                    parse_params::<fluxdown_protocol::SyncHistoryRevertParams>(request.params)?;
+                self.sync
+                    .revert(&params.id)
                     .await
                     .map_err(sync_error_data)
                     .and_then(to_value)
@@ -876,7 +1039,61 @@ impl GatewayService {
                 .await
                 .map_err(cloud_error_data)?,
         );
+        // 原样透传的 `MeResponse` 里头像是云端相对路径：与会话投影一致地解析成绝对地址。
+        let mut value = value;
+        crate::cloud::resolve_avatar_value(&self.cloud.endpoint().base_url, &mut value);
         Ok(value)
+    }
+
+    /// `agent.profile.setAvatar`：解码并规范化用户图片（阻塞线程池），上传后写回会话。
+    async fn set_avatar(
+        &self,
+        params: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, RpcErrorData> {
+        let params = parse_params::<fluxdown_protocol::ProfileAvatarSetParams>(params)?;
+        let avatar = tokio::task::spawn_blocking(move || {
+            crate::cloud::decode_avatar_param(&params.data)
+                .and_then(|source| crate::cloud::normalize_avatar(&source, params.crop))
+        })
+        .await
+        .map_err(|error| internal_error("avatar normalize join", error))?
+        .map_err(|error| {
+            tracing::debug!(error = %error, "avatar image rejected");
+            match error {
+                crate::cloud::AvatarError::Crop => invalid_field("crop"),
+                _ => invalid_field("data"),
+            }
+        })?;
+        let epoch = self.cloud.request_epoch();
+        let value = self
+            .cloud
+            .at_epoch(epoch)
+            .upload_avatar(avatar)
+            .await
+            .map_err(cloud_error_data)?;
+        let session = self
+            .cloud
+            .persist_profile(epoch, value)
+            .await
+            .map_err(cloud_error_data)?;
+        to_value(session)
+    }
+
+    /// `agent.profile.clearAvatar`：删除云端头像后写回会话。
+    async fn clear_avatar(&self) -> Result<serde_json::Value, RpcErrorData> {
+        let epoch = self.cloud.request_epoch();
+        let value = self
+            .cloud
+            .at_epoch(epoch)
+            .profile_call::<serde_json::Value>(Method::DELETE, "/avatar", None)
+            .await
+            .map_err(cloud_error_data)?;
+        let session = self
+            .cloud
+            .persist_profile(epoch, value)
+            .await
+            .map_err(cloud_error_data)?;
+        to_value(session)
     }
 
     // Keep prepare, link update, persistence, commit and their rollbacks in one serialized
@@ -888,7 +1105,7 @@ impl GatewayService {
     ) -> Result<serde_json::Value, RpcErrorData> {
         let patch = parse_params::<fluxdown_protocol::GatewayPatchParams>(Some(params))?;
         let _transaction = self.gateway_patch_lock.lock().await;
-        // server 模式的密钥同时是首次设置的开关：空值会把服务重新暴露给匿名 setup，
+        // server 模式的密钥同时是首次设置的开关：空值会在下次启动重新要求引导码，
         // 不合规的值会让 Web 登录页拒绝自己。二者都在这里拒绝。
         if self.server_mode
             && patch
@@ -1872,6 +2089,7 @@ fn platform_error_data(error: PlatformError) -> RpcErrorData {
             tracing::debug!(path = %path.display(), "platform target is missing");
             RpcErrorData::new(ApplicationErrorCode::NotFound, false)
         }
+        PlatformError::Declined => RpcErrorData::new(ApplicationErrorCode::Cancelled, false),
         error @ (PlatformError::Io(_) | PlatformError::Failed(_)) => {
             internal_error("platform action", error)
         }
@@ -1973,6 +2191,29 @@ fn cloud_error_data(error: CloudError) -> RpcErrorData {
     error.to_rpc_error()
 }
 
+fn assistant_value<T: serde::Serialize>(
+    result: Result<T, AssistantError>,
+) -> Result<serde_json::Value, RpcErrorData> {
+    result.map_err(assistant_error_data).and_then(to_value)
+}
+
+fn assistant_ok(result: Result<(), AssistantError>) -> Result<serde_json::Value, RpcErrorData> {
+    result
+        .map(|()| serde_json::json!({ "ok": true }))
+        .map_err(assistant_error_data)
+}
+
+/// 助手错误 → RPC 错误。RPC 错误体不带文本：可读原因进日志;提问 / 刷新配置失败另记入
+/// `AssistantStateDto.last_error_message`,由 UI 展示。
+fn assistant_error_data(error: AssistantError) -> RpcErrorData {
+    tracing::debug!(
+        code = ?error.data.code,
+        message = %error.message,
+        "assistant request failed"
+    );
+    error.data
+}
+
 fn sync_value(
     result: Result<(), crate::sync::SyncError>,
 ) -> Result<serde_json::Value, RpcErrorData> {
@@ -1990,12 +2231,22 @@ fn sync_error_data(error: crate::sync::SyncError) -> RpcErrorData {
             tracing::debug!(%message, "rejected synced preference value");
             RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
         }
+        SyncError::Rejected { reason, field } => RpcErrorData {
+            field,
+            reason: Some(reason),
+            ..RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
+        },
         SyncError::UnknownKey(key) => {
             tracing::debug!(%key, "rejected a key outside the sync catalog");
             invalid_field("keys")
         }
+        SyncError::NotFound(id) => {
+            tracing::debug!(%id, "sync item not found");
+            RpcErrorData::new(ApplicationErrorCode::NotFound, false)
+        }
         SyncError::Disabled => RpcErrorData::new(ApplicationErrorCode::Conflict, false),
         SyncError::AccountChanged => RpcErrorData::new(ApplicationErrorCode::Unavailable, true),
+        SyncError::DaemonNotReady => RpcErrorData::new(ApplicationErrorCode::Unavailable, true),
         SyncError::Protocol(message) => internal_error("config sync protocol", message),
         SyncError::State(error) => internal_error("agent state", error),
     }
@@ -2639,9 +2890,10 @@ enum Lane {
     Cloud,
     /// 透传给 daemon 的下载命令与设置写入，同通道串行以保持命令顺序。
     Daemon,
-    /// 透传给 daemon 的长耗时方法（组件安装、插件市场、连通性测试等，清单见
-    /// `fluxdown_protocol::method::SLOW_DAEMON_METHODS`）：daemon 本就按请求并发处理，
-    /// 这里同样并发下发，不堵住普通 daemon 命令，也不被彼此堵住。
+    /// 并发下发的通道：透传给 daemon 的长耗时方法（组件安装、插件市场、连通性测试等，清单见
+    /// `fluxdown_protocol::method::SLOW_DAEMON_METHODS`）与 `agent.assistant.*`（提问期间的取消 /
+    /// 确认必须能越过在途请求）。daemon 本就按请求并发处理，这里同样并发下发，不堵住普通
+    /// daemon 命令，也不被彼此堵住。
     DaemonSlow,
     /// 其余本机操作。
     Local,
@@ -2649,7 +2901,8 @@ enum Lane {
     Icon,
     /// 局域网配对 / 诊断：含最长约 70s 的对端等待或外部探测，单独成道，不堵住心跳与本机设置操作。
     Slow,
-    /// Doctor 修复：可能等待用户在系统授权对话框里操作数分钟，单独成道，不堵住配对与重新诊断。
+    /// 等待用户在系统对话框里操作（Doctor 修复的授权框、macOS 改默认程序的确认框），可能
+    /// 持续数分钟：单独成道，不堵住配对、重新诊断与其他本机操作；同道串行，确认框不叠弹。
     Repair,
 }
 
@@ -2664,11 +2917,32 @@ fn lane_for(method_name: &str) -> Lane {
             Lane::Daemon
         };
     }
+    // 助手方法是云端往返(建会话、提问等响应头),且 `cancel` / `confirm` 必须能越过在途的提问:
+    // 与慢 daemon 调用同道并发下发,不占用串行的 Local / Cloud 通道。
+    if method_name.starts_with("agent.assistant.") {
+        return Lane::DaemonSlow;
+    }
     // 私有包安装 = 云端目录 + 下载（分钟级）+ daemon 安装：与慢 daemon 调用同道并发下发，
     // 不占用串行的 Cloud 通道（登录 / 设备 / 同步等不能被它堵住）。目录 `list` 仍走 Cloud。
     if matches!(
         method_name,
         method::AGENT_CAPTURE_PREVIEW | method::AGENT_PRIVATE_PLUGIN_INSTALL
+    ) {
+        return Lane::DaemonSlow;
+    }
+    // 取同步闸门的同步方法(立即同步 / 恢复 / 覆盖 / 撤销 / 处理待处理项 / 重新加入同步)会排在后台对账
+    // 之后,而对账可能在下载 / 安装插件(分钟级):与慢 daemon 调用同道并发下发,不堵住串行的 Cloud 通道
+    // (登录 / 设备 / 私有目录列表等)。
+    if matches!(
+        method_name,
+        method::AGENT_SYNC_NOW
+            | method::AGENT_SYNC_SET_LOCAL_ONLY
+            | method::AGENT_SYNC_ACK_GENERATION
+            | method::AGENT_SYNC_ACCEPT_PENDING
+            | method::AGENT_SYNC_DISMISS_PENDING
+            | method::AGENT_SYNC_OVERWRITE_CLOUD
+            | method::AGENT_SYNC_RESTORE_FROM_CLOUD
+            | method::AGENT_SYNC_REVERT
     ) {
         return Lane::DaemonSlow;
     }
@@ -2682,7 +2956,7 @@ fn lane_for(method_name: &str) -> Lane {
     ) {
         return Lane::Icon;
     }
-    const CLOUD_PREFIXES: [&str; 11] = [
+    const CLOUD_PREFIXES: [&str; 12] = [
         "agent.auth.",
         "agent.profile.",
         "agent.device.",
@@ -2691,6 +2965,7 @@ fn lane_for(method_name: &str) -> Lane {
         "agent.referral.",
         "agent.pluginFavorite.",
         "agent.privatePlugin.",
+        "agent.cloudTheme.",
         "agent.remote.",
         "agent.sync.",
         "agent.update.",
@@ -2700,7 +2975,12 @@ fn lane_for(method_name: &str) -> Lane {
         .any(|prefix| method_name.starts_with(prefix))
     {
         Lane::Cloud
-    } else if method_name == fluxdown_protocol::method::AGENT_DIAGNOSTICS_REPAIR {
+    } else if matches!(
+        method_name,
+        fluxdown_protocol::method::AGENT_DIAGNOSTICS_REPAIR
+            | fluxdown_protocol::method::AGENT_PLATFORM_SET_FILE_ASSOCIATION
+            | fluxdown_protocol::method::AGENT_PLATFORM_SET_URL_PROTOCOL
+    ) {
         Lane::Repair
     } else if method_name.starts_with("agent.link.")
         || method_name == method::AGENT_SOUND_PREVIEW
@@ -3306,6 +3586,11 @@ mod tests {
             api_config.token = api_token.clone();
             api_config.lan_enabled = !bound.ip().is_loopback();
             api_config.enforce_loopback_host = bound.ip().is_loopback();
+            let assistant = Arc::new(crate::assistant::AssistantService::new(
+                cloud_api.clone(),
+                events.clone(),
+                tokio_util::sync::CancellationToken::new(),
+            ));
             let mut gateway = GatewayService::new(
                 daemon,
                 events.clone(),
@@ -3324,7 +3609,8 @@ mod tests {
                 api_token.clone(),
                 local,
             )
-            .with_server_mode(server_mode);
+            .with_server_mode(server_mode)
+            .with_assistant(assistant);
             if attach_link {
                 gateway = gateway.with_link(link.clone());
             }
@@ -3349,6 +3635,7 @@ mod tests {
                         demo: false,
                         allow_local_platform,
                         link: attach_link.then(|| link.clone()),
+                        setup_gate: Arc::new(crate::server_mode::SetupGate::new(&dir)),
                     })
                     .expect("server handle"),
                 ))
@@ -5025,10 +5312,25 @@ mod tests {
             Lane::Slow
         ));
         assert!(matches!(lane_for("agent.remote.reconnect"), Lane::Local));
+        // 助手的取消 / 确认要能越过在途的提问：并发通道，不与串行的 Local / Cloud 共道。
+        for name in [
+            fluxdown_protocol::method::AGENT_ASSISTANT_ASK,
+            fluxdown_protocol::method::AGENT_ASSISTANT_CANCEL,
+            fluxdown_protocol::method::AGENT_ASSISTANT_CONFIRM,
+            fluxdown_protocol::method::AGENT_ASSISTANT_RENAME_SESSION,
+            fluxdown_protocol::method::AGENT_ASSISTANT_EXPORT_SESSION,
+            fluxdown_protocol::method::AGENT_ASSISTANT_ATTACHMENT,
+        ] {
+            assert!(matches!(lane_for(name), Lane::DaemonSlow), "{name}");
+        }
         for name in [
             fluxdown_protocol::method::AGENT_PLUGIN_FAVORITE_LIST,
             fluxdown_protocol::method::AGENT_PLUGIN_FAVORITE_SET,
             fluxdown_protocol::method::AGENT_PRIVATE_PLUGIN_LIST,
+            fluxdown_protocol::method::AGENT_CLOUD_THEME_LIST,
+            fluxdown_protocol::method::AGENT_CLOUD_THEME_GET,
+            fluxdown_protocol::method::AGENT_CLOUD_THEME_SHARE,
+            fluxdown_protocol::method::AGENT_CLOUD_THEME_MINE,
         ] {
             assert!(matches!(lane_for(name), Lane::Cloud), "{name}");
         }
@@ -5037,6 +5339,37 @@ mod tests {
             lane_for(fluxdown_protocol::method::AGENT_PRIVATE_PLUGIN_INSTALL),
             Lane::DaemonSlow
         ));
+        // 取同步闸门的同步方法可能排在分钟级的集合对账之后:不占用串行的 Cloud 通道;只读 / 开关方法仍走 Cloud。
+        for name in [
+            fluxdown_protocol::method::AGENT_SYNC_NOW,
+            fluxdown_protocol::method::AGENT_SYNC_SET_LOCAL_ONLY,
+            fluxdown_protocol::method::AGENT_SYNC_ACK_GENERATION,
+            fluxdown_protocol::method::AGENT_SYNC_ACCEPT_PENDING,
+            fluxdown_protocol::method::AGENT_SYNC_DISMISS_PENDING,
+            fluxdown_protocol::method::AGENT_SYNC_OVERWRITE_CLOUD,
+            fluxdown_protocol::method::AGENT_SYNC_RESTORE_FROM_CLOUD,
+            fluxdown_protocol::method::AGENT_SYNC_REVERT,
+        ] {
+            assert!(matches!(lane_for(name), Lane::DaemonSlow), "{name}");
+        }
+        for name in [
+            fluxdown_protocol::method::AGENT_SYNC_GET,
+            fluxdown_protocol::method::AGENT_SYNC_ENABLE,
+            fluxdown_protocol::method::AGENT_SYNC_DISABLE,
+            fluxdown_protocol::method::AGENT_SYNC_SCOPE,
+            fluxdown_protocol::method::AGENT_SYNC_SET_COLLECTION_POLICY,
+            fluxdown_protocol::method::AGENT_SYNC_PENDING,
+            fluxdown_protocol::method::AGENT_SYNC_HISTORY,
+        ] {
+            assert!(matches!(lane_for(name), Lane::Cloud), "{name}");
+        }
+        // 关联开关阻塞到用户在系统确认框作答，不堵住打开文件等本机操作。
+        for name in [
+            fluxdown_protocol::method::AGENT_PLATFORM_SET_FILE_ASSOCIATION,
+            fluxdown_protocol::method::AGENT_PLATFORM_SET_URL_PROTOCOL,
+        ] {
+            assert!(matches!(lane_for(name), Lane::Repair), "{name}");
+        }
     }
 
     #[tokio::test]

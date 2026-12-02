@@ -11,6 +11,13 @@ pub const SYSTEM_TASK_PAGE: &str = "system.taskPage";
 ///
 /// 允许作为连接首帧（握手前）调用：协议版本不兼容的新旧进程替换只能靠它完成。
 pub const SYSTEM_SHUTDOWN: &str = "system.shutdown";
+/// 中止本连接上一条仍在途、且属于 [`CANCELLABLE_DAEMON_METHODS`] 的调用
+/// （[`crate::CancelRequestParams`] → `{ "cancelled": bool }`）。daemon 链路专用。
+///
+/// 调用方放弃等待（AI 工具被停止 / 超时）时由 agent 发出，服务端丢弃该调用的 future，被中止的
+/// 请求以 `cancelled` 错误结束。目标已完成、不存在或不可中止时 `cancelled=false`。旧 daemon
+/// 不认识该方法，按未知方法回错，调用方忽略即可。
+pub const SYSTEM_CANCEL: &str = "system.cancel";
 
 pub const DAEMON_TASK_LIST: &str = "daemon.task.list";
 pub const DAEMON_TASK_GET: &str = "daemon.task.get";
@@ -95,6 +102,9 @@ pub const DAEMON_TASK_PAUSE_MANY: &str = "daemon.task.pauseMany";
 pub const DAEMON_TASK_RESUME_MANY: &str = "daemon.task.resumeMany";
 /// 批量删除（`{taskIds, deleteFiles}`）：语义同批量暂停。
 pub const DAEMON_TASK_DELETE_MANY: &str = "daemon.task.deleteMany";
+/// Delete paused or failed task records and owned partial data (`{taskIds}`).
+/// On success, returns the number of records removed, excluding skipped tasks.
+pub const DAEMON_TASK_CLEAN_UNFINISHED: &str = "daemon.task.cleanUnfinished";
 /// 批量建任务（`DaemonCreateTasksParams`）：整块一个事务、一次 `TasksChanged` 事件，
 /// 按 `batchId` 幂等；结果逐条对应（`DaemonCreateTasksResult`）。
 pub const DAEMON_TASK_CREATE_MANY: &str = "daemon.task.createMany";
@@ -139,6 +149,10 @@ pub const DAEMON_SITE_AUTH_MATCH: &str = "daemon.siteAuth.match";
 pub const DAEMON_RUNTIME_STATS: &str = "daemon.runtime.stats";
 pub const DAEMON_FS_LIST: &str = "daemon.fs.list";
 pub const DAEMON_FS_DEFAULT_FILE_EXISTS: &str = "daemon.fs.defaultFileExists";
+/// `{}` → `NetInterfacesDto`：下载服务所在主机的网卡、链路速率、MTU、默认路由与 DNS 服务器（不含地址）。
+pub const DAEMON_NET_INTERFACES: &str = "daemon.net.interfaces";
+/// `NetMeasureParams` → `NetMeasureResultDto`：按真实下载出口逐条路线测量来源吞吐，数据读入内存即丢弃。
+pub const DAEMON_NET_MEASURE_ROUTES: &str = "daemon.net.measureRoutes";
 
 pub const DAEMON_RSS_LIST_SOURCES: &str = "daemon.rss.listSources";
 pub const DAEMON_RSS_GET_ITEMS: &str = "daemon.rss.getItems";
@@ -168,6 +182,8 @@ pub const DAEMON_PLUGIN_INSTALL_DEV: &str = "daemon.plugin.installDev";
 /// 重新加载 dev 插件（`{identity}`）：重读 manifest + 源码并校验，失败保留登记。
 pub const DAEMON_PLUGIN_RELOAD_DEV: &str = "daemon.plugin.reloadDev";
 pub const DAEMON_PLUGIN_UNINSTALL: &str = "daemon.plugin.uninstall";
+/// 无参 → `PluginRemovalsDto`：卸载留下的删除事实（云同步区分「用户卸载」与「本机缺失」）。
+pub const DAEMON_PLUGIN_REMOVALS: &str = "daemon.plugin.removals";
 pub const DAEMON_PLUGIN_MARKET_LIST: &str = "daemon.plugin.marketList";
 pub const DAEMON_PLUGIN_MARKET_INSTALL: &str = "daemon.plugin.marketInstall";
 /// 安装 FluxCloud 私有商店的包（`PluginInstallPrivateParams`）：agent 已校验 sha256 的 blob，
@@ -309,6 +325,10 @@ pub const AGENT_PROFILE_RANDOM_ORIGIN_ID: &str = "agent.profile.randomOriginId";
 pub const AGENT_PROFILE_CHECK_ORIGIN_ID: &str = "agent.profile.checkOriginId";
 pub const AGENT_PROFILE_CHANGE_ORIGIN_ID: &str = "agent.profile.changeOriginId";
 pub const AGENT_PROFILE_CHANGE_NICKNAME: &str = "agent.profile.changeNickname";
+/// 参数 [`crate::ProfileAvatarSetParams`]；agent 规范化图片后上传 FluxCloud，结果为更新后的 [`crate::AgentSessionDto`]。
+pub const AGENT_PROFILE_SET_AVATAR: &str = "agent.profile.setAvatar";
+/// 无参数；移除头像，结果为更新后的 [`crate::AgentSessionDto`]。
+pub const AGENT_PROFILE_CLEAR_AVATAR: &str = "agent.profile.clearAvatar";
 pub const AGENT_PROFILE_SEND_PASSWORD_CODE: &str = "agent.profile.sendPasswordCode";
 pub const AGENT_PROFILE_CHANGE_PASSWORD: &str = "agent.profile.changePassword";
 pub const AGENT_PROFILE_SEND_DELETE_CODE: &str = "agent.profile.sendDeleteCode";
@@ -333,6 +353,26 @@ pub const AGENT_SYNC_DISABLE: &str = "agent.sync.disable";
 pub const AGENT_SYNC_NOW: &str = "agent.sync.now";
 /// `SyncLocalOnlyParams` → `SyncStatusDto`：把同步目录键设为本设备专属 / 恢复同步。
 pub const AGENT_SYNC_SET_LOCAL_ONLY: &str = "agent.sync.setLocalOnly";
+/// 无参 → `SyncStatusDto`：确认当前同步目录代次，新代次引入的项按目录默认值加入同步。
+pub const AGENT_SYNC_ACK_GENERATION: &str = "agent.sync.ackGeneration";
+/// 无参 → `SyncScopeDto`：同步范围树（组 → 项 → 成员），不含任何设置值。
+pub const AGENT_SYNC_SCOPE: &str = "agent.sync.scope";
+/// `SyncCollectionPolicyParams` → `SyncStatusDto`：集合的入站 / 删除策略。
+pub const AGENT_SYNC_SET_COLLECTION_POLICY: &str = "agent.sync.setCollectionPolicy";
+/// 无参 → `Vec<SyncPendingDto>`：待处理项（待补填凭据、等待授权、需要插件、批量删除待确认）。
+pub const AGENT_SYNC_PENDING: &str = "agent.sync.pending";
+/// `SyncAcceptPendingParams` → `SyncStatusDto`：处理一条待处理项（补填值 / 确认删除 / 保留）。
+pub const AGENT_SYNC_ACCEPT_PENDING: &str = "agent.sync.acceptPending";
+/// `SyncPendingIdParams` → `SyncStatusDto`：忽略一条待处理项（成员改为本机专属）。
+pub const AGENT_SYNC_DISMISS_PENDING: &str = "agent.sync.dismissPending";
+/// `SyncBulkParams` → `SyncBulkPlanDto`：以本机覆盖云端；`dryRun` 只返回清单。
+pub const AGENT_SYNC_OVERWRITE_CLOUD: &str = "agent.sync.overwriteCloud";
+/// `SyncBulkParams` → `SyncBulkPlanDto`：以云端恢复本机；`dryRun` 只返回清单。
+pub const AGENT_SYNC_RESTORE_FROM_CLOUD: &str = "agent.sync.restoreFromCloud";
+/// 无参 → `Vec<SyncHistoryEntryDto>`：最近应用到本机的云端变更（最多 100 条，不含值）。
+pub const AGENT_SYNC_HISTORY: &str = "agent.sync.history";
+/// `SyncHistoryRevertParams` → `SyncStatusDto`：撤销一条变更记录（恢复变更前的本机值并推送）。
+pub const AGENT_SYNC_REVERT: &str = "agent.sync.revert";
 /// FluxCloud 服务地址读取；正式构建 `editable=false`，地址恒为构建期固定值。
 pub const AGENT_CLOUD_ENDPOINT_GET: &str = "agent.cloud.endpointGet";
 /// 仅调试构建可用：覆盖/恢复 FluxCloud 服务地址，立即生效。
@@ -389,6 +429,14 @@ pub const AGENT_PRIVATE_PLUGIN_LIST: &str = "agent.privatePlugin.list";
 /// `PrivatePluginInstallRequest` → `InstalledPlugin`：download 票据 → 拉包 → sha256 钉住 →
 /// daemon blob → `daemon.plugin.installPrivate`。
 pub const AGENT_PRIVATE_PLUGIN_INSTALL: &str = "agent.privatePlugin.install";
+/// FluxCloud 主题市场：已上架主题 → `CloudThemeListDto`（公开，免登录）。
+pub const AGENT_CLOUD_THEME_LIST: &str = "agent.cloudTheme.list";
+/// `CloudThemeGetParams` → `CloudThemeContentDto`：已上架主题与其原文（公开，免登录）。
+pub const AGENT_CLOUD_THEME_GET: &str = "agent.cloudTheme.get";
+/// `CloudThemeShareParams` → `CloudThemeSubmissionDto`：把主题文件分享到云端（需登录，进入待审）。
+pub const AGENT_CLOUD_THEME_SHARE: &str = "agent.cloudTheme.share";
+/// 本人的分享与审核状态 → `CloudThemeMineDto`（未登录不发云请求）。
+pub const AGENT_CLOUD_THEME_MINE: &str = "agent.cloudTheme.mine";
 
 /// 云端推送状态 → `CloudNotifyStateDto`（读本机缓存；过期时后台刷新并经 `CloudNotifyChanged` 推送）。
 pub const AGENT_CLOUD_NOTIFY_GET: &str = "agent.cloudNotify.get";
@@ -416,6 +464,37 @@ pub const AGENT_CLOUD_NOTIFY_DELIVERIES: &str = "agent.cloudNotify.deliveries";
 pub const AGENT_CLOUD_NOTIFY_SEND_EMAIL_CODE: &str = "agent.cloudNotify.sendEmailCode";
 /// `CloudNotifyEmailVerifyParams` → `{ "ok": true }`：校验验证码，把地址记为本账号已验证的通知邮箱。
 pub const AGENT_CLOUD_NOTIFY_VERIFY_EMAIL: &str = "agent.cloudNotify.verifyEmail";
+
+/// `{}` → `AssistantStateDto`：AI 助手本机状态（读缓存；配置过期时后台刷新并经 `AssistantChanged` 推送）。
+pub const AGENT_ASSISTANT_GET: &str = "agent.assistant.get";
+/// 立即向 FluxCloud 拉取助手配置 → `AssistantStateDto`。
+pub const AGENT_ASSISTANT_REFRESH: &str = "agent.assistant.refresh";
+/// `AssistantSessionsParams` → `AssistantSessionPage`：本人的云端会话，最近更新在前。
+pub const AGENT_ASSISTANT_SESSIONS: &str = "agent.assistant.sessions";
+/// `AssistantSessionIdParams` → `AssistantSessionDetail`。
+pub const AGENT_ASSISTANT_SESSION: &str = "agent.assistant.session";
+/// `AssistantSessionIdParams` → `{ "ok": true }`：删除会话（进行中的执行先取消）。只在用户侧隐藏，云端保留数据。
+pub const AGENT_ASSISTANT_DELETE_SESSION: &str = "agent.assistant.deleteSession";
+/// 无参数 → `AssistantClearedSessions`：清空本人全部会话（同样只在用户侧隐藏，进行中的执行先取消）。
+pub const AGENT_ASSISTANT_CLEAR_SESSIONS: &str = "agent.assistant.clearSessions";
+/// `AssistantAskParams` → `AssistantAskResult`：提问；执行经 `AssistantChanged` 推送。
+pub const AGENT_ASSISTANT_ASK: &str = "agent.assistant.ask";
+/// `AssistantSessionIdParams` → `{ "ok": true }`：取消会话中进行中的执行。
+pub const AGENT_ASSISTANT_CANCEL: &str = "agent.assistant.cancel";
+/// `AssistantConfirmParams` → `{ "ok": true }`：批准 / 拒绝一次非只读客户端工具调用。
+pub const AGENT_ASSISTANT_CONFIRM: &str = "agent.assistant.confirm";
+/// `AssistantRateParams` → `{ "ok": true }`。
+pub const AGENT_ASSISTANT_RATE: &str = "agent.assistant.rate";
+/// `AssistantIssueParams` → `AssistantIssueDto`：确认提交云端起草的问题单（`failed` 的问题单可再次确认重试）。
+pub const AGENT_ASSISTANT_CONFIRM_ISSUE: &str = "agent.assistant.confirmIssue";
+/// `AssistantIssueParams` → `{ "ok": true }`：放弃云端起草的问题单。
+pub const AGENT_ASSISTANT_DISCARD_ISSUE: &str = "agent.assistant.discardIssue";
+/// `AssistantRenameParams` → `AssistantSessionDto`：给会话改名。
+pub const AGENT_ASSISTANT_RENAME_SESSION: &str = "agent.assistant.renameSession";
+/// `AssistantExportParams` → `AssistantExportResult`：导出会话（云端生成 Markdown / JSON）。
+pub const AGENT_ASSISTANT_EXPORT_SESSION: &str = "agent.assistant.exportSession";
+/// `AssistantAttachmentParams` → `AssistantAttachmentResult`：读取本人会话里的提问图片。
+pub const AGENT_ASSISTANT_ATTACHMENT: &str = "agent.assistant.attachment";
 
 pub const AGENT_PLATFORM_OPEN_TASK: &str = "agent.platform.openTask";
 pub const AGENT_PLATFORM_REVEAL_TASK: &str = "agent.platform.revealTask";
@@ -556,6 +635,7 @@ pub const ALL_METHODS: &[&str] = &[
     DAEMON_TASK_PAUSE_MANY,
     DAEMON_TASK_RESUME_MANY,
     DAEMON_TASK_DELETE_MANY,
+    DAEMON_TASK_CLEAN_UNFINISHED,
     DAEMON_QUEUE_LIST,
     DAEMON_QUEUE_CREATE,
     DAEMON_QUEUE_UPDATE,
@@ -580,6 +660,8 @@ pub const ALL_METHODS: &[&str] = &[
     DAEMON_CONFIG_CONN_POLICY,
     DAEMON_CONFIG_CLEAR_CONN_POLICY,
     DAEMON_CONFIG_SYSTEM_PROXY,
+    DAEMON_NET_INTERFACES,
+    DAEMON_NET_MEASURE_ROUTES,
     DAEMON_SITE_AUTH_LIST,
     DAEMON_SITE_AUTH_DELETE,
     DAEMON_SITE_AUTH_GET,
@@ -611,6 +693,7 @@ pub const ALL_METHODS: &[&str] = &[
     DAEMON_PLUGIN_INSTALL_DEV,
     DAEMON_PLUGIN_RELOAD_DEV,
     DAEMON_PLUGIN_UNINSTALL,
+    DAEMON_PLUGIN_REMOVALS,
     DAEMON_PLUGIN_MARKET_LIST,
     DAEMON_PLUGIN_MARKET_INSTALL,
     DAEMON_PLUGIN_INSTALL_PRIVATE,
@@ -695,6 +778,8 @@ pub const ALL_METHODS: &[&str] = &[
     AGENT_PROFILE_CHECK_ORIGIN_ID,
     AGENT_PROFILE_CHANGE_ORIGIN_ID,
     AGENT_PROFILE_CHANGE_NICKNAME,
+    AGENT_PROFILE_SET_AVATAR,
+    AGENT_PROFILE_CLEAR_AVATAR,
     AGENT_PROFILE_SEND_PASSWORD_CODE,
     AGENT_PROFILE_CHANGE_PASSWORD,
     AGENT_PROFILE_SEND_DELETE_CODE,
@@ -713,6 +798,16 @@ pub const ALL_METHODS: &[&str] = &[
     AGENT_SYNC_DISABLE,
     AGENT_SYNC_NOW,
     AGENT_SYNC_SET_LOCAL_ONLY,
+    AGENT_SYNC_ACK_GENERATION,
+    AGENT_SYNC_SCOPE,
+    AGENT_SYNC_SET_COLLECTION_POLICY,
+    AGENT_SYNC_PENDING,
+    AGENT_SYNC_ACCEPT_PENDING,
+    AGENT_SYNC_DISMISS_PENDING,
+    AGENT_SYNC_OVERWRITE_CLOUD,
+    AGENT_SYNC_RESTORE_FROM_CLOUD,
+    AGENT_SYNC_HISTORY,
+    AGENT_SYNC_REVERT,
     AGENT_CLOUD_ENDPOINT_GET,
     AGENT_CLOUD_ENDPOINT_SET,
     AGENT_REMOTE_LIST,
@@ -745,6 +840,10 @@ pub const ALL_METHODS: &[&str] = &[
     AGENT_PLUGIN_FAVORITE_SET,
     AGENT_PRIVATE_PLUGIN_LIST,
     AGENT_PRIVATE_PLUGIN_INSTALL,
+    AGENT_CLOUD_THEME_LIST,
+    AGENT_CLOUD_THEME_GET,
+    AGENT_CLOUD_THEME_SHARE,
+    AGENT_CLOUD_THEME_MINE,
     AGENT_CLOUD_NOTIFY_GET,
     AGENT_CLOUD_NOTIFY_REFRESH,
     AGENT_CLOUD_NOTIFY_SET_REPORTING,
@@ -758,6 +857,21 @@ pub const ALL_METHODS: &[&str] = &[
     AGENT_CLOUD_NOTIFY_DELIVERIES,
     AGENT_CLOUD_NOTIFY_SEND_EMAIL_CODE,
     AGENT_CLOUD_NOTIFY_VERIFY_EMAIL,
+    AGENT_ASSISTANT_GET,
+    AGENT_ASSISTANT_REFRESH,
+    AGENT_ASSISTANT_SESSIONS,
+    AGENT_ASSISTANT_SESSION,
+    AGENT_ASSISTANT_DELETE_SESSION,
+    AGENT_ASSISTANT_CLEAR_SESSIONS,
+    AGENT_ASSISTANT_ASK,
+    AGENT_ASSISTANT_CANCEL,
+    AGENT_ASSISTANT_CONFIRM,
+    AGENT_ASSISTANT_RATE,
+    AGENT_ASSISTANT_CONFIRM_ISSUE,
+    AGENT_ASSISTANT_DISCARD_ISSUE,
+    AGENT_ASSISTANT_RENAME_SESSION,
+    AGENT_ASSISTANT_EXPORT_SESSION,
+    AGENT_ASSISTANT_ATTACHMENT,
     AGENT_PLATFORM_OPEN_TASK,
     AGENT_PLATFORM_REVEAL_TASK,
     AGENT_PLATFORM_COPY_TASK_FILES,
@@ -839,12 +953,29 @@ pub const SLOW_DAEMON_METHODS: &[&str] = &[
     DAEMON_TASK_RESTART_FILE,
     DAEMON_TASK_EDIT,
     DAEMON_EGRESS_PLAN,
+    DAEMON_NET_INTERFACES,
+    DAEMON_NET_MEASURE_ROUTES,
 ];
 
 /// 是否属于 [`SLOW_DAEMON_METHODS`]。
 #[must_use]
 pub fn is_slow_daemon_method(method_name: &str) -> bool {
     SLOW_DAEMON_METHODS.contains(&method_name)
+}
+
+/// 可经 [`SYSTEM_CANCEL`] 中止的慢方法：只读探测，中途丢弃不留半成品状态。写类慢方法
+/// （安装、移动存储、编辑等）不在此列，调用方放弃等待后仍在 daemon 跑完。
+pub const CANCELLABLE_DAEMON_METHODS: &[&str] = &[
+    DAEMON_NET_MEASURE_ROUTES,
+    DAEMON_LINK_PROBE,
+    DAEMON_CONFIG_PROXY_TEST,
+    DAEMON_DIAGNOSTICS_PROBE,
+];
+
+/// 是否属于 [`CANCELLABLE_DAEMON_METHODS`]。
+#[must_use]
+pub fn is_cancellable_daemon_method(method_name: &str) -> bool {
+    CANCELLABLE_DAEMON_METHODS.contains(&method_name)
 }
 
 /// 规范DAEMON_CAPABILITIES。

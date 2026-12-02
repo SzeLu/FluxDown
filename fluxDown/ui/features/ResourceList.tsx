@@ -3,6 +3,7 @@
  * popup 摘要、页内面板（compact）与侧边栏（full，带搜索与排序）共用。
  */
 import type { JSX } from "preact";
+import { createPortal } from "preact/compat";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { CandidateRow, ResourceRow, SendResult, TabView } from "@/background/protocol";
 import type { ResourceType } from "@/utils/resource-types";
@@ -58,35 +59,25 @@ function allRows(view: TabView): CandidateRow[] {
   return [...view.playing, ...view.otherElements, ...view.unbound];
 }
 
-/** 批量下载所选项：候选逐个发送（各取播放中/首个清晰度），文件一次性批量发送。 */
-export async function downloadSelection(view: TabView, sel: ListSelection): Promise<SendResult> {
+/** 一次提交所选资源；候选保留用户看到的播放中/首个清晰度。 */
+export function downloadSelection(view: TabView, sel: ListSelection): Promise<SendResult> {
   const byId = new Map(allRows(view).map((r) => [r.candidate.id, r]));
-  let failure: SendResult | null = null;
-  for (const id of sel.candidateIds) {
-    const row = byId.get(id);
-    const res = await sendAction<"downloadCandidate">({
-      action: "downloadCandidate",
-      tabId: view.tabId,
-      candidateId: id,
-      variantId: row ? shownVariant(row)?.id : undefined,
-    });
-    if (!res?.success) failure ??= res ?? { success: false };
-  }
-  if (sel.resourceIds.length > 0) {
-    const res = await sendAction<"downloadResources">({
-      action: "downloadResources",
-      tabId: view.tabId,
-      resourceIds: sel.resourceIds,
-    });
-    if (!res?.success) failure ??= res ?? { success: false };
-  }
-  return failure ?? { success: true };
+  return sendAction<"downloadSelection">({
+    action: "downloadSelection",
+    tabId: view.tabId,
+    candidates: sel.candidateIds.map((candidateId) => {
+      const row = byId.get(candidateId);
+      return { candidateId, variantId: row ? shownVariant(row)?.id : undefined };
+    }),
+    resourceIds: sel.resourceIds,
+  });
 }
 
 interface Props {
   view: TabView;
   density: "compact" | "full";
   showSearch: boolean;
+  selectionSlot?: HTMLElement | null;
   onSelectionChange?: (sel: ListSelection) => void;
   /** 内置「已选 N · 下载」栏；侧边栏自己渲染批量栏时传 false。默认 true。 */
   batchBar?: boolean;
@@ -193,7 +184,8 @@ export function ResourceList(props: Props): JSX.Element {
   const allChecked = visibleKeys.length > 0 && visibleKeys.every((k) => selected.has(k));
 
   const report = (res: SendResult | undefined) => {
-    if (res?.success) showToast(t("list.sent"), "success");
+    if (res?.cancelled) showToast(t("remote.manualCancelled"));
+    else if (res?.success) showToast(t("list.sent"), "success");
     else showToast(res?.message || t("list.sendFailed"), "error");
   };
 
@@ -430,12 +422,25 @@ export function ResourceList(props: Props): JSX.Element {
         <Tabs items={filterItems} active={filter} onChange={(k) => setFilter(k as TypeFilter)} />
       ) : null}
 
-      {density === "full" ? (
+      {props.selectionSlot && visibleKeys.length > 0 ? createPortal(
+        <IconButton
+          icon="listChecks"
+          label={t(allChecked ? "list.clearSelection" : "panel.selectAll")}
+          size={14}
+          active={allChecked}
+          disabled={busy}
+          onClick={() => setSelected(allChecked ? new Set() : new Set(visibleKeys))}
+        />,
+        props.selectionSlot,
+      ) : null}
+      {props.selectionSlot === undefined && (density === "full" || visibleKeys.length > 0) ? (
         <div class="fd-list-toolbar">
           <label class="fd-check-all">
             <input
               type="checkbox"
               checked={allChecked}
+              indeterminate={!allChecked && visibleKeys.some((key) => selected.has(key))}
+              disabled={busy || visibleKeys.length === 0}
               onChange={(e) => {
                 const on = (e.currentTarget as HTMLInputElement).checked;
                 setSelected(on ? new Set(visibleKeys) : new Set());
@@ -443,7 +448,7 @@ export function ResourceList(props: Props): JSX.Element {
             />
             {t("panel.selectAll")}
           </label>
-          {props.showSearch ? (
+          {density === "full" && props.showSearch ? (
             <input
               class="fd-input fd-search"
               type="search"
@@ -452,16 +457,18 @@ export function ResourceList(props: Props): JSX.Element {
               onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)}
             />
           ) : null}
-          <select
-            class="fd-select"
-            value={sort}
-            aria-label={t("list.sort")}
-            onChange={(e) => setSort((e.currentTarget as HTMLSelectElement).value as SortKey)}
-          >
-            <option value="time">{t("list.sortTime")}</option>
-            <option value="size">{t("list.sortSize")}</option>
-            <option value="name">{t("list.sortName")}</option>
-          </select>
+          {density === "full" ? (
+            <select
+              class="fd-select"
+              value={sort}
+              aria-label={t("list.sort")}
+              onChange={(e) => setSort((e.currentTarget as HTMLSelectElement).value as SortKey)}
+            >
+              <option value="time">{t("list.sortTime")}</option>
+              <option value="size">{t("list.sortSize")}</option>
+              <option value="name">{t("list.sortName")}</option>
+            </select>
+          ) : null}
         </div>
       ) : null}
 

@@ -3,7 +3,7 @@ description: GPUI 下载页纯模型（新建/菜单/排序/任务组/来源构�
 condition: '[\s\S]'
 scope: "tool:edit, tool:write"
 globs:
-  - '**/crates/downloads/src/model/{new_download,aria2c,save_dir_history,speed_limit_recent,dispatch,mod,view_prefs,row_order,group_tree,directory_tree,series_title,source_composition,devices,file_rescan,bt_trackers,file_hash}.rs'
+  - '**/crates/downloads/src/model/{new_download,url_range,aria2c,save_dir_history,speed_limit_recent,dispatch,mod,view_prefs,row_order,group_tree,directory_tree,series_title,source_composition,devices,file_rescan,bt_trackers,file_hash}.rs'
   - '**/crates/downloads/src/components/{task_table,task_table_groups,task_table_directories,selection_bar}.rs'
   - '**/crates/downloads/src/model/manifest.rs'
   - '**/mobile/Android/app/src/main/java/com/fluxdown/app/ui/TaskInfoExport.kt'
@@ -49,7 +49,11 @@ interruptMode: never
 
 ## `crates/downloads/src/model/new_download.rs::parse_entries` / `parse_input` + `model/aria2c.rs`（aria2c 命令切词 / 续行合并 / 镜像 URI 只取首个、`-Z` 拆分 / 带值选项表 / 头部回填 `plan_field_fill`）
 
-→ `web/src/pages/downloads/dialogs/model.ts::parseEntries` + `aria2c.ts`（`parseCommand` / `joinContinuations` / `planFieldFill`）逐条对齐，`aria2c.test.ts` 覆盖同组行为；TXT 导入两端都用「原文保留、按 URL 去重追加」（`append_entries` ↔ `appendEntries`）
+→ `web/src/pages/downloads/dialogs/model.ts::parseEntries` + `aria2c.ts`（`parseCommand` / `joinContinuations` / `planFieldFill`）逐条对齐，`aria2c.test.ts` 覆盖同组行为；TXT 导入两端都用「原文保留、按 URL 去重追加」（`append_entries` ↔ `appendLiteralEntries`）
+
+## `crates/downloads/src/model/new_download.rs::parse_manual_input` + `model/url_range.rs`（手写文件名范围）
+
+→ Web `dialogs/model.ts::parseManualInput`、Android `feature/newtask/LinkParser.kt::parseManualEntries`：只展开手工 HTTP(S) 链接文件名中的单个 `[起-止]`，保留起点位宽和原查询串；多行合计最多生成 1000 条，超限整批不提交。捕获、TXT 和命令不展开；多项不复制单文件名或校验和。预览取实际生成的首尾项，不取混排中的普通链接。
 
 ## `crates/downloads/src/components/task_table.rs::TaskMenuFacts::{can_rename, can_change_url, can_change_segments, can_verify_integrity}`（`task_menu_facts_for` 为右键 / 应用菜单与详情常规页按钮共用事实源；应用菜单项不置灰，`on_rename_selected` 等入口按同一事实源再判）+ `pages/task_edit.rs`（`open_change_url_dialog` / `open_change_segments_dialog`，下载页与 `task_detail.rs` 常规页共用；失败任务换链 / 改线程数成功后串行 Resume）+ `pages/task_verify.rs`（BT 完整性校验结果通知：损坏文件列前 3 个、其余折叠计数，`conflict` = 已在校验）
 
@@ -117,7 +121,7 @@ interruptMode: never
 
 ## 任务信息导出 TXT / TSV（`crates/downloads/src/components/selection_bar.rs::{export_task_info_text, task_info_text, batch_link_info_text}` + `model/manifest.rs::selected_export_rows`）
 
-→ Web `web/src/pages/downloads/model/actions.ts::taskInfoText`、`dialogs/model.ts::batchExportRow`、`dialogs/manifest.ts::manifestExportRows`；Android `ui/TaskInfoExport.kt::taskInfoText`、`feature/newtask/LinkParser.kt::{batchExportName, batchExportSize}`；iOS `Features/Downloads/DownloadsListScreen.swift::TaskInfoDocument`、`Features/NewTask/LinkParser.swift::{batchExportName, batchExportSize}`、`FluxDomain/Protocol/Groups.swift::selectedExportRows`。四端输出逐字一致：表头 `Name\tURL\tSize (bytes)`；单元格先转义 `\` 再转义制表符 / `\r` / `\n`；行间 `\n`、末尾无换行；本机任务链接取 `origin_url`、空则回退 `url`，`torrent-file://` 哨兵输出空字段；大小 ≤0 留空，但新建批次里有效的零字节 eD2k 链接写 `0`；新建批次名称先取 `out=`、再取链接自带名（HTTP/FTP 末段、magnet `dn`、eD2k 文件名）；解析清单只导勾选项，名称为 `path/name`，大小取所选规格。四端测试同改同跑：GPUI `selection_bar.rs` 单测 / `model/manifest_tests.rs`，Web `torrentShare.test.ts` / `dialogs/manifest.test.ts`，Android `TaskInfoExportTest.kt`，iOS `DownloadsTests.swift` / `GroupsProtocolTests.swift`
+→ Web `web/src/pages/downloads/model/actions.ts::taskInfoText`、`dialogs/model.ts::batchExportRow`、`dialogs/manifest.ts::manifestExportRows`；Android `ui/TaskInfoExport.kt::taskInfoText`、`feature/newtask/LinkParser.kt::{batchExportName, batchExportSize}`；iOS `Features/Downloads/DownloadsListScreen.swift::TaskInfoDocument`、`Features/NewTask/LinkParser.swift::{batchExportName, batchExportSize}`、`FluxDomain/Protocol/Groups.swift::selectedExportRows`。四端输出逐字一致：表头跟随界面语言，取共享键 `taskInfoColumnName` / `taskInfoColumnUrl` / `taskInfoColumnSize`，三格同样转义（不加公式前缀）后以制表符连接（GPUI `task_info_header`；纯文本函数由调用方传入表头，测试传英文 `Name\tURL\tSize (bytes)`）；单元格先转义 `\` 再转义制表符 / `\r` / `\n`；行间 `\n`、末尾无换行；本机任务链接取 `origin_url`、空则回退 `url`，`torrent-file://` 哨兵输出空字段；大小 ≤0 留空，但新建批次里有效的零字节 eD2k 链接写 `0`；新建批次名称先取 `out=`、再取链接自带名（HTTP/FTP 末段、magnet `dn`、eD2k 文件名）；解析清单只导勾选项，名称为 `path/name`，大小取所选规格。导出动作图标统一为文本文件（GPUI / Android `FileText`、Web lucide `FileText`、iOS `doc.text`），不用下载箭头。四端测试同改同跑：GPUI `selection_bar.rs` 单测 / `model/manifest_tests.rs`，Web `torrentShare.test.ts` / `dialogs/manifest.test.ts`，Android `TaskInfoExportTest.kt`，iOS `DownloadsTests.swift` / `GroupsProtocolTests.swift`
 
 ## 扩展 → Android App 的外部唤起载荷（`fluxDown/utils/android-intent.ts`：包名 `ANDROID_PACKAGE`、extra 键 `ANDROID_EXTRA`、Intent URI 编码；`fluxdown://download?url=&filename=&cookies=&referrer=&headers=` 协议参数同理）
 
