@@ -4519,7 +4519,7 @@
   "dhtRadarImported": "Imported {n}, skipped {skipped}, invalid {invalid}",
   "dhtRadarImportFailed": "Couldn't import this file; check its format",
   "dhtRadarRestartRequired": "The background service is out of date. Quit FluxDown completely and relaunch.",
-  "dhtRadarArchiveLimit": "Auto-archive: {n}",
+  "dhtRadarArchiveLimit": "Auto-archive every {n} new entries",
   "taskEditTitle": "Edit task",
   "taskEditSave": "Save",
   "taskEditDownloadLimit": "Download limit (KB/s)",

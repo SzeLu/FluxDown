@@ -486,9 +486,13 @@ CREATE TABLE IF NOT EXISTS dht_radar_torrents (
     file_count INTEGER,
     peers INTEGER NOT NULL DEFAULT 0,
     first_seen BIGINT NOT NULL,
-    last_seen BIGINT NOT NULL
+    last_seen BIGINT NOT NULL,
+    -- 0 = 尚未写入自动归档副本；1 = 已归档或由导入写入（不参与自动归档）。
+    -- 新插入由 upsert / import 显式指定；默认 1 让漏写路径不会触发归档。
+    archived INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_dht_radar_torrents_last_seen ON dht_radar_torrents(last_seen);
+CREATE INDEX IF NOT EXISTS idx_dht_radar_torrents_pending ON dht_radar_torrents(archived, info_hash);
 ";
 
 /// 建表 DDL（PostgreSQL 方言）。
@@ -799,9 +803,13 @@ CREATE TABLE IF NOT EXISTS dht_radar_torrents (
     file_count INTEGER,
     peers INTEGER NOT NULL DEFAULT 0,
     first_seen BIGINT NOT NULL,
-    last_seen BIGINT NOT NULL
+    last_seen BIGINT NOT NULL,
+    -- 0 = 尚未写入自动归档副本；1 = 已归档或由导入写入（不参与自动归档）。
+    -- 新插入由 upsert / import 显式指定；默认 1 让漏写路径不会触发归档。
+    archived INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_dht_radar_torrents_last_seen ON dht_radar_torrents(last_seen);
+CREATE INDEX IF NOT EXISTS idx_dht_radar_torrents_pending ON dht_radar_torrents(archived, info_hash);
 ";
 
 /// SQLite 连接级 PRAGMA（在 after_connect 钩子中对每个新连接执行）。
@@ -1682,6 +1690,13 @@ impl Db {
             "bt_guard_ledger",
             "excess_baseline",
             "BIGINT NOT NULL DEFAULT 0",
+        )
+        .await?;
+        // DHT 雷达：旧库已有条目录入时视为已归档，只有新发现的种子参与自动归档。
+        self.add_column_if_missing(
+            "dht_radar_torrents",
+            "archived",
+            "INTEGER NOT NULL DEFAULT 1",
         )
         .await?;
         // 订阅 provider 扩展：旧 RSS 源默认归入内置 `rss` provider。
@@ -4155,8 +4170,8 @@ impl Db {
         for row in rows {
             sqlx::query(
                 "INSERT INTO dht_radar_torrents \
-                 (info_hash, name, total_size, file_count, peers, first_seen, last_seen) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7) \
+                 (info_hash, name, total_size, file_count, peers, first_seen, last_seen, archived) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 0) \
                  ON CONFLICT (info_hash) DO UPDATE SET \
                  name = excluded.name, total_size = excluded.total_size, \
                  file_count = excluded.file_count, peers = excluded.peers, \
@@ -4221,25 +4236,22 @@ impl Db {
         self.load_dht_radar_torrents(usize::MAX).await
     }
 
-    /// 自动归档用：读取最久未观测、排在最近 `keep` 条之后的行（只读，不删除）。
-    pub async fn old_dht_radar_torrents(
+    /// 自动归档用：读取最多 `limit` 条尚未写入归档副本的种子。
+    ///
+    /// 顺序固定为 infohash，保证多次调用能稳定切成互不重叠的批次。
+    pub async fn pending_dht_radar_archive(
         &self,
-        keep: u64,
+        limit: usize,
     ) -> Result<Vec<crate::dht_radar::store::SavedTorrent>, DbError> {
-        let offset = i64::try_from(keep).unwrap_or(i64::MAX);
-        // SQLite 的 OFFSET 必须跟 LIMIT 一起出现，`LIMIT -1` 表示不限；PostgreSQL 直接省略 LIMIT。
-        let sql = match self.backend {
-            Backend::Sqlite => {
-                "SELECT info_hash, name, total_size, file_count, peers, first_seen, last_seen \
-                 FROM dht_radar_torrents ORDER BY last_seen DESC, info_hash ASC \
-                 LIMIT -1 OFFSET $1"
-            }
-            Backend::Postgres => {
-                "SELECT info_hash, name, total_size, file_count, peers, first_seen, last_seen \
-                 FROM dht_radar_torrents ORDER BY last_seen DESC, info_hash ASC OFFSET $1"
-            }
-        };
-        let rows = sqlx::query(sql).bind(offset).fetch_all(&self.pool).await?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = sqlx::query(
+            "SELECT info_hash, name, total_size, file_count, peers, first_seen, last_seen \
+             FROM dht_radar_torrents WHERE archived = 0 \
+             ORDER BY info_hash ASC LIMIT $1",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
         let mut out = Vec::with_capacity(rows.len());
         for row in &rows {
             if let Some(saved) = saved_torrent_from_row(row)? {
@@ -4247,6 +4259,35 @@ impl Db {
             }
         }
         Ok(out)
+    }
+
+    /// 把这些 infohash 标记为已写入归档副本，返回实际更新条数。
+    pub async fn mark_dht_radar_archived(
+        &self,
+        hashes: &[crate::dht_radar::store::InfoHash],
+    ) -> Result<u64, DbError> {
+        if hashes.is_empty() {
+            return Ok(0);
+        }
+        let mut transaction = self.pool.begin().await?;
+        let mut updated = 0u64;
+        // SQLite 绑定变量上限 999；每个归档块默认 1000 条，分块兜底。
+        const CHUNK: usize = 500;
+        for chunk in hashes.chunks(CHUNK) {
+            let placeholders = numbered_placeholders(chunk.len());
+            let sql = format!(
+                "UPDATE dht_radar_torrents SET archived = 1 \
+                 WHERE archived = 0 AND info_hash IN ({placeholders})"
+            );
+            let mut query = sqlx::query(AssertSqlSafe(sql));
+            for infohash in chunk {
+                query = query.bind(crate::dht_radar::store::hex(infohash));
+            }
+            let result = query.execute(&mut *transaction).await?;
+            updated = updated.saturating_add(result.rows_affected());
+        }
+        transaction.commit().await?;
+        Ok(updated)
     }
 
     /// 导入：只插入库里不存在的 infohash（去重），返回新增条数。
@@ -4262,8 +4303,8 @@ impl Db {
         for row in rows {
             let result = sqlx::query(
                 "INSERT INTO dht_radar_torrents \
-                 (info_hash, name, total_size, file_count, peers, first_seen, last_seen) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7) \
+                 (info_hash, name, total_size, file_count, peers, first_seen, last_seen, archived) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 1) \
                  ON CONFLICT (info_hash) DO NOTHING",
             )
             .bind(crate::dht_radar::store::hex(&row.infohash))
@@ -4735,6 +4776,7 @@ impl Db {
         transaction.commit().await?;
         self.migrate_idle_file_scan_default_off().await?;
         self.migrate_completed_at_backfill().await?;
+        self.migrate_dht_radar_archive_step().await?;
         #[cfg(feature = "ed2k")]
         self.migrate_ed2k_server_sub_https().await?;
         #[cfg(feature = "ed2k")]
@@ -4758,6 +4800,30 @@ impl Db {
             sqlx::query(
                 "UPDATE config SET value = '0'
                  WHERE key = 'idle_file_scan' AND value IN ('1', 'true')",
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 一次性迁移：雷达 `archive_threshold` 的语义从「保留上限」改为「归档步长」，
+    /// 旧默认值 10000 已不再合适。仅在迁移标记首次写入成功时把遗留的 10000 改为 1000，
+    /// 此后用户自行设置的值不再被覆盖。标记与改值在同一事务。
+    async fn migrate_dht_radar_archive_step(&self) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        let marked = sqlx::query(
+            "INSERT INTO config (key, value) VALUES ('migration_dht_radar_archive_step', '1')
+             ON CONFLICT (key) DO NOTHING",
+        )
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if marked > 0 {
+            sqlx::query(
+                "UPDATE config SET value = '1000'
+                 WHERE key = 'dht_radar_archive_threshold' AND value = '10000'",
             )
             .execute(&mut *tx)
             .await?;
@@ -11274,6 +11340,38 @@ mod tests {
         close_test_db(&db, dir).await;
     }
 
+    #[tokio::test]
+    async fn dht_radar_archive_step_migrates_once() {
+        let (db, dir) = open_test_db().await;
+        db.init_default_config("/tmp").await.expect("init");
+        // 模拟旧库：遗留的旧默认值 10000，尚无迁移标记。
+        db.delete_config("migration_dht_radar_archive_step")
+            .await
+            .expect("drop marker");
+        db.set_config("dht_radar_archive_threshold", "10000")
+            .await
+            .expect("legacy");
+        db.init_default_config("/tmp").await.expect("migrate");
+        assert_eq!(
+            db.get_config("dht_radar_archive_threshold")
+                .await
+                .expect("read"),
+            Some("1000".to_owned())
+        );
+        // 迁移后用户自行改值，再次启动不得被覆盖。
+        db.set_config("dht_radar_archive_threshold", "20000")
+            .await
+            .expect("user");
+        db.init_default_config("/tmp").await.expect("restart");
+        assert_eq!(
+            db.get_config("dht_radar_archive_threshold")
+                .await
+                .expect("read"),
+            Some("20000".to_owned())
+        );
+        close_test_db(&db, dir).await;
+    }
+
     #[cfg(feature = "ed2k")]
     #[tokio::test]
     async fn ed2k_server_sub_legacy_http_migrates_once() {
@@ -11474,14 +11572,52 @@ mod tests {
         // 分页上限生效。
         assert_eq!(db.load_dht_radar_torrents(1).await.expect("load").len(), 1);
 
+        // 新插入的行默认待归档；`last_seen` 刷新不会把已归档行改回待归档。
+        assert_eq!(
+            db.pending_dht_radar_archive(10)
+                .await
+                .expect("pending")
+                .len(),
+            2
+        );
+        assert_eq!(
+            db.mark_dht_radar_archived(&[first.infohash])
+                .await
+                .expect("mark"),
+            1
+        );
+        let pending = db.pending_dht_radar_archive(10).await.expect("pending");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].infohash, second.infohash);
+        let touched = SavedTorrent {
+            last_seen: 1_300,
+            ..first.clone()
+        };
+        db.upsert_dht_radar_torrents(&[touched])
+            .await
+            .expect("touch archived row");
+        assert_eq!(
+            db.mark_dht_radar_archived(&[first.infohash])
+                .await
+                .expect("already archived"),
+            0
+        );
+        assert_eq!(
+            db.pending_dht_radar_archive(10)
+                .await
+                .expect("pending")
+                .len(),
+            1
+        );
+
         assert_eq!(db.clear_dht_radar_torrents().await.expect("clear"), 2);
         assert_eq!(db.count_dht_radar_torrents().await.expect("count"), 0);
         close_test_db(&db, dir).await;
     }
 
     #[tokio::test]
-    async fn dht_radar_import_dedupes_and_archive_reads_overflow() {
-        use crate::dht_radar::store::{SavedTorrent, parse_hex};
+    async fn dht_radar_import_dedupes_and_marks_archived() {
+        use crate::dht_radar::store::SavedTorrent;
 
         let (db, dir) = open_test_db().await;
         let row = |seed: u8, name: &str, last_seen: i64| SavedTorrent {
@@ -11506,6 +11642,7 @@ mod tests {
             ..existing.clone()
         };
         let incoming = row(4, "incoming.iso", 400);
+        let incoming_hash = incoming.infohash;
         let inserted = db
             .import_dht_radar_torrents(&[renamed, incoming])
             .await
@@ -11518,24 +11655,22 @@ mod tests {
                 .any(|saved| saved.infohash == existing.infohash && saved.name == "existing.iso")
         );
 
-        // 保留最近 2 条：超出的最旧两行按最近观测倒序读出。
-        let overflow = db.old_dht_radar_torrents(2).await.expect("old rows");
-        assert_eq!(overflow.len(), 2);
-        assert_eq!(
-            overflow[0].infohash,
-            parse_hex(&"02".repeat(20)).expect("hash")
-        );
-        assert_eq!(
-            overflow[1].infohash,
-            parse_hex(&"01".repeat(20)).expect("hash")
-        );
+        // 导入的条目直接视为已归档，只有雷达新发现的行等待归档。
+        let pending = db.pending_dht_radar_archive(10).await.expect("pending");
+        assert_eq!(pending.len(), 3);
+        assert!(pending.iter().all(|saved| saved.infohash != incoming_hash));
 
-        let hashes: Vec<_> = overflow.iter().map(|saved| saved.infohash).collect();
+        let archived: Vec<_> = pending.iter().map(|saved| saved.infohash).collect();
         assert_eq!(
-            db.delete_dht_radar_torrents(&hashes).await.expect("delete"),
-            2
+            db.mark_dht_radar_archived(&archived).await.expect("mark"),
+            3
         );
-        assert_eq!(db.count_dht_radar_torrents().await.expect("count"), 2);
+        assert!(
+            db.pending_dht_radar_archive(10)
+                .await
+                .expect("pending")
+                .is_empty()
+        );
         close_test_db(&db, dir).await;
     }
 }

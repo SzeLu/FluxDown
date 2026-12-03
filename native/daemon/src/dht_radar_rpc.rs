@@ -118,8 +118,17 @@ impl DaemonService {
                     internal_error(format!("dht radar restart failed: {error}"))
                 })?;
                 self.persist_radar_config(config).await?;
-                // 阈值可能被调低：立刻把超出的部分归档。
-                self.archive_radar_overflow_logged().await;
+                // 步长可能被调低：立即把已攒够的待归档批次写出去。
+                let archive_dir = crate::dht_radar_archive::archive_dir(&self.data_dir);
+                if let Err(error) = crate::dht_radar_archive::flush_archive(
+                    &self.db,
+                    &archive_dir,
+                    config.archive_threshold,
+                )
+                .await
+                {
+                    tracing::warn!(%error, "dht radar archive after config change failed");
+                }
                 to_value(config_dto(radar.config()))
             }
             method::DAEMON_DHT_RADAR_CLEAR => {
@@ -175,8 +184,6 @@ impl DaemonService {
                 if let Ok(count) = self.db.count_dht_radar_torrents().await {
                     radar.set_saved_rows(count);
                 }
-                // 导入可能把存档推过阈值：立刻归档。
-                self.archive_radar_overflow_logged().await;
                 to_value(DhtRadarImportDto {
                     imported,
                     skipped,
@@ -184,23 +191,6 @@ impl DaemonService {
                 })
             }
             _ => Err(unavailable()),
-        }
-    }
-
-    /// 触发一次 DHT 雷达溢出自归档；失败只记日志，不影响调用方结果。
-    async fn archive_radar_overflow_logged(&self) {
-        let Some(radar) = self.dht_radar.as_ref() else {
-            return;
-        };
-        let archive_dir = crate::dht_radar_archive::archive_dir(&self.data_dir);
-        match crate::dht_radar_archive::archive_overflow(radar, &self.db, &archive_dir).await {
-            Ok(Some(archived)) => tracing::info!(
-                path = %archived.path.display(),
-                rows = archived.rows,
-                "dht radar overflow archived"
-            ),
-            Ok(None) => {}
-            Err(error) => tracing::warn!(%error, "dht radar auto archive failed"),
         }
     }
 

@@ -1,8 +1,9 @@
 //! 雷达发现内容的导入导出与自动归档。
 //!
-//! 导出文件是可**再次直接导入**的 JSON 文档（`version` + `items`）。自动归档把超出保留阈值的
-//! 最旧条目写成同一格式的 gzip 压缩文件，放在数据目录的 `dht_radar_archive/` 下。归档文件
-//! 写盘成功后才从数据库与内存列表删除条目：写盘失败时数据原样保留，不会丢。
+//! 导出文件是可**再次直接导入**的 JSON 文档（`version` + `items`）。自动归档按固定步长把
+//! 首次落库的种子写成同一格式的 gzip 副本，放在数据目录的 `dht_radar_archive/` 下；归档不
+//! 删除列表或数据库里的任何条目，写盘失败时调用方把这一块放回缓冲。归档文件会一直保留，
+//! 由用户手动清理；旧版 `dht-radar-*` 溢出归档同样原样保留。
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry as HashEntry;
@@ -17,6 +18,10 @@ use super::store::{InfoHash, SavedTorrent, parse_hex};
 pub const EXPORT_VERSION: u32 = 1;
 /// 归档目录名（位于 daemon 数据目录下）。
 pub const ARCHIVE_DIR_NAME: &str = "dht_radar_archive";
+/// 新版归档副本的文件名前缀；轮转只删除这个前缀的文件。
+pub const CHUNK_ARCHIVE_PREFIX: &str = "dht-radar-chunk";
+/// 旧版溢出自归档的文件名前缀；新版本不再写入，也不会被删除。
+pub const LEGACY_ARCHIVE_PREFIX: &str = "dht-radar";
 /// 单次导入允许的最大条目数：防止构造的超大文件把内存打满。
 pub const MAX_IMPORT_ITEMS: usize = 200_000;
 /// 导入时种子名的最大字符数（按字符截断，不会切坏 UTF-8）。
@@ -164,18 +169,36 @@ pub fn parse_import(text: &str) -> Result<ParsedImport, ImportError> {
     Ok(parsed)
 }
 
-/// 把归档内容写成 gzip 压缩的 JSON 文档，返回文件路径。
+/// 把归档内容写成 gzip 压缩的 JSON 文档（旧版溢出名），返回文件路径。
 ///
 /// 同一秒内多次归档会追加序号（`-1`、`-2`…），不会覆盖已有文件。
 pub fn write_archive(dir: &Path, rows: &[SavedTorrent], now: i64) -> std::io::Result<PathBuf> {
+    write_archive_named(dir, LEGACY_ARCHIVE_PREFIX, rows, now)
+}
+
+/// 写一个自动归档副本（`dht-radar-chunk-*`），返回文件路径。
+pub fn write_chunk_archive(
+    dir: &Path,
+    rows: &[SavedTorrent],
+    now: i64,
+) -> std::io::Result<PathBuf> {
+    write_archive_named(dir, CHUNK_ARCHIVE_PREFIX, rows, now)
+}
+
+fn write_archive_named(
+    dir: &Path,
+    prefix: &str,
+    rows: &[SavedTorrent],
+    now: i64,
+) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let json = encode_export(rows, now).map_err(std::io::Error::other)?;
     let mut sequence = 0u32;
     loop {
         let file_name = if sequence == 0 {
-            format!("dht-radar-{now}.json.gz")
+            format!("{prefix}-{now}.json.gz")
         } else {
-            format!("dht-radar-{now}-{sequence}.json.gz")
+            format!("{prefix}-{now}-{sequence}.json.gz")
         };
         let path = dir.join(file_name);
         match std::fs::OpenOptions::new()
@@ -338,6 +361,42 @@ mod tests {
             parse_import("not json"),
             Err(ImportError::Json(_))
         ));
+    }
+
+    #[test]
+    fn chunk_archives_get_distinct_names_and_leave_legacy_files() {
+        let dir =
+            std::env::temp_dir().join(format!("fluxdown_dht_radar_chunk_{}", uuid::Uuid::new_v4()));
+        let legacy = write_archive(&dir, &[saved(7, "legacy.iso", 10)], 1).expect("legacy");
+        let mut written = Vec::new();
+        for index in 0..5 {
+            written.push(
+                write_chunk_archive(
+                    &dir,
+                    &[saved(
+                        index,
+                        &format!("chunk-{index}.iso"),
+                        i64::from(index),
+                    )],
+                    100,
+                )
+                .expect("chunk"),
+            );
+        }
+        // 同一秒写入也不覆盖：全部文件同时存在，且旧版归档不动。
+        assert_eq!(written.len(), 5);
+        assert!(written.iter().all(|path| path.exists()));
+        assert!(legacy.exists(), "旧版归档不被删除");
+
+        // 每个文件仍是可导入的导出文档。
+        let bytes = std::fs::read(written.last().expect("last")).expect("read");
+        let mut decoder = flate2::read::GzDecoder::new(&bytes[..]);
+        let mut json = String::new();
+        std::io::Read::read_to_string(&mut decoder, &mut json).expect("gunzip");
+        let parsed = parse_import(&json).expect("parse chunk");
+        assert_eq!(parsed.rows.len(), 1);
+
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]

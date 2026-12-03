@@ -564,7 +564,7 @@ impl Store {
         added
     }
 
-    /// 从内存列表移除条目（归档成功后调用），返回实际移除条数。
+    /// 从内存列表移除条目（测试与诊断用），返回实际移除条数。
     pub fn remove_saved(&self, hashes: &[InfoHash]) -> usize {
         let mut inner = lock(&self.inner);
         let mut removed = 0usize;

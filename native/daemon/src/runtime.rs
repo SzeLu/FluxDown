@@ -339,7 +339,7 @@ pub async fn run_with(
             archive_threshold: usize_config(
                 &all_config,
                 "dht_radar_archive_threshold",
-                fluxdown_engine::dht_radar::DEFAULT_ARCHIVE_THRESHOLD,
+                fluxdown_engine::dht_radar::DEFAULT_ARCHIVE_STEP,
             ),
         };
         let radar = fluxdown_engine::dht_radar::Radar::new(config);
@@ -364,20 +364,19 @@ pub async fn run_with(
         radar
     };
     let dht_radar_archive_dir = crate::dht_radar_archive::archive_dir(&data_dir);
-    // 上次退出时可能已经超过归档阈值：启动时补一次，列表与磁盘随即一致。
-    match crate::dht_radar_archive::archive_overflow(
-        &dht_radar,
+    // 上次退出时可能留下了不足一个步长的待归档批次：启动时补扫一次。
+    match crate::dht_radar_archive::flush_archive(
         &service_db,
         &dht_radar_archive_dir,
+        dht_radar.config().archive_threshold,
     )
     .await
     {
-        Ok(Some(archived)) => tracing::info!(
-            path = %archived.path.display(),
-            rows = archived.rows,
-            "dht radar overflow archived at startup"
-        ),
-        Ok(None) => {}
+        Ok(paths) => {
+            for path in paths {
+                tracing::info!(path = %path.display(), "dht radar archive written at startup");
+            }
+        }
         Err(error) => tracing::warn!(%error, "dht radar startup archive failed"),
     }
     spawn_dht_radar_persist(
@@ -1006,16 +1005,23 @@ fn spawn_dht_radar_persist(
                     if let Ok(count) = db.count_dht_radar_torrents().await {
                         radar.set_saved_rows(count);
                     }
-                    // 只在刚写过库时检查阈值：空闲时不做周期性读数据目录。
-                    match crate::dht_radar_archive::archive_overflow(&radar, &db, &archive_dir)
-                        .await
+                    // 归档只是副本：库里 `archived = 0` 的行凑够步长就写一个文件。
+                    // 只在刚写过库时检查：空闲时不做周期性读数据目录。
+                    match crate::dht_radar_archive::flush_archive(
+                        &db,
+                        &archive_dir,
+                        radar.config().archive_threshold,
+                    )
+                    .await
                     {
-                        Ok(Some(archived)) => tracing::info!(
-                            path = %archived.path.display(),
-                            rows = archived.rows,
-                            "dht radar overflow archived"
-                        ),
-                        Ok(None) => {}
+                        Ok(paths) => {
+                            for path in paths {
+                                tracing::info!(
+                                    path = %path.display(),
+                                    "dht radar archive written"
+                                );
+                            }
+                        }
                         Err(error) => tracing::warn!(%error, "dht radar auto archive failed"),
                     }
                 }

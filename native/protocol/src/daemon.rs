@@ -4794,7 +4794,8 @@ pub struct DhtRadarConfigDto {
     pub metadata: bool,
     /// 虚拟节点数。
     pub nodes: u32,
-    /// 自动归档阈值：已保存条目超过这个数量时，最旧的部分打包归档并从列表删除；0 = 关闭。
+    /// 自动归档步长：每累计这么多条新落库的种子写一个归档副本，只保留最近三个文件；
+    /// 0 = 关闭。归档不删除列表条目。
     pub archive_threshold: u32,
 }
 
@@ -4813,7 +4814,7 @@ pub struct DhtRadarSetConfigParams {
     pub metadata: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nodes: Option<u32>,
-    /// 自动归档阈值；0 = 关闭自动归档。
+    /// 自动归档步长；0 = 关闭自动归档。归档不删除列表条目。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_threshold: Option<u32>,
 }
