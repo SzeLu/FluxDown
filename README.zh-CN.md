@@ -64,6 +64,7 @@
 | **桌面与 Web 界面** | GPUI 桌面与 React Web 管理，深浅主题、自定义主题、任务详情与分段可视化；桌面托盘支持关闭界面后继续提供服务 |
 | **批量导出 TXT** | 在下载列表多选或全选，或在新建下载的链接批次与解析出的文件清单中，选择「导出任务信息（.txt）」。支持桌面、Web、Android 和 iOS；解析后的插件清单仅在桌面、Web 和 iOS 完整版提供。 |
 | **RSS 与自动化** | 订阅过滤、无人值守下载、JavaScript 插件、受管 FFmpeg/yt-dlp 组件与任务事件 Webhook |
+| **种子雷达** | 桌面与 Web 端被动采集 DHT 上出现的种子并浏览（默认关闭）。已保存条目超过归档阈值（默认 10000）时，最久未观测的部分会打包为可重新导入的 gzip JSON，放在应用数据目录下的 `dht_radar_archive/` |
 | **远程设备** | 可选的 FluxCloud 账户、设置同步与远程任务管理，以及局域网设备配对和直连 |
 | **API 与 CLI** | REST/OpenAPI、aria2 兼容 JSON-RPC、含 12 个工具的 MCP，以及用于脚本或独立下载的 CLI |
 
@@ -75,6 +76,8 @@ FluxCloud 远程任务的来源设备开启「包含下载地址」后，导出�
 新建下载批次会导出 eD2k 文件链接中声明的字节数，有效的空文件显示为 `0`；大小未知时留空。
 
 插件清单仅导出已勾选的文件，包括被当前搜索或筛选隐藏的勾选项。名称列使用文件相对路径；支持选择规格时，大小按所选规格计算。
+
+**种子雷达归档：** 已保存的列表超过归档阈值（默认 10000，`0` 关闭）时，FluxDown 会把最久未观测的条目打包成可重新导入的 gzip JSON，文件名 `dht-radar-<Unix 秒>.json.gz`，放在应用数据目录下的 `dht_radar_archive/`：Windows 安装版 `%LOCALAPPDATA%\FluxDown\`，便携版 `<exe 所在目录>\portable_data\`，Linux `$XDG_DATA_HOME/fluxdown/`（通常为 `~/.local/share/fluxdown/`），macOS `~/Library/Application Support/fluxdown/`；服务器部署使用挂载的数据卷。归档文件不会自动删除。
 
 **隐私说明：** 本地下载不需要 FluxCloud 账号，云功能按需使用。匿名安装和每日活跃统计受 `analytics_enabled` 设置控制，可关闭，不采集下载或任务信息。CDN 加速网络（`cdn_crowd_enabled`，默认开启）会匿名共享直连 HTTPS 下载的节点测速数据（域名、CDN 节点 IP、速度，绝不含链接路径、文件名或账号信息），可在 设置 → 下载 → 连接 中关闭，详见[隐私政策](https://fluxdown.com/zh/privacy/#cdn-network)；本项目并非零遥测应用。
 

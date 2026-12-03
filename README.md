@@ -64,6 +64,7 @@ Desktop RSS only collects history on the first fetch. **Download all eligible** 
 | **Desktop & Web UI** | GPUI desktop and React Web management, light/dark themes, custom themes, task details and segment visualization; desktop tray keeps the service available after the UI closes |
 | **Batch TXT Export** | Select tasks or select all in the download list, or use **Export task information (.txt)** from the new-download batch or resolved file list. Available in desktop, Web, Android, and iOS; resolved plugin lists are available in desktop, Web, and full iOS. |
 | **RSS & Automation** | Feed filters, unattended downloads, JavaScript plugins, managed FFmpeg/yt-dlp components and task-event webhooks |
+| **Torrent Radar** | Desktop and Web passively collect torrents announced on the DHT and let you browse them (off by default). Saved entries beyond the archive threshold (10,000 by default) are packed into re-importable gzip JSON under `dht_radar_archive/` in the app data directory |
 | **Remote Devices** | Optional FluxCloud account, settings sync and remote task management, plus LAN device pairing and direct connections |
 | **APIs & CLI** | REST/OpenAPI, aria2-compatible JSON-RPC, MCP with 12 tools, and a CLI for scripts or standalone downloads |
 
@@ -76,6 +77,8 @@ New-download batches use explicit `out=` names first, then available names from 
 A new-download batch exports the byte size declared by an eD2k file link, including `0` for a valid empty file. Links without known size metadata leave the size blank.
 
 Resolved plugin lists export only checked files, including checked files hidden by the current search or filter. The name column contains each file's relative path. Where variant selection is available, an explicitly chosen variant with unknown size leaves the size blank, even if the default item size is known.
+
+**Torrent Radar archives:** when the saved list exceeds the archive threshold (10,000 by default; `0` disables), FluxDown packs the least recently seen entries into re-importable gzip JSON files named `dht-radar-<unix-seconds>.json.gz` under `dht_radar_archive/` in the app data directory: `%LOCALAPPDATA%\FluxDown\` for the Windows installer, `<exe folder>\portable_data\` for the portable build, `$XDG_DATA_HOME/fluxdown/` (usually `~/.local/share/fluxdown/`) on Linux, and `~/Library/Application Support/fluxdown/` on macOS; server deployments use the mounted data volume. Archives are never deleted automatically.
 
 **Privacy:** local downloads do not require a FluxCloud account. Cloud features are optional. Anonymous installation and daily-active statistics are controlled by `analytics_enabled` and can be disabled; they do not collect download/task information. The CDN acceleration network (`cdn_crowd_enabled`, on by default) anonymously shares node speed measurements for direct HTTPS downloads (domain, CDN node IP, speed — never URL paths, file names or account details) and can be disabled in Settings → Download → Connection; see the [privacy policy](https://fluxdown.com/privacy/#cdn-network). This is not a zero-telemetry application.
 
