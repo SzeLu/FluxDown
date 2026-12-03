@@ -492,7 +492,6 @@ CREATE TABLE IF NOT EXISTS dht_radar_torrents (
     archived INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_dht_radar_torrents_last_seen ON dht_radar_torrents(last_seen);
-CREATE INDEX IF NOT EXISTS idx_dht_radar_torrents_pending ON dht_radar_torrents(archived, info_hash);
 ";
 
 /// 建表 DDL（PostgreSQL 方言）。
@@ -809,7 +808,6 @@ CREATE TABLE IF NOT EXISTS dht_radar_torrents (
     archived INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_dht_radar_torrents_last_seen ON dht_radar_torrents(last_seen);
-CREATE INDEX IF NOT EXISTS idx_dht_radar_torrents_pending ON dht_radar_torrents(archived, info_hash);
 ";
 
 /// SQLite 连接级 PRAGMA（在 after_connect 钩子中对每个新连接执行）。
@@ -1698,6 +1696,13 @@ impl Db {
             "archived",
             "INTEGER NOT NULL DEFAULT 1",
         )
+        .await?;
+        // 索引必须在补列之后创建：旧库的 `CREATE TABLE IF NOT EXISTS` 不会补列。
+        sqlx::raw_sql(
+            "CREATE INDEX IF NOT EXISTS idx_dht_radar_torrents_pending \
+             ON dht_radar_torrents(archived, info_hash)",
+        )
+        .execute(&self.pool)
         .await?;
         // 订阅 provider 扩展：旧 RSS 源默认归入内置 `rss` provider。
         self.add_column_if_missing("rss_sources", "provider_id", "TEXT NOT NULL DEFAULT 'rss'")
@@ -11338,6 +11343,50 @@ mod tests {
             Some("true".to_owned())
         );
         close_test_db(&db, dir).await;
+    }
+
+    /// 升级旧库：已有表没有 `archived` 列时，补列必须发生在建索引之前，
+    /// 且历史行一律视为已归档（不会被自动归档回溯打包）。
+    #[tokio::test]
+    async fn dht_radar_archived_column_migrates_existing_table() {
+        let (db, dir) = open_test_db().await;
+        sqlx::raw_sql("DROP INDEX IF EXISTS idx_dht_radar_torrents_pending")
+            .execute(&db.pool)
+            .await
+            .expect("drop pending index");
+        sqlx::raw_sql("ALTER TABLE dht_radar_torrents DROP COLUMN archived")
+            .execute(&db.pool)
+            .await
+            .expect("drop archived column");
+        sqlx::query(
+            "INSERT INTO dht_radar_torrents \
+             (info_hash, name, total_size, file_count, peers, first_seen, last_seen) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind("ab".repeat(20))
+        .bind("legacy.iso")
+        .bind(None::<i64>)
+        .bind(None::<i64>)
+        .bind(0_i64)
+        .bind(1_i64)
+        .bind(2_i64)
+        .execute(&db.pool)
+        .await
+        .expect("insert legacy row");
+        db.close().await;
+
+        let reopened = Db::open(&dir)
+            .await
+            .expect("reopen an existing database without the archived column");
+        assert!(
+            reopened
+                .pending_dht_radar_archive(10)
+                .await
+                .expect("pending")
+                .is_empty(),
+            "existing rows must be treated as already archived"
+        );
+        close_test_db(&reopened, dir).await;
     }
 
     #[tokio::test]
