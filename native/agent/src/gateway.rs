@@ -28,16 +28,12 @@ use fluxdown_protocol::{
     RpcResponse, ServiceHello, ServiceRole, validate_first_request,
 };
 use futures_util::StreamExt;
-use reqwest::Method;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::api_host::AgentApiHost;
-use crate::assistant::{AssistantError, AssistantService};
 use crate::capture::{BlobError, BlobKind, CaptureError, CaptureService, DaemonBlobClient};
-use crate::cloud::{CloudApi, CloudAuthService, CloudError};
-use crate::cloud_notify::CloudNotifyService;
 use crate::daemon_client::DaemonClient;
 use crate::diagnostics::{DiagnosticsError, DiagnosticsService};
 use crate::event_hub::AgentEventHub;
@@ -49,11 +45,8 @@ use crate::link::LinkService;
 use crate::platform::PlatformError;
 use crate::power::PowerService;
 use crate::preferences::LocalPreferences;
-use crate::private_plugin::PrivatePluginService;
-use crate::remote::{RemoteError, RemoteTaskService};
 use crate::server_mode::{AuthThrottle, ServerHandle};
 use crate::shell::ShellState;
-use crate::sync::SyncService;
 use crate::update::{UpdateError, UpdateService};
 
 /// daemon `/blobs/*` 请求体上限（与 `fluxdown_daemon::http::REQUEST_BODY_LIMIT` 一致）。
@@ -70,18 +63,10 @@ pub struct GatewayShell {
 pub struct GatewayService {
     daemon: Arc<DaemonClient>,
     events: AgentEventHub,
-    auth: Arc<CloudAuthService>,
-    cloud: Arc<CloudApi>,
-    sync: Arc<SyncService>,
     /// 设备本地偏好：`agent.preferences.patch` 与平台操作（应用图标、日志级别）的写入方。
     preferences: LocalPreferences,
-    remote: Arc<RemoteTaskService>,
-    notify: Arc<CloudNotifyService>,
-    /// AI 助手；嵌入式宿主不装配（`agent.assistant.*` 返回 Unsupported）。
-    assistant: Option<Arc<AssistantService>>,
     capture: Arc<CaptureService>,
     blobs: Arc<DaemonBlobClient>,
-    private_plugins: PrivatePluginService,
     diagnostics: Arc<DiagnosticsService>,
     update: Arc<UpdateService>,
     state: Arc<tokio::sync::Mutex<crate::state::AgentState>>,
@@ -111,11 +96,6 @@ impl GatewayService {
     pub fn new(
         daemon: Arc<DaemonClient>,
         events: AgentEventHub,
-        auth: Arc<CloudAuthService>,
-        cloud: Arc<CloudApi>,
-        sync: Arc<SyncService>,
-        remote: Arc<RemoteTaskService>,
-        notify: Arc<CloudNotifyService>,
         capture: Arc<CaptureService>,
         blobs: Arc<DaemonBlobClient>,
         diagnostics: Arc<DiagnosticsService>,
@@ -130,29 +110,13 @@ impl GatewayService {
             events.clone(),
             Arc::clone(&local.notifier),
         );
-        let private_plugins =
-            PrivatePluginService::new(Arc::clone(&cloud), Arc::clone(&daemon), Arc::clone(&blobs));
-        // 云同步的集合对账用:私有来源插件走与「安装私有插件」同一条路径;自动安装插件后发本机通知。
-        sync.attach_private_plugins(PrivatePluginService::new(
-            Arc::clone(&cloud),
-            Arc::clone(&daemon),
-            Arc::clone(&blobs),
-        ));
-        sync.attach_notifier(Arc::clone(&local.notifier));
         let preferences = LocalPreferences::new(events.clone(), state.clone(), store.clone());
         Self {
             daemon,
             events,
-            auth,
-            cloud,
-            sync,
             preferences,
-            remote,
-            notify,
-            assistant: None,
             capture,
             blobs,
-            private_plugins,
             diagnostics,
             update,
             state,
@@ -163,12 +127,6 @@ impl GatewayService {
                 Uuid::new_v4().to_string(),
                 vec![
                     method::CAPABILITY_AGENT_GATEWAY.to_owned(),
-                    method::CAPABILITY_AGENT_AUTH.to_owned(),
-                    method::CAPABILITY_AGENT_SYNC.to_owned(),
-                    method::CAPABILITY_AGENT_REMOTE_TASKS.to_owned(),
-                    method::CAPABILITY_AGENT_REMOTE_BATCH.to_owned(),
-                    method::CAPABILITY_AGENT_BILLING.to_owned(),
-                    method::CAPABILITY_AGENT_REFERRALS.to_owned(),
                     method::CAPABILITY_AGENT_EXTERNAL_CAPTURE.to_owned(),
                 ],
             ),
@@ -213,19 +171,6 @@ impl GatewayService {
             self.hello.capabilities.push(capability);
         }
         self
-    }
-
-    /// 装配 AI 助手（`agent.assistant.*`）。
-    #[must_use]
-    pub(crate) fn with_assistant(mut self, assistant: Arc<AssistantService>) -> Self {
-        self.assistant = Some(assistant);
-        self
-    }
-
-    fn assistant(&self) -> Result<&Arc<AssistantService>, RpcErrorData> {
-        self.assistant
-            .as_ref()
-            .ok_or_else(|| RpcErrorData::new(ApplicationErrorCode::Unsupported, false))
     }
 
     /// 构造 RPC 响应，并把连接级上下文（「本机来源」判定、会话凭据）透传给 [`Self::dispatch_with`]。
@@ -331,11 +276,6 @@ impl GatewayService {
                 self.local.power.disarm();
                 Ok(serde_json::json!({ "ok": true }))
             }
-            method::AGENT_SESSION_GET => {
-                let session = self.events.inspect(|snapshot| snapshot.session.clone());
-                serde_json::to_value(session)
-                    .map_err(|error| internal_error("agent session", error))
-            }
             method::AGENT_GATEWAY_GET => {
                 let gateway = self.events.inspect(|snapshot| snapshot.gateway.clone());
                 serde_json::to_value(gateway)
@@ -349,471 +289,10 @@ impl GatewayService {
                 let token = self.state.lock().await.gateway_user_token.clone();
                 Ok(serde_json::json!({ "userToken": token }))
             }
-            method::AGENT_AUTH_LOGIN => {
-                cloud_value(self.auth.login(&params_or_empty(request.params)).await)
-            }
-            method::AGENT_AUTH_LOGIN_VERIFY => cloud_value(
-                self.auth
-                    .login_verify(&params_or_empty(request.params))
-                    .await,
-            ),
-            method::AGENT_AUTH_REGISTER => {
-                cloud_value(self.auth.register(&params_or_empty(request.params)).await)
-            }
-            method::AGENT_AUTH_REGISTER_VERIFY => cloud_value(
-                self.auth
-                    .register_verify(&params_or_empty(request.params))
-                    .await,
-            ),
-            method::AGENT_AUTH_SEND_CODE => {
-                cloud_value(self.auth.send_code(&params_or_empty(request.params)).await)
-            }
-            method::AGENT_AUTH_VERIFY_CODE => cloud_value(
-                self.auth
-                    .verify_code(&params_or_empty(request.params))
-                    .await,
-            ),
-            method::AGENT_AUTH_SEND_PASSWORD_RESET_CODE => cloud_value(
-                self.auth
-                    .send_password_reset_code(&params_or_empty(request.params))
-                    .await,
-            ),
-            method::AGENT_AUTH_RESET_PASSWORD => cloud_value(
-                self.auth
-                    .reset_password(&params_or_empty(request.params))
-                    .await
-                    .map(|()| serde_json::json!({ "ok": true })),
-            ),
-            method::AGENT_AUTH_LOGOUT => cloud_value(
-                self.auth
-                    .logout()
-                    .await
-                    .map(|()| serde_json::json!({ "ok": true })),
-            ),
-            method::AGENT_AUTH_REFRESH_PROFILE => {
-                self.profile_request(Method::GET, "", None, true).await
-            }
-            method::AGENT_PROFILE_SEND_EMAIL_CODE => {
-                self.profile_request(Method::POST, "/email/code", None, false)
-                    .await
-            }
-            method::AGENT_PROFILE_SEND_NEW_EMAIL_CODE => {
-                self.profile_request(
-                    Method::POST,
-                    "/email/code/new",
-                    Some(params_or_empty(request.params)),
-                    false,
-                )
-                .await
-            }
-            method::AGENT_PROFILE_CHANGE_EMAIL => {
-                self.profile_request(
-                    Method::POST,
-                    "/email",
-                    Some(params_or_empty(request.params)),
-                    true,
-                )
-                .await
-            }
-            method::AGENT_PROFILE_SEND_PASSWORD_CODE => {
-                self.profile_request(Method::POST, "/password/code", None, false)
-                    .await
-            }
-            method::AGENT_PROFILE_CHANGE_PASSWORD => {
-                self.profile_request(
-                    Method::POST,
-                    "/password",
-                    Some(params_or_empty(request.params)),
-                    true,
-                )
-                .await
-            }
-            method::AGENT_PROFILE_SEND_DELETE_CODE => {
-                self.profile_request(Method::POST, "/delete/code", None, false)
-                    .await
-            }
-            method::AGENT_PROFILE_DELETE_ACCOUNT => {
-                self.delete_account(params_or_empty(request.params)).await
-            }
-            method::AGENT_PROFILE_RANDOM_ORIGIN_ID => {
-                self.profile_request(Method::GET, "/origin-id/random", None, false)
-                    .await
-            }
-            method::AGENT_PROFILE_CHECK_ORIGIN_ID => {
-                let params = params_or_empty(request.params);
-                match required_i64(&params, "value") {
-                    Ok(value) => {
-                        self.profile_request(
-                            Method::GET,
-                            &format!("/origin-id/check?value={value}"),
-                            None,
-                            false,
-                        )
-                        .await
-                    }
-                    Err(error) => Err(error),
-                }
-            }
-            method::AGENT_PROFILE_CHANGE_ORIGIN_ID => {
-                self.profile_request(
-                    Method::PUT,
-                    "/origin-id",
-                    Some(params_or_empty(request.params)),
-                    true,
-                )
-                .await
-            }
-            method::AGENT_PROFILE_CHANGE_NICKNAME => {
-                self.profile_request(
-                    Method::PUT,
-                    "/nickname",
-                    Some(params_or_empty(request.params)),
-                    true,
-                )
-                .await
-            }
-            method::AGENT_PROFILE_SET_AVATAR => self.set_avatar(request.params).await,
-            method::AGENT_PROFILE_CLEAR_AVATAR => self.clear_avatar().await,
-            method::AGENT_DEVICE_LIST => self.device_list().await,
-            method::AGENT_REMOTE_RECONNECT => {
-                if !self.cloud.is_authenticated().await {
-                    return Err(RpcErrorData::new(
-                        fluxdown_protocol::ApplicationErrorCode::Unauthorized,
-                        false,
-                    ));
-                }
-                self.remote.request_reconnect();
-                Ok(serde_json::json!({"accepted": true}))
-            }
-            method::AGENT_DEVICE_RENAME => {
-                self.device_rename(params_or_empty(request.params)).await
-            }
-            method::AGENT_DEVICE_DELETE => {
-                self.device_delete(params_or_empty(request.params)).await
-            }
-            method::AGENT_DEVICE_DISCONNECT => {
-                self.device_disconnect(params_or_empty(request.params))
-                    .await
-            }
-            method::AGENT_PLAN_LIST => cloud_value(self.cloud.plans().await),
-            method::AGENT_ORDER_CREATE => cloud_value(
-                self.cloud
-                    .create_order(&params_or_empty(request.params))
-                    .await,
-            ),
-            method::AGENT_ORDER_GET => self.order_get(params_or_empty(request.params)).await,
-            method::AGENT_ORDER_LIST => cloud_value(self.cloud.orders().await),
-            method::AGENT_PLUGIN_FAVORITE_LIST => cloud_value(self.cloud.plugin_favorites().await),
-            method::AGENT_PLUGIN_FAVORITE_SET => {
-                let request =
-                    parse_params::<fluxdown_protocol::PluginFavoriteSetRequest>(request.params)?;
-                cloud_value(self.cloud.set_plugin_favorite(request).await)
-            }
-            method::AGENT_PRIVATE_PLUGIN_LIST => {
-                self.private_plugins.list().await.and_then(to_value)
-            }
-            method::AGENT_PRIVATE_PLUGIN_INSTALL => {
-                let request =
-                    parse_params::<fluxdown_protocol::PrivatePluginInstallRequest>(request.params)?;
-                self.private_plugins
-                    .install(request)
-                    .await
-                    .and_then(to_value)
-            }
-            method::AGENT_CLOUD_THEME_LIST => cloud_value(self.cloud.cloud_themes().await),
-            method::AGENT_CLOUD_THEME_GET => {
-                let request =
-                    parse_params::<fluxdown_protocol::CloudThemeGetParams>(request.params)?;
-                cloud_value(self.cloud.cloud_theme(&request.theme_id).await)
-            }
-            method::AGENT_CLOUD_THEME_SHARE => {
-                let request =
-                    parse_params::<fluxdown_protocol::CloudThemeShareParams>(request.params)?;
-                cloud_value(self.cloud.share_cloud_theme(&request).await)
-            }
-            method::AGENT_CLOUD_THEME_MINE => cloud_value(self.cloud.cloud_theme_mine().await),
-            method::AGENT_REFERRAL_SUMMARY => {
-                cloud_value(self.cloud.referral("/summary", Method::GET, None).await)
-            }
-            method::AGENT_REFERRAL_LIST_CODES => {
-                self.referral_list_codes(params_or_empty(request.params))
-                    .await
-            }
-            method::AGENT_REFERRAL_CREATE_CODE => cloud_value(
-                self.cloud
-                    .referral(
-                        "/codes",
-                        Method::POST,
-                        Some(&params_or_empty(request.params)),
-                    )
-                    .await,
-            ),
-            method::AGENT_REFERRAL_DELETE_CODE => {
-                self.referral_delete_code(params_or_empty(request.params))
-                    .await
-            }
-            method::AGENT_REFERRAL_LIST_RECORDS => {
-                self.referral_list_records(params_or_empty(request.params))
-                    .await
-            }
-            method::AGENT_REFERRAL_VALIDATE => {
-                self.referral_validate(params_or_empty(request.params))
-                    .await
-            }
             method::AGENT_PREFERENCES_PATCH => {
                 self.preferences_patch(params_or_empty(request.params))
                     .await
             }
-            method::AGENT_CLOUD_NOTIFY_GET => to_value(self.notify.get().await),
-            method::AGENT_CLOUD_NOTIFY_REFRESH => cloud_value(self.notify.refresh().await),
-            method::AGENT_CLOUD_NOTIFY_SET_REPORTING => {
-                let params =
-                    parse_params::<fluxdown_protocol::CloudNotifyReportingParams>(request.params)?;
-                cloud_value(self.notify.set_reporting(params.enabled).await)
-            }
-            method::AGENT_CLOUD_NOTIFY_SET_PRIVACY => {
-                let params =
-                    parse_params::<fluxdown_protocol::CloudNotifyPrivacyParams>(request.params)?;
-                cloud_value(self.notify.set_privacy(params).await)
-            }
-            method::AGENT_CLOUD_NOTIFY_CREATE_CHANNEL => {
-                let params = parse_params::<fluxdown_protocol::CloudNotifyChannelCreateParams>(
-                    request.params,
-                )?;
-                cloud_value(self.notify.create_channel(&params).await)
-            }
-            method::AGENT_CLOUD_NOTIFY_UPDATE_CHANNEL => {
-                let params = parse_params::<fluxdown_protocol::CloudNotifyChannelUpdateParams>(
-                    request.params,
-                )?;
-                cloud_value(self.notify.update_channel(&params).await)
-            }
-            method::AGENT_CLOUD_NOTIFY_DELETE_CHANNEL => {
-                let params =
-                    parse_params::<fluxdown_protocol::CloudNotifyChannelIdParams>(request.params)?;
-                cloud_value(
-                    self.notify
-                        .delete_channel(&params.id)
-                        .await
-                        .map(|()| serde_json::json!({ "ok": true })),
-                )
-            }
-            method::AGENT_CLOUD_NOTIFY_TEST_CHANNEL => {
-                let params =
-                    parse_params::<fluxdown_protocol::CloudNotifyChannelIdParams>(request.params)?;
-                cloud_value(self.notify.test_channel(&params.id).await)
-            }
-            method::AGENT_CLOUD_NOTIFY_TELEGRAM_BIND_START => {
-                cloud_value(self.notify.telegram_bind_start().await)
-            }
-            method::AGENT_CLOUD_NOTIFY_SEND_EMAIL_CODE => {
-                let params =
-                    parse_params::<fluxdown_protocol::CloudNotifyEmailCodeParams>(request.params)?;
-                cloud_value(self.notify.send_email_code(&params.address).await)
-            }
-            method::AGENT_CLOUD_NOTIFY_VERIFY_EMAIL => {
-                let params = parse_params::<fluxdown_protocol::CloudNotifyEmailVerifyParams>(
-                    request.params,
-                )?;
-                cloud_value(
-                    self.notify
-                        .verify_email(&params.address, &params.code)
-                        .await
-                        .map(|()| serde_json::json!({ "ok": true })),
-                )
-            }
-            method::AGENT_CLOUD_NOTIFY_TELEGRAM_BIND_STATUS => {
-                let params = parse_params::<fluxdown_protocol::CloudNotifyTelegramBindStatusParams>(
-                    request.params,
-                )?;
-                cloud_value(self.notify.telegram_bind_status(&params.code).await)
-            }
-            method::AGENT_CLOUD_NOTIFY_DELIVERIES => {
-                let params =
-                    parse_params::<fluxdown_protocol::CloudNotifyDeliveriesParams>(request.params)?;
-                cloud_value(self.notify.deliveries(&params).await)
-            }
-            method::AGENT_ASSISTANT_GET => to_value(self.assistant()?.get().await),
-            method::AGENT_ASSISTANT_REFRESH => assistant_value(self.assistant()?.refresh().await),
-            method::AGENT_ASSISTANT_SESSIONS => {
-                let params =
-                    parse_params::<fluxdown_protocol::AssistantSessionsParams>(request.params)?;
-                assistant_value(self.assistant()?.sessions(params).await)
-            }
-            method::AGENT_ASSISTANT_SESSION => {
-                let params =
-                    parse_params::<fluxdown_protocol::AssistantSessionIdParams>(request.params)?;
-                assistant_value(self.assistant()?.session(params).await)
-            }
-            method::AGENT_ASSISTANT_DELETE_SESSION => {
-                let params =
-                    parse_params::<fluxdown_protocol::AssistantSessionIdParams>(request.params)?;
-                assistant_ok(self.assistant()?.delete_session(params).await)
-            }
-            method::AGENT_ASSISTANT_CLEAR_SESSIONS => {
-                assistant_value(self.assistant()?.clear_sessions().await)
-            }
-            method::AGENT_ASSISTANT_ASK => {
-                let params = parse_params::<fluxdown_protocol::AssistantAskParams>(request.params)?;
-                assistant_value(self.assistant()?.ask(params).await)
-            }
-            method::AGENT_ASSISTANT_CANCEL => {
-                let params =
-                    parse_params::<fluxdown_protocol::AssistantSessionIdParams>(request.params)?;
-                assistant_ok(self.assistant()?.cancel(params).await)
-            }
-            method::AGENT_ASSISTANT_CONFIRM => {
-                let params =
-                    parse_params::<fluxdown_protocol::AssistantConfirmParams>(request.params)?;
-                assistant_ok(self.assistant()?.confirm(params).await)
-            }
-            method::AGENT_ASSISTANT_RATE => {
-                let params =
-                    parse_params::<fluxdown_protocol::AssistantRateParams>(request.params)?;
-                assistant_ok(self.assistant()?.rate(params).await)
-            }
-            method::AGENT_ASSISTANT_CONFIRM_ISSUE => {
-                let params =
-                    parse_params::<fluxdown_protocol::AssistantIssueParams>(request.params)?;
-                assistant_value(self.assistant()?.confirm_issue(params).await)
-            }
-            method::AGENT_ASSISTANT_DISCARD_ISSUE => {
-                let params =
-                    parse_params::<fluxdown_protocol::AssistantIssueParams>(request.params)?;
-                assistant_ok(self.assistant()?.discard_issue(params).await)
-            }
-            method::AGENT_ASSISTANT_RENAME_SESSION => {
-                let params =
-                    parse_params::<fluxdown_protocol::AssistantRenameParams>(request.params)?;
-                assistant_value(self.assistant()?.rename_session(params).await)
-            }
-            method::AGENT_ASSISTANT_EXPORT_SESSION => {
-                let params =
-                    parse_params::<fluxdown_protocol::AssistantExportParams>(request.params)?;
-                assistant_value(self.assistant()?.export_session(params).await)
-            }
-            method::AGENT_ASSISTANT_ATTACHMENT => {
-                let params =
-                    parse_params::<fluxdown_protocol::AssistantAttachmentParams>(request.params)?;
-                assistant_value(self.assistant()?.attachment(params).await)
-            }
-            method::AGENT_SYNC_GET => to_value(self.sync.status().await),
-            method::AGENT_SYNC_ENABLE => sync_value(self.sync.set_enabled(true).await),
-            method::AGENT_SYNC_DISABLE => sync_value(self.sync.set_enabled(false).await),
-            method::AGENT_SYNC_NOW => sync_value(self.sync.sync_now().await),
-            method::AGENT_SYNC_SET_LOCAL_ONLY => {
-                let params =
-                    parse_params::<fluxdown_protocol::SyncLocalOnlyParams>(request.params)?;
-                self.sync
-                    .set_local_only(&params.keys, params.local_only, params.prefer)
-                    .await
-                    .map_err(sync_error_data)
-                    .and_then(to_value)
-            }
-            method::AGENT_SYNC_ACK_GENERATION => self
-                .sync
-                .ack_generation()
-                .await
-                .map_err(sync_error_data)
-                .and_then(to_value),
-            method::AGENT_SYNC_SCOPE => to_value(self.sync.scope().await),
-            method::AGENT_SYNC_SET_COLLECTION_POLICY => {
-                let params =
-                    parse_params::<fluxdown_protocol::SyncCollectionPolicyParams>(request.params)?;
-                self.sync
-                    .set_collection_policy(&params.collection, params.policy)
-                    .await
-                    .map_err(sync_error_data)
-                    .and_then(to_value)
-            }
-            method::AGENT_SYNC_PENDING => to_value(self.sync.pending().await),
-            method::AGENT_SYNC_ACCEPT_PENDING => {
-                let params =
-                    parse_params::<fluxdown_protocol::SyncAcceptPendingParams>(request.params)?;
-                self.sync
-                    .accept_pending(params)
-                    .await
-                    .map_err(sync_error_data)
-                    .and_then(to_value)
-            }
-            method::AGENT_SYNC_DISMISS_PENDING => {
-                let params =
-                    parse_params::<fluxdown_protocol::SyncPendingIdParams>(request.params)?;
-                self.sync
-                    .dismiss_pending(&params.id)
-                    .await
-                    .map_err(sync_error_data)
-                    .and_then(to_value)
-            }
-            method::AGENT_SYNC_OVERWRITE_CLOUD => {
-                let params = parse_params::<fluxdown_protocol::SyncBulkParams>(request.params)?;
-                self.sync
-                    .overwrite_cloud(params.dry_run)
-                    .await
-                    .map_err(sync_error_data)
-                    .and_then(to_value)
-            }
-            method::AGENT_SYNC_RESTORE_FROM_CLOUD => {
-                let params = parse_params::<fluxdown_protocol::SyncBulkParams>(request.params)?;
-                self.sync
-                    .restore_from_cloud(params.dry_run)
-                    .await
-                    .map_err(sync_error_data)
-                    .and_then(to_value)
-            }
-            method::AGENT_SYNC_HISTORY => to_value(self.sync.history().await),
-            method::AGENT_SYNC_REVERT => {
-                let params =
-                    parse_params::<fluxdown_protocol::SyncHistoryRevertParams>(request.params)?;
-                self.sync
-                    .revert(&params.id)
-                    .await
-                    .map_err(sync_error_data)
-                    .and_then(to_value)
-            }
-            method::AGENT_CLOUD_ENDPOINT_GET => to_value(self.cloud.endpoint()),
-            method::AGENT_CLOUD_ENDPOINT_SET => {
-                let params =
-                    parse_params::<fluxdown_protocol::CloudEndpointSetParams>(request.params)?;
-                cloud_value(self.cloud.set_endpoint(&params.base_url).await)
-            }
-            method::AGENT_REMOTE_LIST => remote_value(self.remote.refresh_snapshot().await),
-            method::AGENT_REMOTE_DISPATCH => {
-                let params =
-                    parse_params::<fluxdown_protocol::RemoteDispatchParams>(request.params)?;
-                remote_value(self.remote.dispatch(params).await)
-            }
-            method::AGENT_REMOTE_COMMAND => {
-                let params =
-                    parse_params::<fluxdown_protocol::RemoteCommandParams>(request.params)?;
-                remote_value(
-                    self.remote
-                        .command(params)
-                        .await
-                        .map(|()| serde_json::json!({ "ok": true })),
-                )
-            }
-            method::AGENT_REMOTE_COMMAND_MANY => {
-                let params =
-                    parse_params::<fluxdown_protocol::RemoteCommandManyParams>(request.params)?;
-                remote_value(self.remote.command_many(params).await)
-            }
-            method::AGENT_LINK_PAIRING_CODE
-            | method::AGENT_LINK_STOP_PAIRING
-            | method::AGENT_LINK_DISCOVERY_SET
-            | method::AGENT_LINK_PROBE
-            | method::AGENT_LINK_PAIR_BEGIN
-            | method::AGENT_LINK_PAIR_FINISH
-            | method::AGENT_LINK_APPROVE
-            | method::AGENT_LINK_REMOVE
-            | method::AGENT_LINK_RENAME
-            | method::AGENT_LINK_REFRESH
-            | method::AGENT_LINK_CONTROL_CREDENTIAL
-            | method::AGENT_LINK_DISPATCH => match &self.link {
-                Some(link) => link.rpc(&request.method, request.params).await,
-                // 互联服务未装配（如精简测试网关）：明确报不支持，不做假成功。
-                None => Err(RpcErrorData::new(ApplicationErrorCode::Unsupported, false)),
-            },
             method::AGENT_CAPTURE_SUBMIT => {
                 self.capture_submit(params_or_empty(request.params)).await
             }
@@ -998,111 +477,6 @@ impl GatewayService {
         }
     }
 
-    /// 删除云账号：服务端 204 后按用户主动路径清本地会话（不发 `SessionRevoked`）。
-    /// 服务端同时广播的 `session.revoked(accountDeleted)` 可能先一步清掉会话，此时视为已完成。
-    async fn delete_account(
-        &self,
-        body: serde_json::Value,
-    ) -> Result<serde_json::Value, RpcErrorData> {
-        let epoch = self.cloud.request_epoch();
-        self.cloud
-            .at_epoch(epoch)
-            .profile_call(Method::POST, "/delete", Some(&body))
-            .await
-            .map_err(cloud_error_data)?;
-        match self.cloud.clear_session_epoch(epoch).await {
-            Ok(()) => {}
-            Err(error) if error.code.as_deref() == Some("session_changed") => {}
-            Err(error) => return Err(cloud_error_data(error)),
-        }
-        Ok(serde_json::json!({ "ok": true }))
-    }
-
-    async fn profile_request(
-        &self,
-        method: Method,
-        suffix: &str,
-        body: Option<serde_json::Value>,
-        persist: bool,
-    ) -> Result<serde_json::Value, RpcErrorData> {
-        let epoch = self.cloud.request_epoch();
-        let value = self
-            .cloud
-            .at_epoch(epoch)
-            .profile_call(method, suffix, body.as_ref())
-            .await
-            .map_err(cloud_error_data)?;
-        if persist {
-            self.cloud
-                .persist_profile(epoch, value.clone())
-                .await
-                .map_err(cloud_error_data)?;
-        }
-        drop(
-            self.cloud
-                .lock_epoch(epoch)
-                .await
-                .map_err(cloud_error_data)?,
-        );
-        // 原样透传的 `MeResponse` 里头像是云端相对路径：与会话投影一致地解析成绝对地址。
-        let mut value = value;
-        crate::cloud::resolve_avatar_value(&self.cloud.endpoint().base_url, &mut value);
-        Ok(value)
-    }
-
-    /// `agent.profile.setAvatar`：解码并规范化用户图片（阻塞线程池），上传后写回会话。
-    async fn set_avatar(
-        &self,
-        params: Option<serde_json::Value>,
-    ) -> Result<serde_json::Value, RpcErrorData> {
-        let params = parse_params::<fluxdown_protocol::ProfileAvatarSetParams>(params)?;
-        let avatar = tokio::task::spawn_blocking(move || {
-            crate::cloud::decode_avatar_param(&params.data)
-                .and_then(|source| crate::cloud::normalize_avatar(&source, params.crop))
-        })
-        .await
-        .map_err(|error| internal_error("avatar normalize join", error))?
-        .map_err(|error| {
-            tracing::debug!(error = %error, "avatar image rejected");
-            match error {
-                crate::cloud::AvatarError::Crop => invalid_field("crop"),
-                _ => invalid_field("data"),
-            }
-        })?;
-        let epoch = self.cloud.request_epoch();
-        let value = self
-            .cloud
-            .at_epoch(epoch)
-            .upload_avatar(avatar)
-            .await
-            .map_err(cloud_error_data)?;
-        let session = self
-            .cloud
-            .persist_profile(epoch, value)
-            .await
-            .map_err(cloud_error_data)?;
-        to_value(session)
-    }
-
-    /// `agent.profile.clearAvatar`：删除云端头像后写回会话。
-    async fn clear_avatar(&self) -> Result<serde_json::Value, RpcErrorData> {
-        let epoch = self.cloud.request_epoch();
-        let value = self
-            .cloud
-            .at_epoch(epoch)
-            .profile_call::<serde_json::Value>(Method::DELETE, "/avatar", None)
-            .await
-            .map_err(cloud_error_data)?;
-        let session = self
-            .cloud
-            .persist_profile(epoch, value)
-            .await
-            .map_err(cloud_error_data)?;
-        to_value(session)
-    }
-
-    // Keep prepare, link update, persistence, commit and their rollbacks in one serialized
-    // transaction so a partial failure cannot publish a port/token combination that never ran.
     async fn gateway_patch(
         &self,
         params: serde_json::Value,
@@ -1308,171 +682,6 @@ impl GatewayService {
         listener.map_err(|error| error.rpc_data())
     }
 
-    async fn device_list(&self) -> Result<serde_json::Value, RpcErrorData> {
-        let epoch = self.cloud.request_epoch();
-        let device_id = self.state.lock().await.device_id.clone();
-        let value = self
-            .cloud
-            .at_epoch(epoch)
-            .devices(&device_id)
-            .await
-            .map_err(cloud_error_data)?;
-        let devices = cloud_devices_from_value(&value)?;
-        let _state = self
-            .cloud
-            .lock_epoch(epoch)
-            .await
-            .map_err(cloud_error_data)?;
-        self.events
-            .publish(fluxdown_protocol::AgentEvent::CloudDevicesChanged(devices));
-        Ok(value)
-    }
-
-    async fn device_rename(
-        &self,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, RpcErrorData> {
-        let epoch = self.cloud.request_epoch();
-        let id = required_string(&params, "id")?;
-        let name = required_string(&params, "name")?;
-        if name.chars().count() > 64 {
-            return Err(invalid_field("name"));
-        }
-        let value = self
-            .cloud
-            .at_epoch(epoch)
-            .rename_device(&id, &name)
-            .await
-            .map_err(cloud_error_data)?;
-        let updated = serde_json::from_value::<fluxdown_protocol::CloudDevice>(value.clone())
-            .map_err(|error| internal_error("device rename response", error))?;
-        let mut state = self
-            .cloud
-            .lock_epoch(epoch)
-            .await
-            .map_err(cloud_error_data)?;
-        if updated.is_current {
-            state.device_name.clone_from(&updated.name);
-        }
-        let mut devices = agent_snapshot(&self.events)?.cloud_devices;
-        if let Some(existing) = devices.iter_mut().find(|device| device.id == updated.id) {
-            existing.clone_from(&updated);
-        } else {
-            devices.push(updated);
-        }
-        self.events
-            .publish(fluxdown_protocol::AgentEvent::CloudDevicesChanged(devices));
-        drop(state);
-        self.store
-            .persist(&self.state)
-            .await
-            .map_err(|error| internal_error("persist renamed device", error))?;
-        Ok(value)
-    }
-
-    async fn device_delete(
-        &self,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, RpcErrorData> {
-        let epoch = self.cloud.request_epoch();
-        let id = required_string(&params, "id")?;
-        let devices = agent_snapshot(&self.events)?.cloud_devices;
-        let deleting_current = devices
-            .iter()
-            .find(|device| device.id == id)
-            .is_some_and(|device| device.is_current);
-        let value = self
-            .cloud
-            .at_epoch(epoch)
-            .delete_device(&id)
-            .await
-            .map_err(cloud_error_data)?;
-        if deleting_current {
-            // `clear_session` 自身投影 `SessionChanged(None)`。
-            self.cloud
-                .clear_session_epoch(epoch)
-                .await
-                .map_err(cloud_error_data)?;
-        } else {
-            let _state = self
-                .cloud
-                .lock_epoch(epoch)
-                .await
-                .map_err(cloud_error_data)?;
-            let mut devices = agent_snapshot(&self.events)?.cloud_devices;
-            devices.retain(|device| device.id != id);
-            self.events
-                .publish(fluxdown_protocol::AgentEvent::CloudDevicesChanged(devices));
-        }
-        Ok(value)
-    }
-
-    /// 让同账号另一台在线设备下线以释放在线名额。成功后本机若正处于在线名额受限的等待中，
-    /// 立即重连任务通道与配置同步，不必等下一个 30 秒重试。
-    async fn device_disconnect(
-        &self,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, RpcErrorData> {
-        let epoch = self.cloud.request_epoch();
-        let id = required_string(&params, "id")?;
-        self.cloud
-            .at_epoch(epoch)
-            .disconnect_device(&id)
-            .await
-            .map_err(cloud_error_data)?;
-        let snapshot = agent_snapshot(&self.events)?;
-        if snapshot.cloud_connection.state != fluxdown_protocol::CloudConnectionState::Connected {
-            self.remote.request_reconnect();
-        }
-        if !snapshot.sync.connected {
-            self.sync.request_reconnect();
-        }
-        Ok(serde_json::json!({"ok": true}))
-    }
-
-    async fn order_get(
-        &self,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, RpcErrorData> {
-        let order_no = required_string(&params, "orderNo")?;
-        let result = self.cloud.order(&order_no).await;
-        cloud_value(result)
-    }
-
-    async fn referral_list_codes(
-        &self,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, RpcErrorData> {
-        let (page, page_size) = pagination(&params)?;
-        cloud_value(self.cloud.referral_codes(page, page_size).await)
-    }
-
-    async fn referral_delete_code(
-        &self,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, RpcErrorData> {
-        let id = required_string(&params, "id")?;
-        cloud_value(self.cloud.delete_referral_code(&id).await)
-    }
-
-    async fn referral_list_records(
-        &self,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, RpcErrorData> {
-        let (page, page_size) = pagination(&params)?;
-        let search = params.get("search").and_then(serde_json::Value::as_str);
-        cloud_value(self.cloud.referral_records(page, page_size, search).await)
-    }
-
-    async fn referral_validate(
-        &self,
-        params: serde_json::Value,
-    ) -> Result<serde_json::Value, RpcErrorData> {
-        let code = required_string(&params, "code")?;
-        let plan_code = required_string(&params, "planCode")?;
-        cloud_value(self.cloud.validate_referral(&code, &plan_code).await)
-    }
-
     async fn preferences_patch(
         &self,
         params: serde_json::Value,
@@ -1481,10 +690,6 @@ impl GatewayService {
             .get("values")
             .and_then(serde_json::Value::as_object)
             .ok_or_else(|| invalid_field("values"))?;
-        let sync = params
-            .get("sync")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true);
         let mut revision = 0_u64;
         for (key, value) in values {
             if key == crate::logging::LEVEL_PREF {
@@ -1516,17 +721,11 @@ impl GatewayService {
             }
             // JSON null = 恢复默认（墓碑）：本机移除该偏好 / daemon 键回到默认。
             let deleted = value.is_null();
-            let result = if sync {
-                self.sync
-                    .mark_local(key.clone(), value.clone(), deleted)
-                    .await
-                    .map_err(sync_error_data)
-            } else {
-                self.preferences
-                    .set(key.clone(), value.clone(), deleted)
-                    .await
-                    .map_err(preference_error_data)
-            };
+            let result = self
+                .preferences
+                .set(key.clone(), value.clone(), deleted)
+                .await
+                .map_err(preference_error_data);
             revision = revision.max(result?);
         }
         to_value(fluxdown_protocol::AgentPreferencesPatchResult { ok: true, revision })
@@ -1873,29 +1072,6 @@ fn required_string(params: &serde_json::Value, field: &str) -> Result<String, Rp
         .ok_or_else(|| invalid_field(field))
 }
 
-fn required_i64(params: &serde_json::Value, field: &str) -> Result<i64, RpcErrorData> {
-    params
-        .get(field)
-        .and_then(serde_json::Value::as_i64)
-        .ok_or_else(|| invalid_field(field))
-}
-
-fn pagination(params: &serde_json::Value) -> Result<(u32, u32), RpcErrorData> {
-    let page = params
-        .get("page")
-        .map_or(Some(1), serde_json::Value::as_u64)
-        .and_then(|value| u32::try_from(value).ok())
-        .filter(|value| *value > 0)
-        .ok_or_else(|| invalid_field("page"))?;
-    let page_size = params
-        .get("pageSize")
-        .map_or(Some(20), serde_json::Value::as_u64)
-        .and_then(|value| u32::try_from(value).ok())
-        .filter(|value| (1..=100).contains(value))
-        .ok_or_else(|| invalid_field("pageSize"))?;
-    Ok((page, page_size))
-}
-
 fn update_error(error: UpdateError) -> RpcErrorData {
     match error {
         UpdateError::InvalidChannel(_) => invalid_field("channel"),
@@ -1942,29 +1118,6 @@ fn invalid_field(field: &str) -> RpcErrorData {
         plugin_detail: None,
         reason: None,
     }
-}
-
-/// 非任务字段的当前投影（会话、网关、云设备、远程任务……）：取头形态，不克隆任务表。
-fn agent_snapshot(
-    events: &AgentEventHub,
-) -> Result<fluxdown_protocol::AgentSnapshot, RpcErrorData> {
-    match events.wire_snapshot().body {
-        fluxdown_protocol::SnapshotBody::Agent(snapshot) => Ok(*snapshot),
-        fluxdown_protocol::SnapshotBody::Daemon(_) => {
-            Err(RpcErrorData::new(ApplicationErrorCode::Internal, false))
-        }
-    }
-}
-
-fn cloud_devices_from_value(
-    value: &serde_json::Value,
-) -> Result<Vec<fluxdown_protocol::CloudDevice>, RpcErrorData> {
-    let devices = value
-        .get("devices")
-        .or_else(|| value.get("value"))
-        .unwrap_or(value)
-        .clone();
-    serde_json::from_value(devices).map_err(|error| internal_error("cloud device list", error))
 }
 
 fn capture_value<T: serde::Serialize>(
@@ -2166,97 +1319,10 @@ pub(crate) fn ensure_exposed_auth_token(state: &mut crate::state::AgentState) ->
     false
 }
 
-fn remote_value<T: serde::Serialize>(
-    result: Result<T, RemoteError>,
-) -> Result<serde_json::Value, RpcErrorData> {
-    result
-        .map_err(RemoteError::into_rpc_error)
-        .and_then(to_value)
-}
-
 fn params_or_empty(params: Option<serde_json::Value>) -> serde_json::Value {
     params.unwrap_or_else(|| serde_json::json!({}))
 }
 
-fn cloud_value<T: serde::Serialize>(
-    result: Result<T, CloudError>,
-) -> Result<serde_json::Value, RpcErrorData> {
-    result.map_err(cloud_error_data).and_then(to_value)
-}
-
-/// 云端错误 → RPC 错误（`reason` 承载云端错误码的细分含义，契约 §3）。原始消息只进日志。
-fn cloud_error_data(error: CloudError) -> RpcErrorData {
-    tracing::debug!(
-        status = ?error.status,
-        code = ?error.code,
-        message = %error.message,
-        "FluxCloud request failed"
-    );
-    error.to_rpc_error()
-}
-
-fn assistant_value<T: serde::Serialize>(
-    result: Result<T, AssistantError>,
-) -> Result<serde_json::Value, RpcErrorData> {
-    result.map_err(assistant_error_data).and_then(to_value)
-}
-
-fn assistant_ok(result: Result<(), AssistantError>) -> Result<serde_json::Value, RpcErrorData> {
-    result
-        .map(|()| serde_json::json!({ "ok": true }))
-        .map_err(assistant_error_data)
-}
-
-/// 助手错误 → RPC 错误。RPC 错误体不带文本：可读原因进日志;提问 / 刷新配置失败另记入
-/// `AssistantStateDto.last_error_message`,由 UI 展示。
-fn assistant_error_data(error: AssistantError) -> RpcErrorData {
-    tracing::debug!(
-        code = ?error.data.code,
-        message = %error.message,
-        "assistant request failed"
-    );
-    error.data
-}
-
-fn sync_value(
-    result: Result<(), crate::sync::SyncError>,
-) -> Result<serde_json::Value, RpcErrorData> {
-    result
-        .map(|()| serde_json::json!({ "ok": true }))
-        .map_err(sync_error_data)
-}
-
-fn sync_error_data(error: crate::sync::SyncError) -> RpcErrorData {
-    use crate::sync::SyncError;
-    match error {
-        SyncError::Cloud(error) => cloud_error_data(error),
-        SyncError::Daemon(error) => error,
-        SyncError::InvalidValue(message) => {
-            tracing::debug!(%message, "rejected synced preference value");
-            RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
-        }
-        SyncError::Rejected { reason, field } => RpcErrorData {
-            field,
-            reason: Some(reason),
-            ..RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
-        },
-        SyncError::UnknownKey(key) => {
-            tracing::debug!(%key, "rejected a key outside the sync catalog");
-            invalid_field("keys")
-        }
-        SyncError::NotFound(id) => {
-            tracing::debug!(%id, "sync item not found");
-            RpcErrorData::new(ApplicationErrorCode::NotFound, false)
-        }
-        SyncError::Disabled => RpcErrorData::new(ApplicationErrorCode::Conflict, false),
-        SyncError::AccountChanged => RpcErrorData::new(ApplicationErrorCode::Unavailable, true),
-        SyncError::DaemonNotReady => RpcErrorData::new(ApplicationErrorCode::Unavailable, true),
-        SyncError::Protocol(message) => internal_error("config sync protocol", message),
-        SyncError::State(error) => internal_error("agent state", error),
-    }
-}
-
-/// 设备本地偏好写入失败：只有状态文件落盘失败一种原因，按内部错误上报。
 fn preference_error_data(error: crate::state::StateError) -> RpcErrorData {
     internal_error("agent preferences", error)
 }
@@ -2895,8 +1961,6 @@ fn server_mode_denies(request: &RpcRequest, local_log_export: bool) -> bool {
 /// 请求通道：同一通道内串行（保持命令顺序），不同通道并发。
 #[derive(Clone, Copy)]
 enum Lane {
-    /// FluxCloud / 网络往返（登录、设备、同步、远程任务、账单、更新检查）。
-    Cloud,
     /// 透传给 daemon 的下载命令与设置写入，同通道串行以保持命令顺序。
     Daemon,
     /// 并发下发的通道：透传给 daemon 的长耗时方法（组件安装、插件市场、连通性测试等，清单见
@@ -2916,9 +1980,6 @@ enum Lane {
 }
 
 fn lane_for(method_name: &str) -> Lane {
-    if method_name == method::AGENT_REMOTE_RECONNECT {
-        return Lane::Local;
-    }
     if method_name.starts_with("daemon.") {
         return if fluxdown_protocol::method::is_slow_daemon_method(method_name) {
             Lane::DaemonSlow
@@ -2926,33 +1987,8 @@ fn lane_for(method_name: &str) -> Lane {
             Lane::Daemon
         };
     }
-    // 助手方法是云端往返(建会话、提问等响应头),且 `cancel` / `confirm` 必须能越过在途的提问:
-    // 与慢 daemon 调用同道并发下发,不占用串行的 Local / Cloud 通道。
-    if method_name.starts_with("agent.assistant.") {
-        return Lane::DaemonSlow;
-    }
-    // 私有包安装 = 云端目录 + 下载（分钟级）+ daemon 安装：与慢 daemon 调用同道并发下发，
-    // 不占用串行的 Cloud 通道（登录 / 设备 / 同步等不能被它堵住）。目录 `list` 仍走 Cloud。
-    if matches!(
-        method_name,
-        method::AGENT_CAPTURE_PREVIEW | method::AGENT_PRIVATE_PLUGIN_INSTALL
-    ) {
-        return Lane::DaemonSlow;
-    }
-    // 取同步闸门的同步方法(立即同步 / 恢复 / 覆盖 / 撤销 / 处理待处理项 / 重新加入同步)会排在后台对账
-    // 之后,而对账可能在下载 / 安装插件(分钟级):与慢 daemon 调用同道并发下发,不堵住串行的 Cloud 通道
-    // (登录 / 设备 / 私有目录列表等)。
-    if matches!(
-        method_name,
-        method::AGENT_SYNC_NOW
-            | method::AGENT_SYNC_SET_LOCAL_ONLY
-            | method::AGENT_SYNC_ACK_GENERATION
-            | method::AGENT_SYNC_ACCEPT_PENDING
-            | method::AGENT_SYNC_DISMISS_PENDING
-            | method::AGENT_SYNC_OVERWRITE_CLOUD
-            | method::AGENT_SYNC_RESTORE_FROM_CLOUD
-            | method::AGENT_SYNC_REVERT
-    ) {
+    // 预览会真的解析远端来源：与慢 daemon 调用同道并发下发,不占用串行的 Local 通道。
+    if method_name == method::AGENT_CAPTURE_PREVIEW {
         return Lane::DaemonSlow;
     }
     if method_name == method::AGENT_CAPTURE_CREATE_GROUP {
@@ -2965,26 +2001,7 @@ fn lane_for(method_name: &str) -> Lane {
     ) {
         return Lane::Icon;
     }
-    const CLOUD_PREFIXES: [&str; 12] = [
-        "agent.auth.",
-        "agent.profile.",
-        "agent.device.",
-        "agent.plan.",
-        "agent.order.",
-        "agent.referral.",
-        "agent.pluginFavorite.",
-        "agent.privatePlugin.",
-        "agent.cloudTheme.",
-        "agent.remote.",
-        "agent.sync.",
-        "agent.update.",
-    ];
-    if CLOUD_PREFIXES
-        .iter()
-        .any(|prefix| method_name.starts_with(prefix))
-    {
-        Lane::Cloud
-    } else if matches!(
+    if matches!(
         method_name,
         fluxdown_protocol::method::AGENT_DIAGNOSTICS_REPAIR
             | fluxdown_protocol::method::AGENT_PLATFORM_SET_FILE_ASSOCIATION
@@ -3002,7 +2019,6 @@ fn lane_for(method_name: &str) -> Lane {
 }
 
 struct RequestLanes {
-    cloud: tokio::sync::mpsc::Sender<RpcRequest>,
     daemon: tokio::sync::mpsc::Sender<RpcRequest>,
     daemon_slow: tokio::sync::mpsc::Sender<RpcRequest>,
     local: tokio::sync::mpsc::Sender<RpcRequest>,
@@ -3037,7 +2053,6 @@ impl RequestLanes {
             });
             sender
         };
-        let cloud = start();
         let daemon = start();
         let local = start();
         let icon = start();
@@ -3077,7 +2092,6 @@ impl RequestLanes {
             }
         });
         Self {
-            cloud,
             daemon,
             daemon_slow,
             local,
@@ -3090,7 +2104,6 @@ impl RequestLanes {
 
     async fn shutdown(self) {
         let Self {
-            cloud,
             daemon,
             daemon_slow,
             local,
@@ -3099,7 +2112,7 @@ impl RequestLanes {
             repair,
             mut tasks,
         } = self;
-        drop((cloud, daemon, daemon_slow, local, icon, slow, repair));
+        drop((daemon, daemon_slow, local, icon, slow, repair));
         while let Some(completed) = tasks.join_next().await {
             if let Err(error) = completed {
                 tracing::error!(error = %error, "gateway request lane failed during close");
@@ -3110,7 +2123,6 @@ impl RequestLanes {
     /// 提交请求；队列已满 / 通道已终止时返回应立即发回的失败响应。
     fn submit(&self, request: RpcRequest) -> Option<RpcResponse> {
         let sender = match lane_for(&request.method) {
-            Lane::Cloud => &self.cloud,
             Lane::Daemon => &self.daemon,
             Lane::DaemonSlow => &self.daemon_slow,
             Lane::Local => &self.local,
@@ -3239,165 +2251,6 @@ mod tests {
         cleanup: GatewayTestDirectory,
     }
 
-    #[tokio::test]
-    async fn independent_connections_discard_profile_and_dispatch_from_previous_account() {
-        use axum::routing::{get, post};
-        use serde_json::json;
-
-        for profile in [true, false] {
-            let started = Arc::new(tokio::sync::Notify::new());
-            let release = Arc::new(tokio::sync::Notify::new());
-            let delayed = {
-                let started = started.clone();
-                let release = release.clone();
-                move || {
-                    let started = started.clone();
-                    let release = release.clone();
-                    async move {
-                        started.notify_one();
-                        release.notified().await;
-                        axum::Json(if profile {
-                            json!({"id": "A", "email": "", "nickname": "", "plan": "free", "status": "active", "createdAt": "", "entitlements": {}})
-                        } else {
-                            json!({"task": {"id": "A-task"}})
-                        })
-                    }
-                }
-            };
-            let app = axum::Router::new()
-                .route("/api/v1/me", get(delayed.clone()))
-                .route("/api/v1/tasks/dispatch", post(delayed))
-                .route("/api/v1/auth/logout", post(|| async { axum::http::StatusCode::NO_CONTENT }))
-                .route("/api/v1/auth/login", post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
-                    let account = body["account"].as_str().expect("account");
-                    axum::Json(json!({
-                        "accessToken": format!("access-{account}"),
-                        "refreshToken": format!("refresh-{account}"),
-                        "expiresIn": 3600,
-                        "user": {"id": account, "email": "", "nickname": "", "plan": "free", "status": "active", "createdAt": ""},
-                        "entitlements": {},
-                        "device": {"id": "row", "deviceId": "device", "name": "", "createdAt": "", "lastSeenAt": ""}
-                    }))
-                }));
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("bind");
-            let address = listener.local_addr().expect("address");
-            let server =
-                tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
-            let gateway = TestGateway::new("account_response_epoch").await;
-            gateway
-                .service
-                .cloud
-                .set_endpoint(&format!("http://{address}"))
-                .await
-                .expect("endpoint");
-            gateway
-                .service
-                .auth
-                .login(&json!({"account": "A"}))
-                .await
-                .expect("login A");
-            let response_epoch = gateway.service.cloud.request_epoch();
-            let already_decoded_profile = {
-                let state = gateway.state.lock().await;
-                let session = state
-                    .credentials
-                    .as_ref()
-                    .expect("A credentials")
-                    .session
-                    .as_ref()
-                    .expect("A session");
-                serde_json::to_value(fluxdown_protocol::CloudProfile {
-                    user: session.user.clone(),
-                    entitlements: session.entitlements.clone(),
-                    current_plan: session.current_plan.clone(),
-                    purchase_credit_minor: 0,
-                    active_subscription: session.active_subscription.clone(),
-                })
-                .expect("decoded profile fixture")
-            };
-            // Two independent WS connections have independent lanes. Invoke their
-            // shared service concurrently, without an artificial global lane lock.
-            let old_connection = async {
-                if profile {
-                    gateway
-                        .service
-                        .profile_request(reqwest::Method::GET, "", None, true)
-                        .await
-                        .is_err()
-                } else {
-                    gateway
-                        .service
-                        .remote
-                        .dispatch(
-                            serde_json::from_value(json!({
-                                "toDevice": "other", "url": "https://example.test/file"
-                            }))
-                            .expect("dispatch params"),
-                        )
-                        .await
-                        .is_err()
-                }
-            };
-            let new_connection = async {
-                started.notified().await;
-                gateway.service.auth.logout().await.expect("logout A");
-                gateway
-                    .service
-                    .auth
-                    .login(&json!({"account": "B"}))
-                    .await
-                    .expect("login B");
-                release.notify_one();
-            };
-            let (rejected, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-                tokio::join!(old_connection, new_connection)
-            })
-            .await
-            .expect("independent connections complete");
-            assert!(rejected);
-            // Also exercise the final commit boundary: transport may already
-            // have accepted A's response before B logs in. A transport-only
-            // epoch check cannot protect this separate state-lock acquisition.
-            let stale_error = gateway
-                .service
-                .cloud
-                .persist_profile(response_epoch, already_decoded_profile)
-                .await
-                .expect_err("decoded A profile cannot commit to B");
-            assert_eq!(stale_error.code.as_deref(), Some("session_changed"));
-            let state = gateway.state.lock().await;
-            assert_eq!(
-                state
-                    .credentials
-                    .as_ref()
-                    .expect("B credentials")
-                    .session
-                    .as_ref()
-                    .expect("B session")
-                    .user
-                    .id,
-                "B"
-            );
-            assert!(state.remote_tasks.is_empty());
-            drop(state);
-            let snapshot = super::agent_snapshot(&gateway.service.events).expect("snapshot");
-            assert_eq!(snapshot.session.expect("projected B").user.id, "B");
-            assert!(snapshot.remote_tasks.is_empty());
-            assert!(
-                gateway
-                    .store
-                    .load()
-                    .await
-                    .expect("reload")
-                    .remote_tasks
-                    .is_empty()
-            );
-            server.abort();
-        }
-    }
-
     impl TestGateway {
         async fn new(label: &str) -> Self {
             Self::new_mode(label, false).await
@@ -3484,39 +2337,6 @@ mod tests {
             });
             let state = Arc::new(tokio::sync::Mutex::new(initial));
             let daemon = Arc::new(crate::daemon_client::DaemonClient::disconnected());
-            let cloud_client = crate::cloud::CloudClient::new(
-                "http://127.0.0.1:9".to_owned(),
-                state.clone(),
-                store.clone(),
-            )
-            .expect("build agent test cloud client")
-            .with_events(events.clone());
-            let cloud_api = crate::cloud::CloudApi::new(cloud_client.clone());
-            let auth = Arc::new(crate::cloud::CloudAuthService::new(
-                cloud_client,
-                events.clone(),
-            ));
-            let sync = Arc::new(crate::sync::SyncService::new(
-                cloud_api.clone(),
-                daemon.clone(),
-                events.clone(),
-                state.clone(),
-                store.clone(),
-            ));
-            let remote = Arc::new(crate::remote::RemoteTaskService::new(
-                cloud_api.clone(),
-                daemon.clone(),
-                events.clone(),
-                state.clone(),
-                store.clone(),
-            ));
-            let notify = Arc::new(crate::cloud_notify::CloudNotifyService::new(
-                cloud_api.clone(),
-                events.clone(),
-                state.clone(),
-                store.clone(),
-                tokio_util::sync::CancellationToken::new(),
-            ));
             let shell = crate::shell::ShellState::new(
                 crate::shell::TrayAvailability::Unavailable(
                     fluxdown_protocol::TrayUnavailableReason::NotBuilt,
@@ -3595,19 +2415,9 @@ mod tests {
             api_config.token = api_token.clone();
             api_config.lan_enabled = !bound.ip().is_loopback();
             api_config.enforce_loopback_host = bound.ip().is_loopback();
-            let assistant = Arc::new(crate::assistant::AssistantService::new(
-                cloud_api.clone(),
-                events.clone(),
-                tokio_util::sync::CancellationToken::new(),
-            ));
             let mut gateway = GatewayService::new(
                 daemon,
                 events.clone(),
-                auth,
-                Arc::new(cloud_api),
-                sync,
-                remote,
-                notify,
                 capture,
                 blobs.clone(),
                 diagnostics.clone(),
@@ -3618,8 +2428,7 @@ mod tests {
                 api_token.clone(),
                 local,
             )
-            .with_server_mode(server_mode)
-            .with_assistant(assistant);
+            .with_server_mode(server_mode);
             if attach_link {
                 gateway = gateway.with_link(link.clone());
             }
@@ -4113,10 +2922,10 @@ mod tests {
         assert_eq!(persisted.gateway.port, port);
         assert_eq!(persisted.gateway_user_token, "new-token");
         assert_eq!(
-            super::agent_snapshot(&harness.service.events)
-                .expect("published snapshot")
-                .gateway
-                .port,
+            harness
+                .service
+                .events
+                .inspect(|snapshot| snapshot.gateway.port),
             port
         );
         assert_eq!(
@@ -4695,46 +3504,11 @@ mod tests {
         assert_eq!(state.gateway_user_token, "final-token");
         assert_eq!(&*harness.api_token.get(), "final-token");
         assert_eq!(
-            super::agent_snapshot(&harness.service.events)
-                .expect("final snapshot")
-                .gateway
-                .port,
+            harness
+                .service
+                .events
+                .inspect(|snapshot| snapshot.gateway.port),
             port
-        );
-        harness.finish().await;
-    }
-
-    #[tokio::test]
-    async fn remote_reconnect_requires_login_and_only_acknowledges_the_request() {
-        let harness = TestGateway::new("remote_reconnect").await;
-        let method = fluxdown_protocol::method::AGENT_REMOTE_RECONNECT;
-        let response = harness.call(method, serde_json::json!({})).await;
-        assert!(matches!(response, RpcResponse::Failure(_)));
-        harness.state.lock().await.credentials = Some(crate::state::CloudCredentials {
-            access_token: "access".to_owned(),
-            refresh_token: "refresh".to_owned(),
-            expires_at_unix: i64::MAX,
-            session: None,
-            issuer: String::new(),
-        });
-        let response = tokio::time::timeout(
-            Duration::from_secs(1),
-            harness.call(method, serde_json::json!({})),
-        )
-        .await
-        .expect("immediate acknowledgement");
-        let RpcResponse::Success(success) = response else {
-            panic!("reconnect failed: {response:?}");
-        };
-        assert_eq!(success.result, serde_json::json!({"accepted": true}));
-        let fluxdown_protocol::SnapshotBody::Agent(snapshot) =
-            harness.service.events.snapshot().body
-        else {
-            panic!("agent snapshot");
-        };
-        assert_eq!(
-            snapshot.cloud_connection.state,
-            fluxdown_protocol::CloudConnectionState::Disconnected
         );
         harness.finish().await;
     }
@@ -4972,39 +3746,41 @@ mod tests {
     #[tokio::test]
     async fn every_canonical_agent_method_reaches_a_real_dispatch_branch() {
         let harness = TestGateway::new("dispatch").await;
-        // An accepting loopback server avoids platform-dependent refused-connect latency.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind cloud fixture");
-        let address = listener.local_addr().expect("cloud fixture address");
-        let cloud_base = format!("http://{address}");
-        let shutdown = tokio_util::sync::CancellationToken::new();
-        let stop = shutdown.clone();
-        let cloud_server = tokio::spawn(async move {
-            axum::serve(listener, axum::Router::new())
-                .with_graceful_shutdown(stop.cancelled_owned())
-                .await
-                .expect("serve cloud fixture");
-        });
-        harness
-            .service
-            .cloud
-            .set_endpoint(&cloud_base)
-            .await
-            .expect("set cloud fixture endpoint");
         let service = &harness.service;
 
+        // 账户 / 云同步 / 远程任务 / 云端推送 / AI 助手 / 私有插件已整体移除：这些方法不再有分支，
+        // 统一返回 Unsupported（客户端据能力声明隐藏入口）。
+        const REMOVED_PREFIXES: [&str; 14] = [
+            "agent.session.",
+            "agent.auth.",
+            "agent.profile.",
+            "agent.device.",
+            "agent.plan.",
+            "agent.order.",
+            "agent.referral.",
+            "agent.pluginFavorite.",
+            "agent.privatePlugin.",
+            "agent.cloudTheme.",
+            "agent.cloudNotify.",
+            "agent.remote.",
+            "agent.sync.",
+            "agent.assistant.",
+        ];
         for (index, method_name) in fluxdown_protocol::method::ALL_METHODS
             .iter()
             .copied()
             .filter(|name| name.starts_with("agent."))
+            .filter(|name| {
+                !REMOVED_PREFIXES
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+            })
+            .filter(|name| !name.starts_with("agent.cloud."))
             .enumerate()
         {
             // 版本检查会真的访问官方站点；用非法渠道让它在触网前返回 InvalidArgument。
             let params = if method_name == fluxdown_protocol::method::AGENT_UPDATE_CHECK {
                 serde_json::json!({ "channel": "offline-test" })
-            } else if method_name == fluxdown_protocol::method::AGENT_CLOUD_ENDPOINT_SET {
-                serde_json::json!({ "baseUrl": &cloud_base })
             } else {
                 serde_json::json!({})
             };
@@ -5029,8 +3805,6 @@ mod tests {
             }
         }
         harness.finish().await;
-        shutdown.cancel();
-        cloud_server.await.expect("join cloud fixture");
     }
 
     /// `daemon.bt.guard.cloud.apply` 携带「agent 已验签」的云名单、`daemon.bt.guard.evidence.drain` 弹出
@@ -5320,58 +4094,14 @@ mod tests {
             lane_for(fluxdown_protocol::method::AGENT_SOUND_PREVIEW),
             Lane::Slow
         ));
-        assert!(matches!(lane_for("agent.remote.reconnect"), Lane::Local));
-        // 助手的取消 / 确认要能越过在途的提问：并发通道，不与串行的 Local / Cloud 共道。
-        for name in [
-            fluxdown_protocol::method::AGENT_ASSISTANT_ASK,
-            fluxdown_protocol::method::AGENT_ASSISTANT_CANCEL,
-            fluxdown_protocol::method::AGENT_ASSISTANT_CONFIRM,
-            fluxdown_protocol::method::AGENT_ASSISTANT_RENAME_SESSION,
-            fluxdown_protocol::method::AGENT_ASSISTANT_EXPORT_SESSION,
-            fluxdown_protocol::method::AGENT_ASSISTANT_ATTACHMENT,
-        ] {
-            assert!(matches!(lane_for(name), Lane::DaemonSlow), "{name}");
-        }
-        for name in [
-            fluxdown_protocol::method::AGENT_PLUGIN_FAVORITE_LIST,
-            fluxdown_protocol::method::AGENT_PLUGIN_FAVORITE_SET,
-            fluxdown_protocol::method::AGENT_PRIVATE_PLUGIN_LIST,
-            fluxdown_protocol::method::AGENT_CLOUD_THEME_LIST,
-            fluxdown_protocol::method::AGENT_CLOUD_THEME_GET,
-            fluxdown_protocol::method::AGENT_CLOUD_THEME_SHARE,
-            fluxdown_protocol::method::AGENT_CLOUD_THEME_MINE,
-        ] {
-            assert!(matches!(lane_for(name), Lane::Cloud), "{name}");
-        }
-        // 分钟级的私有包安装不占用串行的 Cloud 通道。
         assert!(matches!(
-            lane_for(fluxdown_protocol::method::AGENT_PRIVATE_PLUGIN_INSTALL),
+            lane_for(fluxdown_protocol::method::AGENT_CAPTURE_PREVIEW),
             Lane::DaemonSlow
         ));
-        // 取同步闸门的同步方法可能排在分钟级的集合对账之后:不占用串行的 Cloud 通道;只读 / 开关方法仍走 Cloud。
-        for name in [
-            fluxdown_protocol::method::AGENT_SYNC_NOW,
-            fluxdown_protocol::method::AGENT_SYNC_SET_LOCAL_ONLY,
-            fluxdown_protocol::method::AGENT_SYNC_ACK_GENERATION,
-            fluxdown_protocol::method::AGENT_SYNC_ACCEPT_PENDING,
-            fluxdown_protocol::method::AGENT_SYNC_DISMISS_PENDING,
-            fluxdown_protocol::method::AGENT_SYNC_OVERWRITE_CLOUD,
-            fluxdown_protocol::method::AGENT_SYNC_RESTORE_FROM_CLOUD,
-            fluxdown_protocol::method::AGENT_SYNC_REVERT,
-        ] {
-            assert!(matches!(lane_for(name), Lane::DaemonSlow), "{name}");
-        }
-        for name in [
-            fluxdown_protocol::method::AGENT_SYNC_GET,
-            fluxdown_protocol::method::AGENT_SYNC_ENABLE,
-            fluxdown_protocol::method::AGENT_SYNC_DISABLE,
-            fluxdown_protocol::method::AGENT_SYNC_SCOPE,
-            fluxdown_protocol::method::AGENT_SYNC_SET_COLLECTION_POLICY,
-            fluxdown_protocol::method::AGENT_SYNC_PENDING,
-            fluxdown_protocol::method::AGENT_SYNC_HISTORY,
-        ] {
-            assert!(matches!(lane_for(name), Lane::Cloud), "{name}");
-        }
+        assert!(matches!(
+            lane_for("agent.capture.preview"),
+            Lane::DaemonSlow
+        ));
         // 关联开关阻塞到用户在系统确认框作答，不堵住打开文件等本机操作。
         for name in [
             fluxdown_protocol::method::AGENT_PLATFORM_SET_FILE_ASSOCIATION,
@@ -5379,103 +4109,6 @@ mod tests {
         ] {
             assert!(matches!(lane_for(name), Lane::Repair), "{name}");
         }
-    }
-
-    #[tokio::test]
-    async fn reconnect_lane_bypasses_an_inflight_cloud_request() {
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let release = Arc::new(tokio::sync::Notify::new());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("listener");
-        let address = listener.local_addr().expect("address");
-        let app = axum::Router::new().route(
-            "/api/v1/tasks/remote",
-            axum::routing::get({
-                let entered = entered.clone();
-                let release = release.clone();
-                move || {
-                    let entered = entered.clone();
-                    let release = release.clone();
-                    async move {
-                        entered.notify_one();
-                        release.notified().await;
-                        axum::Json(serde_json::json!({"tasks":[]}))
-                    }
-                }
-            }),
-        );
-        let server = tokio::spawn(async move { axum::serve(listener, app).await });
-        let harness = TestGateway::new("reconnect_lane").await;
-        harness
-            .service
-            .cloud
-            .set_endpoint(&format!("http://{address}"))
-            .await
-            .expect("endpoint");
-        harness.state.lock().await.credentials = Some(crate::state::CloudCredentials {
-            access_token: "access".to_owned(),
-            refresh_token: "refresh".to_owned(),
-            expires_at_unix: i64::MAX,
-            session: None,
-            issuer: String::new(),
-        });
-        let service = Arc::new(harness.service);
-        let (responses, mut receiver) = tokio::sync::mpsc::channel(4);
-        let lanes = super::RequestLanes::spawn(
-            &service,
-            responses,
-            &super::SessionContext::local(!service.server_mode),
-        );
-        assert!(
-            lanes
-                .submit(RpcRequest::new(
-                    RequestId::Integer(1),
-                    "agent.remote.list",
-                    None,
-                ))
-                .is_none()
-        );
-        tokio::time::timeout(Duration::from_secs(2), entered.notified())
-            .await
-            .expect("cloud request blocked");
-        assert!(
-            lanes
-                .submit(RpcRequest::new(
-                    RequestId::Integer(2),
-                    "agent.remote.reconnect",
-                    None,
-                ))
-                .is_none()
-        );
-        let response = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
-            .await
-            .expect("reconnect is not queued behind cloud")
-            .expect("response");
-        let RpcResponse::Success(response) = response else {
-            panic!("reconnect failed")
-        };
-        assert_eq!(response.id, RequestId::Integer(2));
-        assert_eq!(response.result, serde_json::json!({"accepted":true}));
-        release.notify_one();
-        tokio::time::timeout(Duration::from_secs(2), receiver.recv())
-            .await
-            .expect("cloud unblocked")
-            .expect("cloud response");
-        drop(lanes);
-        drop(service);
-        server.abort();
-        assert!(
-            server
-                .await
-                .expect_err("stopped mock server")
-                .is_cancelled()
-        );
-        drop(harness.state);
-        drop(harness.store);
-        tokio::fs::remove_dir_all(harness.dir)
-            .await
-            .expect("cleanup");
     }
 
     #[test]

@@ -2,4 +2,3 @@
 
 pub(crate) mod bt_guard;
 pub(crate) mod client_rules;
-pub(crate) mod cloud_notify;

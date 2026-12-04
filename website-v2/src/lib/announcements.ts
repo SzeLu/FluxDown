@@ -41,17 +41,6 @@ export const OFFICIAL_SITES = ["https://fluxdown.com", "https://www.fluxdown.com
 
 export const ANNOUNCEMENTS: Announcement[] = [
   {
-    id: "pro-promo-129-99",
-    date: "2026-11-04",
-    active: true,
-    endsAt: "2026-11-10T15:59:59.000Z",
-    link: "/pricing",
-    text: {
-      en: "Cloud Pro permanent is on a limited offer — see Pricing.",
-      zh: "云端专业版永久限时优惠，详见定价页。",
-    },
-  },
-  {
     id: "gpui-client",
     date: "2026-09-30",
     active: true,
@@ -59,16 +48,6 @@ export const ANNOUNCEMENTS: Announcement[] = [
     text: {
       en: "FluxDown 0.5.0 ships the native GPUI client — a note from the author on why the whole interface was rebuilt.",
       zh: "FluxDown 0.5.0 原生 GPUI 客户端正式发布——作者来信:为什么我把整个界面从头重写了一遍。",
-    },
-  },
-  {
-    id: "pricing-vote-open",
-    date: "2026-07-29",
-    active: true,
-    link: "/pricing/vote",
-    text: {
-      en: "Pricing for the premium cloud features is being shaped with the community. Cast a vote and share your take.",
-      zh: "高级云端功能的定价正在社区共创中,来投一票、聊聊你的想法。",
     },
   },
   {

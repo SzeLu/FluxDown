@@ -23,10 +23,7 @@ use crate::event_hub::AgentEventHub;
 use crate::gateway::{GatewayService, GatewayShell, LocalConnection};
 use crate::lifecycle::Lifecycle;
 use crate::power::PowerService;
-use crate::runtime::{
-    CloudServices, finalize_device_identity, fluxcloud_base_url, spawn_daemon_projection,
-    start_cloud_services,
-};
+use crate::runtime::{finalize_device_identity, fluxcloud_base_url, spawn_daemon_projection};
 use crate::shell::{ShellHost, ShellServices, ShellState, TrayAvailability};
 use crate::state::{AgentState, StateError, StateStore};
 use crate::supervisor::DaemonSupervisor;
@@ -82,8 +79,6 @@ pub struct EmbeddedAgent {
     service: Arc<GatewayService>,
     /// 宿主自身下载（App 自更新）经它取 daemon 的统一出口方案。
     daemon: Arc<DaemonClient>,
-    /// App 自更新附带的会员凭据来源（本 agent 的 FluxCloud 账号）。
-    member: Arc<dyn crate::update::MemberTokenSource>,
     cancel: CancellationToken,
     tasks: Vec<(&'static str, JoinHandle<()>)>,
     /// 持有 `agent.lock` 直到关停。
@@ -152,18 +147,11 @@ pub async fn start_embedded(
     crate::logging::seed_level_preference(&mut state, &engine_data_dir);
     let initial = AgentSnapshot {
         daemon_connected: false,
-        session: state
-            .credentials
-            .as_ref()
-            .and_then(|credentials| credentials.session.clone()),
-        sync: state.sync.clone(),
         preferences: state.preferences.clone(),
         gateway: state.gateway.clone(),
         linked_devices: crate::link::public_devices(&state),
-        remote_tasks: state.remote_tasks.clone(),
         shell: crate::shell::shell_status(availability, &state.preferences),
         update: crate::update::initial_status(&crate::update::unsupported_target()),
-        cloud_notify: crate::cloud_notify::initial_state(state.cloud_notify),
         ..AgentSnapshot::default()
     };
     let events = AgentEventHub::new(initial);
@@ -189,57 +177,18 @@ pub async fn start_embedded(
             return Err(AgentStartError::Services(format!("{error:#}")));
         }
     };
-    let (notice_tx, notice_rx) = crate::cloud_notify::notice_channel();
-    let CloudServices {
-        auth,
-        api: cloud_api,
-        sync,
-        remote,
-        notify,
-        sync_task,
-        remote_task,
-        device_meta_task,
-        cdn_task,
-        bt_guard_task,
-        notify_task,
-    } = match start_cloud_services(
-        // 宿主进程的环境不属于 agent：地址只取构建期注入值，缺省为本地默认。
-        fluxcloud_base_url(None, option_env!("FLUXCLOUD_BASE_URL")),
-        &daemon,
-        &events,
-        &shared_state,
-        &store,
-        notice_rx,
-        &cancel,
-    )
-    .await
-    {
-        Ok(services) => services,
-        Err(error) => {
-            cancel.cancel();
-            return Err(AgentStartError::Services(format!("{error:#}")));
-        }
-    };
+    let cloud_base_url = fluxcloud_base_url(None, option_env!("FLUXCLOUD_BASE_URL"));
+    let cdn_task = tokio::spawn(
+        crate::cdn_worker::CdnWorker::new(cloud_base_url, (*daemon).clone()).run(cancel.clone()),
+    );
 
     let mut tasks: Vec<(&'static str, JoinHandle<()>)> = vec![
         ("CDN", cdn_task),
-        ("BT guard", bt_guard_task),
-        ("cloud notify", notify_task),
-        ("cloud sync", sync_task),
-        ("remote tasks", remote_task),
-        ("device metadata", device_meta_task),
         ("power", tokio::spawn(power.clone().run(cancel.clone()))),
         (
             "daemon event projection",
             // 嵌入式宿主（移动端）由平台自己处理提示音与失败通知：不接入 agent 侧。
-            spawn_daemon_projection(
-                daemon_events,
-                events.clone(),
-                notice_tx,
-                None,
-                None,
-                cancel.clone(),
-            ),
+            spawn_daemon_projection(daemon_events, events.clone(), None, None, cancel.clone()),
         ),
     ];
 
@@ -292,11 +241,6 @@ pub async fn start_embedded(
     let mut gateway = GatewayService::new(
         daemon.clone(),
         events.clone(),
-        auth,
-        Arc::new(cloud_api.clone()),
-        sync,
-        remote,
-        notify,
         capture,
         blobs,
         diagnostics,
@@ -341,7 +285,6 @@ pub async fn start_embedded(
     let agent = EmbeddedAgent {
         service,
         daemon,
-        member: Arc::new(cloud_api),
         cancel,
         tasks,
         store,
@@ -378,12 +321,6 @@ impl EmbeddedAgent {
         self.daemon.clone()
     }
 
-    /// 原生 App 自更新的会员凭据来源：本 agent 登录的官方 FluxCloud 会员账号。
-    #[must_use]
-    pub fn member_tokens(&self) -> Arc<dyn crate::update::MemberTokenSource> {
-        Arc::clone(&self.member)
-    }
-
     /// 停止 agent 并等待全部后台任务结束。已有的 [`LocalConnection`] 的事件流以 `Closed`
     /// 结束；它们持有的服务引用随连接丢弃而释放，重新启动前必须先丢弃所有连接，否则
     /// 数据目录锁（`agent.lock`）会保持到最后一个连接释放。
@@ -391,13 +328,11 @@ impl EmbeddedAgent {
         let Self {
             service,
             daemon,
-            member,
             cancel,
             tasks,
             store,
         } = self;
         drop(daemon);
-        drop(member);
         cancel.cancel();
         for (task, handle) in tasks {
             match handle.await {

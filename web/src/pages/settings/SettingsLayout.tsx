@@ -86,13 +86,13 @@ export function SettingsLayout() {
   )
 }
 
-/** `/settings/$category`：渲染注册表里对应分类的组件；条件分类不满足时（含当前就在该页而条件失效）退回账户页。 */
+/** `/settings/$category`：渲染注册表里对应分类的组件；未知分类退回设置索引。 */
 export function SettingsCategoryRoute() {
   const { category = '' } = useParams({ strict: false })
   const { ready, categories } = useVisibleCategories()
   const entry = findSettingsCategory(category)
   if (!entry) return <Navigate to="/settings" replace />
-  if (!categories.includes(entry)) return ready ? <Navigate to="/settings/$category" params={{ category: 'account' }} replace /> : null
+  if (!ready || !categories.includes(entry)) return <Navigate to="/settings/$category" params={{ category: 'general' }} replace />
   const Content = entry.Component
   return <Content />
 }

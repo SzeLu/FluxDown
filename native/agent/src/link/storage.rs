@@ -3,7 +3,7 @@
 //! 名册沿用 daemon 迁移时写入 `AgentState::linked_devices` 的 JSON 形状（`fingerprint` /
 //! `identityPubB64` / `name` / `platform` / `linkSecretB64` / `candidatesJson` / `pairedAt` /
 //! `lastSeenAt`），并向后兼容地追加可选字段 `defaultSaveDir` / `pathStyle` / `appVersion` /
-//! `cloudDeviceId`（对端经已认证链路自报）、`customName`（本机备注名）、`revoked`（对端已解除
+//! `customName`（本机备注名）、`revoked`（对端已解除
 //! 配对）与控制授权 `grantsControl`（该对端可经 `/rpc` 控制本机）/ `controllable`（本机可控制该
 //! 对端），后两者 `false` 时不落盘。旧记录没有这些字段，读回时取默认值。链路密钥只存在这里与内存里，
 //! 永远不进快照 / 事件。
@@ -133,7 +133,6 @@ pub(super) fn value_from_record(record: &PeerRecord) -> Value {
         ("defaultSaveDir", &record.default_save_dir),
         ("pathStyle", &record.path_style),
         ("appVersion", &record.app_version),
-        ("cloudDeviceId", &record.cloud_device_id),
         ("customName", &record.custom_name),
     ];
     for (key, field) in optional {
@@ -266,7 +265,6 @@ impl LinkStorage for AgentLinkStorage {
             fresh.default_save_dir = fresh.default_save_dir.or(old.default_save_dir);
             fresh.path_style = fresh.path_style.or(old.path_style);
             fresh.app_version = fresh.app_version.or(old.app_version);
-            fresh.cloud_device_id = fresh.cloud_device_id.or(old.cloud_device_id);
             fresh.custom_name = fresh.custom_name.or(old.custom_name);
         }
         let value = value_from_record(&fresh);
@@ -428,12 +426,10 @@ mod tests {
         original.default_save_dir = Some("/mnt/downloads".into());
         original.path_style = Some("posix".into());
         original.app_version = Some("1.2.3".into());
-        original.cloud_device_id = Some("cloud-9".into());
         original.custom_name = Some("书房".into());
         original.revoked = true;
         let back = record_from_value(&value_from_record(&original)).unwrap();
         assert_eq!(back.default_save_dir, original.default_save_dir);
-        assert_eq!(back.cloud_device_id, original.cloud_device_id);
         assert_eq!(back.custom_name, original.custom_name);
         assert!(back.revoked);
         let dto = device_info(&back, true);
@@ -441,7 +437,6 @@ mod tests {
         assert_eq!(dto.name, "书房");
         assert_eq!(dto.custom_name.as_deref(), Some("书房"));
         assert_eq!(dto.app_version.as_deref(), Some("1.2.3"));
-        assert_eq!(dto.cloud_device_id.as_deref(), Some("cloud-9"));
         assert!(dto.revoked);
         assert!(!dto.online);
         assert_eq!(dto.default_save_dir.as_deref(), Some("/mnt/downloads"));

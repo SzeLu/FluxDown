@@ -35,13 +35,6 @@ const noindexPathnames = new Set(
     "/telegram-group",
     // 产品短片录制舞台
     "/film",
-    // 账户中心(个人页面,noindex)
-    "/account",
-    "/account/login",
-    "/account/register",
-    "/account/forgot",
-    // AI 助手(需登录的个人对话,noindex)
-    "/assistant",
   ].flatMap((bare) => LANGS.map((lang) => langPath(bare, lang))),
 );
 

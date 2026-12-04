@@ -11,22 +11,16 @@
 //! Windows 沿用 reqwest 默认的 Schannel：系统证书库由 Windows 管理，不存在逐 client 加载。
 //! 回环 daemon 的 client 不经这里（`tls_built_in_root_certs(false)`，根本不需要根证书）。
 
-/// client 说的 HTTP 版本：决定 ALPN，并与 hyper 侧的 `http1_only` 保持一致。
+/// client 说的 HTTP 版本：决定 ALPN。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HttpVersion {
-    /// 只说 HTTP/1.1（WebSocket 升级等）。
-    Http1,
     /// HTTP/2 优先，回落 HTTP/1.1。
     Any,
 }
 
-/// 外网 client 的起点。调用方不得再自行 `http1_only()`。
+/// 外网 client 的起点。
 pub fn client_builder(http: HttpVersion) -> reqwest::ClientBuilder {
-    let builder = match http {
-        HttpVersion::Http1 => reqwest::Client::builder().http1_only(),
-        HttpVersion::Any => reqwest::Client::builder(),
-    };
-    imp::with_shared_tls(builder, http)
+    imp::with_shared_tls(reqwest::Client::builder(), http)
 }
 
 #[cfg(windows)]
@@ -59,7 +53,6 @@ mod imp {
                 let mut config = shared.clone();
                 config.resumption = Resumption::default();
                 config.alpn_protocols = match http {
-                    HttpVersion::Http1 => vec![b"http/1.1".to_vec()],
                     HttpVersion::Any => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
                 };
                 builder.use_preconfigured_tls(config)

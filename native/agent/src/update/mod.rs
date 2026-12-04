@@ -18,7 +18,6 @@
 mod automatic;
 mod download;
 pub(crate) mod install;
-mod member;
 mod release;
 pub mod restart;
 #[cfg(windows)]
@@ -40,8 +39,6 @@ use tokio_util::sync::CancellationToken;
 
 use self::download::{DownloadError, DownloadSpec, discard_partial, download_verified};
 pub use self::install::InstallTarget;
-pub(crate) use self::member::DOWNLOAD_UNLIMITED;
-pub use self::member::{MemberCredentials, MemberTokenSource};
 use self::release::{
     ChangelogResponse, ComponentRelease, Endpoint, RELEASE_PAGE_URL, RawRelease,
     checksum_file_names, find_checksum, normalize_channel,
@@ -69,8 +66,6 @@ pub struct UpdateParts {
     pub(crate) target: InstallTarget,
     /// 宿主自身下载的统一出口（daemon 的全局代理与插件改写）。
     pub egress: Egress,
-    /// 更新包请求附带的会员凭据（官方云端会员不受官网下载镜像流量限制）。
-    pub member: MemberCredentials,
     /// 安装成功后触发完全退出（带重启语义）。
     pub request_restart: Box<dyn Fn() + Send + Sync>,
 }
@@ -146,7 +141,6 @@ pub struct UpdateService {
     target: InstallTarget,
     endpoint: Endpoint,
     egress: Egress,
-    member: MemberCredentials,
     api_http: EgressClient,
     download_http: EgressClient,
     core: Mutex<Core>,
@@ -205,7 +199,6 @@ impl UpdateService {
             data_dir,
             target: unsupported_target(),
             egress,
-            member: MemberCredentials::none(),
             request_restart: Box::new(|| {}),
         })
     }
@@ -222,7 +215,6 @@ impl UpdateService {
             endpoint,
             "fluxdown-agent",
             parts.egress,
-            parts.member,
         )
     }
 
@@ -235,7 +227,6 @@ impl UpdateService {
         endpoint: Endpoint,
         product: &str,
         egress: Egress,
-        member: MemberCredentials,
     ) -> Self {
         let user_agent = format!("{product}/{current_version}");
         let api_agent = user_agent.clone();
@@ -260,7 +251,6 @@ impl UpdateService {
             target,
             endpoint,
             egress,
-            member,
             api_http,
             download_http,
             core: Mutex::new(Core {
@@ -760,23 +750,15 @@ impl UpdateService {
         let plan = self.egress.plan(&url, true).await;
         let http = self.download_http.get(&plan.network).await?;
         let dir = self.version_dir(&candidate.version);
-        // 会员凭据只随官方站点的原地址发送，插件改写的来源不带。
-        let authorization = self.member.authorization().await;
         let mut last_error = None;
         for attempt in plan.attempts() {
             if last_error.is_some() {
                 // 换来源：不把上一来源的残片接到这一来源上。
                 discard_partial(&dir, &candidate.asset_name).await?;
             }
-            let headers = match &authorization {
-                Some(header) if attempt.plugin.is_none() && attempt.headers.is_empty() => {
-                    std::slice::from_ref(header)
-                }
-                _ => attempt.headers.as_slice(),
-            };
             let spec = DownloadSpec {
                 url: &attempt.url,
-                headers,
+                headers: attempt.headers.as_slice(),
                 dir: &dir,
                 name: &candidate.asset_name,
                 size: candidate.size,
@@ -1189,7 +1171,6 @@ mod tests {
                 manual_reason,
             },
             egress: Egress::system_default(),
-            member: MemberCredentials::none(),
             request_restart: Box::new(|| {}),
         };
         Arc::new(UpdateService::with_version(
@@ -1220,7 +1201,6 @@ mod tests {
         current: &str,
         endpoint: Endpoint,
         egress: Egress,
-        member: MemberCredentials,
         manual_reason: Option<UpdateManualReason>,
     ) -> Arc<UpdateService> {
         let parts = UpdateParts {
@@ -1233,7 +1213,6 @@ mod tests {
                 manual_reason,
             },
             egress,
-            member,
             request_restart: Box::new(|| {}),
         };
         Arc::new(UpdateService::with_version(parts, current, endpoint))
@@ -1279,15 +1258,6 @@ mod tests {
                         ..Default::default()
                     }
                 })
-            }
-        }
-
-        struct Member;
-
-        #[async_trait::async_trait]
-        impl MemberTokenSource for Member {
-            async fn member_token(&self) -> Option<String> {
-                Some("member-token".to_owned())
             }
         }
 
@@ -1347,7 +1317,6 @@ mod tests {
             "1.0.0",
             Endpoint::with_bases(&[&base], true, FALLBACK_STAGGER),
             Egress::dynamic(move || Some(source.clone())),
-            MemberCredentials::fixed(Arc::new(Member)),
             None,
         );
 
@@ -1355,13 +1324,13 @@ mod tests {
             service.check("stable").await.unwrap().phase,
             UpdatePhase::Available
         );
-        // 下载经插件改写来源；校验失败后回退官方地址，会员凭据只随官方请求发送。
+        // 下载经插件改写来源；校验失败后回退官方地址，请求不带任何账号凭据。
         service.download().await.unwrap();
         wait_phase(&service, UpdatePhase::Ready).await;
         let package = dir.join("updates/2.0.0/FluxDown-setup.exe");
         assert_eq!(std::fs::read(package).unwrap(), PACKAGE);
         assert_eq!(mirror_hits.load(Ordering::SeqCst), 1);
-        assert_eq!(*official_auth.lock().unwrap(), ["Bearer member-token"]);
+        assert_eq!(*official_auth.lock().unwrap(), [""]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1376,7 +1345,6 @@ mod tests {
             "1.0.0",
             endpoint.clone(),
             Egress::system_default(),
-            MemberCredentials::none(),
             None,
         );
         let started = Instant::now();
@@ -1402,14 +1370,7 @@ mod tests {
         let stalled = serve(stalled).await;
         let base = site("2.0.0").await;
         let endpoint = Endpoint::with_bases(&[&stalled, &base], true, Duration::from_millis(50));
-        let service = service_with(
-            &dir,
-            "1.0.0",
-            endpoint,
-            Egress::system_default(),
-            MemberCredentials::none(),
-            None,
-        );
+        let service = service_with(&dir, "1.0.0", endpoint, Egress::system_default(), None);
         let started = Instant::now();
         let status = service.check("stable").await.unwrap();
         assert!(started.elapsed() < REQUEST_TIMEOUT);
@@ -1422,14 +1383,7 @@ mod tests {
         let dir = temp_dir();
         let (first, second) = (dead_base().await, dead_base().await);
         let endpoint = Endpoint::with_bases(&[&first, &second], true, Duration::from_millis(50));
-        let service = service_with(
-            &dir,
-            "1.0.0",
-            endpoint,
-            Egress::system_default(),
-            MemberCredentials::none(),
-            None,
-        );
+        let service = service_with(&dir, "1.0.0", endpoint, Egress::system_default(), None);
         assert!(matches!(
             service.check("stable").await,
             Err(UpdateError::Http(_))

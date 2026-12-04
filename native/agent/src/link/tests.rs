@@ -29,7 +29,7 @@ use super::{
     lan_base_urls, resolve_receive_dir, rpc_error,
 };
 use crate::event_hub::AgentEventHub;
-use crate::state::{AgentState, CloudCredentials, StateStore};
+use crate::state::{AgentState, StateStore};
 
 // ── 测试夹具 ───────────────────────────────────────────────────────────────
 
@@ -1372,28 +1372,6 @@ async fn two_devices_pair_dispatch_follow_identity_changes_and_unpair() {
     alpha.service.sync_self_identity().await;
     wait_for("bravo to learn the new name", || {
         find(&bravo, &alpha_fp).filter(|device| device.name == "alpha-renamed")
-    })
-    .await;
-
-    // A 登录云账号：B 学到 A 的云设备 ID（只经已认证链路）；登出后清除。
-    {
-        let mut state = alpha.state.lock().await;
-        state.device_id = "cloud-alpha".to_owned();
-        state.credentials = Some(CloudCredentials {
-            access_token: "access".to_owned(),
-            ..CloudCredentials::default()
-        });
-    }
-    alpha.service.sync_self_identity().await;
-    wait_for("bravo to learn the cloud device id", || {
-        find(&bravo, &alpha_fp)
-            .filter(|device| device.cloud_device_id.as_deref() == Some("cloud-alpha"))
-    })
-    .await;
-    alpha.state.lock().await.credentials = None;
-    alpha.service.sync_self_identity().await;
-    wait_for("bravo to drop the cloud device id", || {
-        find(&bravo, &alpha_fp).filter(|device| device.cloud_device_id.is_none())
     })
     .await;
 

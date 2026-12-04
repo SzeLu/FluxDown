@@ -122,16 +122,6 @@ pub(crate) const WEBHOOK_EVENTS: &[(&str, &str)] = &[
     ("queue.drained", "webhookEventQueueDrained"),
 ];
 
-/// 仅本机 webhook 可订阅、FluxCloud 不认识的事件（agent 上报前也会丢弃）。
-const LOCAL_ONLY_EVENTS: &[&str] = &["queue.started"];
-
-/// 云端推送渠道可订阅的事件：[`WEBHOOK_EVENTS`] 去掉本机专属事件，保持原顺序。
-pub(crate) fn cloud_events() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    WEBHOOK_EVENTS
-        .iter()
-        .filter(|(wire, _)| !LOCAL_ONLY_EVENTS.contains(wire))
-}
-
 /// 配置串 → 端点列表：空串 / 非 JSON 数组视为空列表，数组里的非对象元素跳过。
 pub(crate) fn parse_endpoints(raw: &str) -> Vec<EndpointSpec> {
     if raw.trim().is_empty() {

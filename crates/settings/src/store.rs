@@ -27,9 +27,6 @@ use crate::port::{PortFuture, SettingsPort};
 mod mutation;
 mod sync;
 
-mod cloud_notify;
-
-pub(crate) use cloud_notify::CloudDeliveryLog;
 pub(crate) use sync::catalog_key;
 
 /// 本地编辑到写回 RPC 的合并窗口。
@@ -130,12 +127,6 @@ pub struct SettingsStore {
     session: Option<fluxdown_protocol::AgentSessionDto>,
     /// 云账号下的全部设备（含本机）：侧栏设备区「未设置时自动显示」的依据。
     cloud_devices: Vec<fluxdown_protocol::CloudDevice>,
-    /// 云端推送的本机状态投影（`AgentSnapshot.cloud_notify`）。
-    cloud_notify: fluxdown_protocol::CloudNotifyStateDto,
-    /// 云端投递记录的「加载更多」状态（第一页来自 `cloud_notify.recent_deliveries`）。
-    cloud_log: CloudDeliveryLog,
-    /// 最近一次云端推送上报开关 / 隐私设置失败的原因。
-    cloud_action_error: Option<RpcErrorData>,
     /// 已配对局域网设备数：侧栏设备区「未设置时自动显示」的依据。
     linked_devices: usize,
     daemon_connected: bool,
@@ -207,9 +198,6 @@ impl SettingsStore {
             webhook_deliveries: Vec::new(),
             session: None,
             cloud_devices: Vec::new(),
-            cloud_notify: fluxdown_protocol::CloudNotifyStateDto::default(),
-            cloud_log: CloudDeliveryLog::default(),
-            cloud_action_error: None,
             linked_devices: 0,
             daemon_connected: false,
             stale: true,
@@ -261,7 +249,6 @@ impl SettingsStore {
             .clone_from(&snapshot.daemon.webhook_deliveries);
         self.session.clone_from(&snapshot.session);
         self.cloud_devices.clone_from(&snapshot.cloud_devices);
-        self.cloud_notify.clone_from(&snapshot.cloud_notify);
         self.linked_devices = snapshot.linked_devices.len();
         self.daemon_connected = snapshot.daemon_connected;
         self.overlay_local_edits();
@@ -343,13 +330,8 @@ impl SettingsStore {
             AgentEvent::UpdateChanged(update) => self.update.clone_from(update),
             AgentEvent::SessionChanged(session) => {
                 self.session.clone_from(session.as_ref());
-                if session.is_none() {
-                    // 账号维度的设备与云端推送概览 / 投递记录随会话结束失效。
-                    self.clear_cloud_account();
-                }
             }
             AgentEvent::CloudDevicesChanged(devices) => self.cloud_devices.clone_from(devices),
-            AgentEvent::CloudNotifyChanged(state) => self.cloud_notify.clone_from(state),
             AgentEvent::LinkedDevicesChanged(devices) => self.linked_devices = devices.len(),
             AgentEvent::DaemonSnapshotReplaced(snapshot) => {
                 self.daemon.clone_from(&snapshot.config);

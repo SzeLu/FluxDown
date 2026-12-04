@@ -241,18 +241,11 @@ async fn run_agent(
     crate::logging::seed_level_preference(&mut state, &paths.daemon_data_dir);
     let initial = AgentSnapshot {
         daemon_connected: false,
-        session: state
-            .credentials
-            .as_ref()
-            .and_then(|credentials| credentials.session.clone()),
-        sync: state.sync.clone(),
         preferences: state.preferences.clone(),
         gateway: state.gateway.clone(),
         linked_devices: crate::link::public_devices(&state),
-        remote_tasks: state.remote_tasks.clone(),
         shell: crate::shell::shell_status(host.availability, &state.preferences),
         update: crate::update::initial_status(&update_target),
-        cloud_notify: crate::cloud_notify::initial_state(state.cloud_notify),
         ..AgentSnapshot::default()
     };
     let events = AgentEventHub::new(initial);
@@ -290,7 +283,6 @@ async fn run_agent(
         power
     });
     let power_task = tokio::spawn(power.clone().run(cancel.clone()));
-    let (notice_tx, notice_rx) = crate::cloud_notify::notice_channel();
     // 提示音只在桌面宿主播放：headless server 没有「本机用户」，不发声。
     let (sound_tx, sound_task) =
         crate::sound::start(events.clone(), cancel.clone(), server.is_none());
@@ -304,7 +296,6 @@ async fn run_agent(
     let event_task = spawn_daemon_projection(
         daemon_events,
         events.clone(),
-        notice_tx,
         sound_tx,
         failure_tx,
         cancel.clone(),
@@ -389,46 +380,21 @@ async fn run_agent(
         link: link.clone(),
     }));
     let shared_state_for_server = shared_state.clone();
-    let CloudServices {
-        auth,
-        api: cloud_api,
-        sync,
-        remote,
-        notify,
-        sync_task,
-        remote_task,
-        device_meta_task,
-        cdn_task,
-        bt_guard_task,
-        notify_task,
-    } = start_cloud_services(
-        fluxcloud_base_url(
-            std::env::var("FLUXCLOUD_BASE_URL").ok(),
-            option_env!("FLUXCLOUD_BASE_URL"),
-        ),
-        &daemon,
-        &events,
-        &shared_state,
-        &store,
-        notice_rx,
-        &cancel,
-    )
-    .await?;
+    // FluxCloud 只保留公开端点（嗅探规则包与 CDN 节点提示）的地址；无账号、无云服务。
+    let cloud_base_url = fluxcloud_base_url(
+        std::env::var("FLUXCLOUD_BASE_URL").ok(),
+        option_env!("FLUXCLOUD_BASE_URL"),
+    );
     let capture = Arc::new(crate::capture::CaptureService::new(
         daemon.clone(),
         events.clone(),
         shell.clone(),
     ));
     let blobs = Arc::new(crate::capture::DaemonBlobClient::new(&daemon_config)?);
-    // 已装插件的市场撤回：低频触发 daemon 拉索引（桌面与 server 宿主；embedded 不接入）。
-    crate::plugin_revocation::spawn(
-        daemon.clone(),
-        Arc::new(crate::private_plugin::PrivatePluginService::new(
-            Arc::new(cloud_api.clone()),
-            daemon.clone(),
-            blobs.clone(),
-        )),
-        cancel.clone(),
+    // CDN 节点提示是公开端点（免登录）；本机只拉取，不上报样本。
+    let cdn_task = tokio::spawn(
+        crate::cdn_worker::CdnWorker::new(cloud_base_url.clone(), (*daemon).clone())
+            .run(cancel.clone()),
     );
     let nmh_task = if server.is_some() {
         // server 模式没有浏览器扩展中继：不启动 NMH IPC 也不注册 native messaging host；
@@ -437,16 +403,14 @@ async fn run_agent(
     } else {
         // NMH 需要实时速度（扩展弹窗）：自持一个任务事件泵，与网关的泵互不依赖。
         let task_events = crate::task_events::TaskEventHub::spawn(&events);
-        let sniff_base = cloud_api.clone();
+        let sniff_base = cloud_base_url.clone();
         let nmh = crate::nmh::NmhService::new(daemon.clone(), capture.clone())
             .with_task_events(task_events)
             .with_sniff_rules(Arc::new(crate::sniff_rules::SniffRuleStore::new(
                 store.data_dir().join("sniff-rules"),
                 crate::egress::Egress::daemon(daemon.clone()),
-                // 每次拉取现取地址：调试构建改了 FluxCloud 端点后立即跟随。
-                Arc::new(move || sniff_base.endpoint().base_url),
-            )))
-            .with_cloud(cloud_api.clone());
+                Arc::new(move || sniff_base.clone()),
+            )));
         let nmh_cancel = cancel.clone();
         let (endpoint_ready, endpoint_live) = tokio::sync::oneshot::channel();
         // 浏览器扩展靠 NMH 注册找到中继：端点开始监听后再按归属规则自愈，并存安装的中继
@@ -494,7 +458,6 @@ async fn run_agent(
             data_dir: store.data_dir().to_path_buf(),
             target: update_target,
             egress: crate::egress::Egress::daemon(daemon.clone()),
-            member: crate::update::MemberCredentials::fixed(Arc::new(cloud_api.clone())),
             request_restart: {
                 let lifecycle = lifecycle.clone();
                 Box::new(move || lifecycle.request_restart())
@@ -505,20 +468,9 @@ async fn run_agent(
     if server.is_none() {
         update.start_silent_updates(shell.clone(), cancel.clone());
     }
-    let assistant = Arc::new(crate::assistant::AssistantService::new(
-        cloud_api.clone(),
-        events.clone(),
-        cancel.clone(),
-    ));
-    let cloud = Arc::new(cloud_api);
     let gateway = GatewayService::new(
         daemon.clone(),
         events.clone(),
-        auth,
-        cloud,
-        sync.clone(),
-        remote,
-        notify,
         capture.clone(),
         blobs.clone(),
         diagnostics.clone(),
@@ -536,12 +488,8 @@ async fn run_agent(
     )
     .with_server_mode(server.is_some())
     .with_logging_dir(paths.daemon_data_dir.clone())
-    .with_link(link.clone())
-    .with_assistant(assistant.clone());
+    .with_link(link.clone());
     let gateway_service = Arc::new(gateway);
-    // 助手的本机工具经网关调用 daemon / agent；账号登出 / 切换时由它的后台循环清空状态。
-    assistant.attach_tools(gateway_service.clone());
-    let assistant_task = tokio::spawn(assistant.run());
     let shell_task = tokio::spawn(crate::shell::run_controller(
         ShellServices {
             state: shell.clone(),
@@ -555,6 +503,7 @@ async fn run_agent(
         host,
         cancel.clone(),
     ));
+    #[cfg(feature = "desktop")]
     let preferences = crate::preferences::LocalPreferences::new(
         events.clone(),
         shared_state.clone(),
@@ -668,13 +617,7 @@ async fn run_agent(
     for (task, handle) in [
         ("daemon event projection", event_task),
         ("CDN", cdn_task),
-        ("BT guard", bt_guard_task),
-        ("cloud notify", notify_task),
-        ("assistant", assistant_task),
-        ("cloud sync", sync_task),
-        ("remote tasks", remote_task),
         ("device link", link_task),
-        ("device metadata", device_meta_task),
         ("background effects", effects_task),
         ("sound", sound_task),
         ("analytics", analytics_task),
@@ -856,7 +799,6 @@ async fn await_daemon_ready(readiness: DaemonReadiness) -> AgentResult {
 pub(crate) fn spawn_daemon_projection(
     mut daemon_events: tokio::sync::mpsc::Receiver<DaemonClientEvent>,
     events: AgentEventHub,
-    notices: crate::cloud_notify::NoticeSender,
     sounds: Option<crate::sound::SoundSender>,
     failures: Option<crate::failure_notice::FailureSender>,
     cancel: CancellationToken,
@@ -877,7 +819,12 @@ pub(crate) fn spawn_daemon_projection(
                         }
                         DaemonClientEvent::Event(frame) => {
                             if let ServiceEvent::Daemon(event) = frame.event {
-                                crate::cloud_notify::route_daemon_event(&events, &notices, sounds.as_ref(), failures.as_ref(), event);
+                                crate::task_notice::route_daemon_event(
+                                    &events,
+                                    sounds.as_ref(),
+                                    failures.as_ref(),
+                                    event,
+                                );
                             }
                         }
                         DaemonClientEvent::Stale => {
@@ -918,95 +865,6 @@ pub(crate) fn fluxcloud_base_url(runtime: Option<String>, build_time: Option<&st
         .unwrap_or_else(|| "http://127.0.0.1:8720".to_owned())
 }
 
-/// FluxCloud 客户端与依赖它的后台服务（云认证、配置同步、远程任务、设备元数据、CDN）。
-pub(crate) struct CloudServices {
-    pub(crate) auth: Arc<crate::cloud::CloudAuthService>,
-    pub(crate) api: crate::cloud::CloudApi,
-    pub(crate) sync: Arc<crate::sync::SyncService>,
-    pub(crate) remote: Arc<crate::remote::RemoteTaskService>,
-    pub(crate) notify: Arc<crate::cloud_notify::CloudNotifyService>,
-    pub(crate) sync_task: tokio::task::JoinHandle<()>,
-    pub(crate) remote_task: tokio::task::JoinHandle<()>,
-    pub(crate) device_meta_task: tokio::task::JoinHandle<()>,
-    pub(crate) cdn_task: tokio::task::JoinHandle<()>,
-    pub(crate) bt_guard_task: tokio::task::JoinHandle<()>,
-    pub(crate) notify_task: tokio::task::JoinHandle<()>,
-}
-
-/// 装配并启动云相关服务；桌面 / server 与嵌入式宿主共用，差别只在 `base_url` 的来源。
-pub(crate) async fn start_cloud_services(
-    base_url: String,
-    daemon: &Arc<DaemonClient>,
-    events: &AgentEventHub,
-    state: &Arc<tokio::sync::Mutex<AgentState>>,
-    store: &Arc<StateStore>,
-    notices: crate::cloud_notify::NoticeReceiver,
-    cancel: &CancellationToken,
-) -> Result<CloudServices, crate::cloud::CloudError> {
-    let cloud_client = crate::cloud::CloudClient::new(base_url, state.clone(), store.clone())?
-        .with_events(events.clone());
-    cloud_client.restore_endpoint_override().await;
-    let auth = Arc::new(crate::cloud::CloudAuthService::new(
-        cloud_client.clone(),
-        events.clone(),
-    ));
-    let api = crate::cloud::CloudApi::new(cloud_client);
-    let sync = Arc::new(crate::sync::SyncService::new(
-        api.clone(),
-        daemon.clone(),
-        events.clone(),
-        state.clone(),
-        store.clone(),
-    ));
-    let sync_task = tokio::spawn(sync.clone().run(cancel.clone()));
-    let notify = Arc::new(crate::cloud_notify::CloudNotifyService::new(
-        api.clone(),
-        events.clone(),
-        state.clone(),
-        store.clone(),
-        cancel.clone(),
-    ));
-    let notify_task = tokio::spawn(notify.clone().run(notices));
-    let remote = crate::remote::RemoteTaskService::new(
-        api.clone(),
-        daemon.clone(),
-        events.clone(),
-        state.clone(),
-        store.clone(),
-    )
-    .with_notify_feed(notify.feed());
-    let remote = Arc::new(remote);
-    let remote_task = tokio::spawn(remote.clone().run(cancel.clone()));
-    let device_meta_task = tokio::spawn(
-        Arc::new(crate::device_meta::DeviceMetaService::new(
-            api.clone(),
-            events.clone(),
-        ))
-        .run(cancel.clone()),
-    );
-    let cdn_task = tokio::spawn(
-        crate::cdn_worker::CdnWorker::new(api.clone(), daemon.as_ref().clone(), events.clone())
-            .run(cancel.clone()),
-    );
-    let bt_guard_task = tokio::spawn(
-        crate::bt_guard::BtGuardWorker::new(api.clone(), daemon, events.clone(), store.data_dir())
-            .run(cancel.clone()),
-    );
-    Ok(CloudServices {
-        auth,
-        api,
-        sync,
-        remote,
-        notify,
-        sync_task,
-        remote_task,
-        device_meta_task,
-        cdn_task,
-        bt_guard_task,
-        notify_task,
-    })
-}
-
 async fn initialize_device_identity(
     state: &mut AgentState,
     store: &StateStore,
@@ -1045,7 +903,7 @@ async fn initialize_device_identity(
     finalize_device_identity(state, store, std::env::consts::OS, None, changed).await
 }
 
-/// 设备身份的共同收尾（桌面 / server / 嵌入式共用）：设备名、平台名、凭证与账号归属自检。
+/// 设备身份的共同收尾（桌面 / server / 嵌入式共用）：设备名与平台名自检。
 ///
 /// `host_device_name` 是宿主给出的系统设备名（桌面 / server 通常为 `None`，改为探测主机名）。设备名缺失、非法或仍是占位名 `FluxDown` 时才重新解析，用户改过的名字不动。
 pub(crate) async fn finalize_device_identity(
@@ -1070,24 +928,6 @@ pub(crate) async fn finalize_device_identity(
         state.platform = platform.to_owned();
         changed = true;
     }
-    if state.credentials.as_ref().is_some_and(|credentials| {
-        credentials.access_token.is_empty()
-            || credentials.refresh_token.is_empty()
-            || credentials.session.is_none()
-    }) {
-        tracing::warn!("FluxCloud session cleared: stored credentials are incomplete");
-        state.credentials = None;
-        // 凭证被判定无效：账号维度状态（同步水位 / 脏键 / 远程任务）随之隔离。
-        state.bind_account(None);
-        changed = true;
-    }
-    // 升级前的状态没有 `account_uid`：已登录时归属当前会话账号。
-    let before = state.account_uid.clone();
-    state.adopt_session_account();
-    changed |= state.account_uid != before;
-    // 旧 `local_only_keys` 迁入逐项同步选择，并按新目录重推 `local_only_keys` 投影。
-    changed |= !state.sync_choices_migrated;
-    state.refresh_sync_projection();
     if changed {
         store.save(state).await?;
     }

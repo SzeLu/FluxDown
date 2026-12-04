@@ -532,10 +532,6 @@ impl Drop for SettleOnExit {
     }
 }
 
-/// 测试用记录客户端收到的 `(method, params)` 序列。
-#[cfg(test)]
-pub(crate) type RecordedCalls = Arc<tokio::sync::Mutex<Vec<(String, Option<Value>)>>>;
-
 #[cfg(test)]
 impl DaemonClient {
     /// 已断线（首次连接已有结论）的客户端：调用立即失败。
@@ -549,33 +545,6 @@ impl DaemonClient {
             ready: Arc::new(Notify::new()),
             cancel: CancellationToken::new(),
         }
-    }
-
-    /// 已连接的客户端：记录每次调用的方法与参数并回 `{}`，供断言 agent 发给 daemon 的命令。
-    pub(crate) fn recording() -> (Self, RecordedCalls) {
-        let (commands, mut receiver) = mpsc::channel::<ClientCommand>(16);
-        let calls = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-        let sink = calls.clone();
-        tokio::spawn(async move {
-            while let Some(command) = receiver.recv().await {
-                sink.lock().await.push((command.method, command.params));
-                if command
-                    .ack
-                    .send(Ok(Value::Object(serde_json::Map::new())))
-                    .is_err()
-                {
-                    tracing::trace!("recorded daemon caller dropped its response receiver");
-                }
-            }
-        });
-        let client = Self {
-            commands,
-            connected: Arc::new(AtomicBool::new(true)),
-            settled: Arc::new(AtomicBool::new(true)),
-            ready: Arc::new(Notify::new()),
-            cancel: CancellationToken::new(),
-        };
-        (client, calls)
     }
 
     /// 已连接的客户端：每次调用都按 `reply` 现算应答，供断言 agent 对 daemon 应答的处理。

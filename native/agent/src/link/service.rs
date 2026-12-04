@@ -35,14 +35,13 @@ use fluxdown_link::{
 };
 use fluxdown_protocol::{
     AgentEvent, ApplicationErrorCode, CreateTaskRequest, DaemonCreateTaskParams, ErrorReason,
-    EventFrame, LinkAddressParams, LinkApproveParams, LinkAuth, LinkCodeResponse,
-    LinkControlCredentialDto, LinkDeviceInfo, LinkDeviceParams, LinkDiscoveredPeer,
-    LinkDiscoveryParams, LinkDispatchParams, LinkDispatchResult, LinkPairBeginParams,
-    LinkPairBeginResponse, LinkPairConfirmOutcome, LinkPairConfirmRequest, LinkPairFinishParams,
-    LinkPairFinishResponse, LinkPairHelloRequest, LinkPairHelloResponse, LinkPairRevealRequest,
-    LinkPairRevealResponse, LinkPairingCodeDto, LinkPairingRequestDto, LinkPingInfo,
-    LinkRenameParams, LinkStopPairingParams, LinkTaskRequest, PathStyle, RpcErrorData,
-    ServiceEvent, method,
+    LinkAddressParams, LinkApproveParams, LinkAuth, LinkCodeResponse, LinkControlCredentialDto,
+    LinkDeviceInfo, LinkDeviceParams, LinkDiscoveredPeer, LinkDiscoveryParams, LinkDispatchParams,
+    LinkDispatchResult, LinkPairBeginParams, LinkPairBeginResponse, LinkPairConfirmOutcome,
+    LinkPairConfirmRequest, LinkPairFinishParams, LinkPairFinishResponse, LinkPairHelloRequest,
+    LinkPairHelloResponse, LinkPairRevealRequest, LinkPairRevealResponse, LinkPairingCodeDto,
+    LinkPairingRequestDto, LinkPingInfo, LinkRenameParams, LinkStopPairingParams, LinkTaskRequest,
+    PathStyle, RpcErrorData, method,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, mpsc};
@@ -546,15 +545,6 @@ fn trusted_proxies_from_env() -> Vec<IpAddr> {
         .unwrap_or_default()
 }
 
-/// 事件是否可能改变本机自报身份：云账号登录 / 登出（`SessionChanged`）与云设备改名
-/// （`CloudDevicesChanged`）。
-fn affects_link_identity(frame: &EventFrame) -> bool {
-    matches!(
-        &frame.event,
-        ServiceEvent::Agent(AgentEvent::SessionChanged(_) | AgentEvent::CloudDevicesChanged(_))
-    )
-}
-
 /// 用于判断设备列表是否真的变化的指纹：整条设备视图的 Debug 文本，但忽略在线期间每轮都会
 /// 刷新的 `last_seen_at`——其余字段（名称、在线、目录、版本、云设备 ID、撤销标记……）任何
 /// 一个变化都算变化。
@@ -675,24 +665,20 @@ impl LinkService {
             })
     }
 
-    /// 本机自报身份的输入：设备名，以及（已登录云账号时）云设备 ID。云设备 ID 只用于经已认证
-    /// 链路告知已配对对端，本模块不会用它访问 FluxCloud。
-    async fn identity_inputs(&self) -> (String, Option<String>) {
-        let state = self.state.lock().await;
-        let cloud_device_id = (state.credentials.is_some() && !state.device_id.is_empty())
-            .then(|| state.device_id.clone());
-        (state.device_name.clone(), cloud_device_id)
+    /// 本机自报身份的输入：设备名。
+    async fn identity_inputs(&self) -> String {
+        self.state.lock().await.device_name.clone()
     }
 
-    /// 把本机设备名 / 云设备 ID 同步给互联层（改名、云登录 / 登出后调用）。有变化时立即向在线
-    /// 对端重新交换设备信息，对端的名册随之更新。
+    /// 把本机设备名同步给互联层（改名后调用）。有变化时立即向在线对端重新交换设备信息，
+    /// 对端的名册随之更新。
     pub async fn sync_self_identity(&self) {
         let Some(manager) = self.manager.get() else {
             return;
         };
-        let (device_name, cloud_device_id) = self.identity_inputs().await;
+        let device_name = self.identity_inputs().await;
         let name = self.link_name(&device_name);
-        match manager.update_self(&name, cloud_device_id.as_deref()) {
+        match manager.update_self(&name, None) {
             Ok(true) => self.spawn_exchange_all(),
             Ok(false) => {}
             Err(error) => {
@@ -727,7 +713,7 @@ impl LinkService {
         if self.manager.get().is_some() {
             return Ok(());
         }
-        let (device_name, cloud_device_id) = self.identity_inputs().await;
+        let device_name = self.identity_inputs().await;
         let self_info = SelfInfo {
             name: self.link_name(&device_name),
             platform: Some(if self.server_mode {
@@ -736,7 +722,7 @@ impl LinkService {
                 std::env::consts::OS.to_owned()
             }),
             app_version: Some(fluxdown_protocol::APP_VERSION.to_owned()),
-            cloud_device_id,
+            cloud_device_id: None,
         };
         let bound = *lock(&self.bound);
         // 只监听回环但配置了自报地址覆盖：外部经反代 / 端口映射到达本机，视为可达。
@@ -796,12 +782,8 @@ impl LinkService {
                     }
                 }
                 frame = events.recv() => match frame {
-                    Ok(frame) => {
-                        if affects_link_identity(&frame) {
-                            self.sync_self_identity().await;
-                        }
-                    }
-                    // 落后丢了事件：无从知道丢的是什么，直接按当前状态重新同步一次。
+                    Ok(_) => {}
+                    // 落后丢了事件：按当前状态重新同步一次设备名。
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         self.sync_self_identity().await;
                     }
@@ -1788,8 +1770,6 @@ impl LinkService {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use fluxdown_protocol::{AgentSessionDto, CloudDevice};
-
     use super::*;
 
     #[test]
@@ -1812,24 +1792,5 @@ mod tests {
             resolved_advertise_entries(&["10.0.0.9".to_owned(), "10.0.0.8:9".to_owned()], bound),
             vec!["10.0.0.9:18000".to_owned(), "10.0.0.8:9".to_owned()]
         );
-    }
-
-    #[test]
-    fn only_session_and_cloud_device_events_can_change_the_link_identity() {
-        let frame = |event: AgentEvent| EventFrame {
-            epoch: "e".to_owned(),
-            sequence: 1,
-            previous: None,
-            event: ServiceEvent::Agent(event),
-        };
-        assert!(affects_link_identity(&frame(AgentEvent::SessionChanged(
-            Box::new(None::<AgentSessionDto>)
-        ))));
-        assert!(affects_link_identity(&frame(
-            AgentEvent::CloudDevicesChanged(Vec::<CloudDevice>::new())
-        )));
-        assert!(!affects_link_identity(&frame(
-            AgentEvent::LinkedDevicesChanged(Vec::new())
-        )));
     }
 }

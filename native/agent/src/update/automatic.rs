@@ -236,7 +236,6 @@ mod tests {
                     manual_reason: None,
                 },
                 egress: Egress::system_default(),
-                member: crate::update::MemberCredentials::none(),
                 request_restart: Box::new(|| panic!("invalid package must not restart")),
             },
             "1.0.0",

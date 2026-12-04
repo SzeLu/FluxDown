@@ -3,11 +3,9 @@
  * 站点顶栏:沿页面导轨(rails)延伸的细线外框;下拉菜单纯 CSS(hover / focus-within),
  * 移动端菜单使用原生 Popover API(零 JS)。`D` 快捷键命中 `data-shortcut="d"` 的下载按钮。
  * 导航与操作区文字一律不换行;放不下时由内联脚本按 `data-compact` 逐级收起
- * (搜索文字 → 赞助文字 → 账户文字 → 整个桌面导航改汉堡菜单),适配任意语言的文案宽度。
- * AI 助手入口(`data-ai-entry`,桌面导航与移动菜单各一处)缺省隐藏,由 `<html data-ai-visible>` 放行,
- * 显隐规则与来源见 `src/lib/account/ai-entry.ts`;显隐变化后顶栏要重新计算收起步骤。
+ * (搜索文字 → 赞助文字 → 整个桌面导航改汉堡菜单),适配任意语言的文案宽度。
  */
-import { ArrowRight, ChevronDown, Menu, Moon, Search, Sun, UserRound, X, Languages } from "lucide-react";
+import { ArrowRight, ChevronDown, Menu, Moon, Search, Sun, X, Languages } from "lucide-react";
 import { BrandIcon } from "../icons/brand";
 import Logo from "./Logo.astro";
 import { common } from "../../i18n/messages/common";
@@ -60,9 +58,7 @@ const menus = [
 const featuredPlatforms = ["apple", "windows", "linux", "docker", "android"] as const;
 const flat = [
   { label: t.nav.docs, href: href(docsPath(lang), lang), active: stripBase(Astro.url.pathname).startsWith("/docs") },
-  { label: t.nav.pricing, href: href("/pricing", lang), active: path.startsWith("/pricing") },
   { label: t.nav.changelog, href: href("/changelog", lang), active: path.startsWith("/changelog") },
-  { label: t.nav.assistant, href: href("/assistant", lang), active: path.startsWith("/assistant"), aiEntry: true },
 ];
 const sponsor = {
   label: t.nav[SPONSOR_LINK.label],
@@ -141,7 +137,7 @@ const isActive = (links: typeof PRODUCT_LINKS) =>
       }
       {
         flat.map((item) => (
-          <a href={item.href} class="nav-link" data-active={item.active || undefined} data-ai-entry={item.aiEntry || undefined}>
+          <a href={item.href} class="nav-link" data-active={item.active || undefined}>
             {item.label}
           </a>
         ))
@@ -190,16 +186,6 @@ const isActive = (links: typeof PRODUCT_LINKS) =>
         <Sun size={16} strokeWidth={1.75} className="theme-sun" />
         <Moon size={16} strokeWidth={1.75} className="theme-moon" />
       </button>
-      <a
-        href={href("/account", lang)}
-        class="btn btn-secondary btn-sm account-btn ml-1.5 hidden sm:inline-flex"
-        data-account-link
-        data-label-in={t.nav.account}
-      >
-        <UserRound size={14} strokeWidth={1.75} aria-hidden="true" />
-        <span data-account-text>{t.nav.signIn}</span>
-        <span class="account-dot" aria-hidden="true"></span>
-      </a>
       <a href={href("/download", lang)} class="btn btn-primary btn-sm ml-1.5" data-shortcut="d">
         {t.nav.download}
         <span class="kbd hidden sm:inline-grid">D</span>
@@ -221,7 +207,7 @@ const isActive = (links: typeof PRODUCT_LINKS) =>
     var header = document.querySelector(".site-header");
     var inner = header && header.querySelector(".header-inner");
     if (!inner) return;
-    var steps = ["search", "sponsor", "account", "nav"];
+    var steps = ["search", "sponsor", "nav"];
     function fit() {
       var applied = [];
       header.setAttribute("data-compact", "");
@@ -233,7 +219,6 @@ const isActive = (links: typeof PRODUCT_LINKS) =>
     fit();
     if ("ResizeObserver" in window) new ResizeObserver(fit).observe(inner);
     else window.addEventListener("resize", fit);
-    window.addEventListener("fd:ai-visible", fit);
     if (document.fonts) document.fonts.ready.then(fit);
   })();
 </script>
@@ -249,7 +234,7 @@ const isActive = (links: typeof PRODUCT_LINKS) =>
     <a href={href("/download", lang)} class="btn btn-primary btn-lg mb-6 w-full">{t.nav.download}</a>
     {
       [...flat].map((item) => (
-        <a href={item.href} class="mobile-link" data-ai-entry={item.aiEntry || undefined}>
+        <a href={item.href} class="mobile-link">
           {item.label}
         </a>
       ))
@@ -257,16 +242,6 @@ const isActive = (links: typeof PRODUCT_LINKS) =>
     <a href={sponsor.href} class="mobile-link">
       <SPONSOR_LINK.icon size={16} strokeWidth={1.75} className="nav-sponsor-icon" />
       {sponsor.label}
-    </a>
-    <a
-      href={href("/account", lang)}
-      class="mobile-link"
-      data-account-link
-      data-label-in={t.nav.account}
-    >
-      <UserRound size={16} strokeWidth={1.75} className="text-subtle" />
-      <span data-account-text>{t.nav.signIn}</span>
-      <span class="account-dot" aria-hidden="true"></span>
     </a>
     {
       menus.map((menu) => (
@@ -306,39 +281,12 @@ const isActive = (links: typeof PRODUCT_LINKS) =>
   </div>
 </div>
 
-<!--
-  账户入口:静态页拿不到登录态,读非 HttpOnly 的提示 Cookie `fd_signed_in=1`(同 src/lib/account/client.ts::SIGNED_IN_COOKIE,
-  只决定显示「登录」还是「账户」,不作鉴权)。内联同步执行,首帧前完成切换;无 Cookie 时什么都不改。
--->
-<script is:inline>
-  (function () {
-    var signedIn = document.cookie.split(";").some(function (part) {
-      return part.trim() === "fd_signed_in=1";
-    });
-    if (!signedIn) return;
-    document.querySelectorAll("[data-account-link]").forEach(function (el) {
-      el.setAttribute("data-signed-in", "");
-      var label = el.getAttribute("data-label-in");
-      if (!label) return;
-      if (el.hasAttribute("aria-label")) el.setAttribute("aria-label", label);
-      if (el.hasAttribute("title")) el.setAttribute("title", label);
-      var text = el.querySelector("[data-account-text]");
-      if (text) text.textContent = label;
-    });
-  })();
-</script>
-
 <script>
-  import { refreshAiEntryVisibility } from "../../lib/account/ai-entry";
-
   document.addEventListener("click", (event) => {
     if ((event.target as Element | null)?.closest("[data-palette-open]")) {
       window.dispatchEvent(new CustomEvent("palette:open"));
     }
   });
-
-  // AI 助手入口:首帧已按缓存放行(Layout.astro 内联脚本),这里取最新结果并刷新缓存
-  void refreshAiEntryVisibility();
 </script>
 
 <style is:global>
@@ -417,8 +365,7 @@ const isActive = (links: typeof PRODUCT_LINKS) =>
     }
     /* 收起的文字仍留给读屏:视觉隐藏而非 display:none,绝对定位也不占 flex gap */
     .site-header[data-compact~="search"] .search-label,
-    .site-header[data-compact~="sponsor"] .nav-sponsor-label,
-    .site-header[data-compact~="account"] .account-btn [data-account-text] {
+    .site-header[data-compact~="sponsor"] .nav-sponsor-label {
       position: absolute;
       width: 1px;
       height: 1px;
@@ -429,8 +376,7 @@ const isActive = (links: typeof PRODUCT_LINKS) =>
     .site-header[data-compact~="search"] .search-trigger .kbd {
       display: none;
     }
-    .site-header[data-compact~="search"] .search-trigger,
-    .site-header[data-compact~="account"] .account-btn {
+    .site-header[data-compact~="search"] .search-trigger {
       justify-content: center;
       width: 32px;
       padding-inline: 0;
@@ -740,32 +686,6 @@ const isActive = (links: typeof PRODUCT_LINKS) =>
     .lang-option[aria-current] {
       font-weight: 600;
     }
-    .account-btn {
-      position: relative;
-    }
-    .account-btn[data-signed-in] {
-      color: var(--fg);
-    }
-    /* 已登录指示:按钮右上角一枚小圆点(桌面)/ 行尾圆点(移动端菜单) */
-    .account-dot {
-      display: none;
-      width: 7px;
-      height: 7px;
-      border-radius: 999px;
-      background: var(--ok);
-    }
-    [data-signed-in] > .account-dot {
-      display: block;
-    }
-    .account-btn > .account-dot {
-      position: absolute;
-      top: -3px;
-      right: -3px;
-      box-shadow: 0 0 0 2px var(--bg);
-    }
-    .mobile-link > .account-dot {
-      margin-left: auto;
-    }
     .search-trigger {
       flex: none;
       white-space: nowrap;
@@ -826,10 +746,5 @@ const isActive = (links: typeof PRODUCT_LINKS) =>
       border-bottom: 1px solid var(--line);
       font-size: 16px;
     }
-  }
-  /* AI 助手入口缺省隐藏,`<html data-ai-visible>` 放行(见 src/lib/account/ai-entry.ts)。不放进 @layer:未分层规则
-     压过 components 层里 `.nav-link` / `.mobile-link` 的 display。 */
-  html:not([data-ai-visible]) [data-ai-entry] {
-    display: none;
   }
 </style>

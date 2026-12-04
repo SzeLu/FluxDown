@@ -68,7 +68,6 @@ export function downloadRedirect(
   source: "github" | "cdn" | "pan123",
   stale = false,
   limit: MirrorLimit | null = null,
-  member = false,
 ): Response {
   return new Response(null, {
     status: 302,
@@ -78,7 +77,6 @@ export function downloadRedirect(
       "X-Download-Source": source,
       ...(stale ? { "X-Download-Metadata": "stale", "Cache-Control": "private, no-store" } : {}),
       ...(limit ? { "X-Download-Limit": limit } : {}),
-      ...(member ? { "X-Download-Member": "1" } : {}),
     },
   });
 }

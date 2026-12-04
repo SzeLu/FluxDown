@@ -34,21 +34,18 @@ describe('dynamic chrome catalog', () => {
 })
 
 describe('static chrome catalog', () => {
-  test('assistantPanel 默认落在状态栏右侧、紧挨 appVersion 之前，且没有旧 assistant 路由条目', () => {
+  test('账户与 AI 助手入口已移除，版本条目仍在状态栏最右', () => {
     const ids = CHROME_CATALOG.map((spec) => spec.id)
     expect(ids.includes('assistant')).toBe(false)
-    expect(ids.indexOf('assistantPanel')).toBe(ids.indexOf('appVersion') - 1)
-    const spec = CHROME_CATALOG.find((item) => item.id === 'assistantPanel')
-    expect(spec?.defaultZone).toBe('statusTrailing')
-    expect(spec?.families).toEqual(['rail', 'title', 'status'])
-    expect(spec?.fixed).toBeUndefined()
+    expect(ids.includes('assistantPanel')).toBe(false)
+    expect(ids.includes('account')).toBe(false)
     const layout = normalizeLayout(null, CHROME_CATALOG)
-    expect(layout.statusTrailing.slice(-2)).toEqual(['assistantPanel', 'appVersion'])
+    expect(layout.statusTrailing.at(-1)).toBe('appVersion')
   })
 
-  test('旧布局里存的 assistant 被丢弃，assistantPanel 落到默认位置', () => {
-    const layout = normalizeLayout({ railTop: ['downloads', 'assistant', 'rss'] }, CHROME_CATALOG)
+  test('旧布局里存的 assistant / account 条目被丢弃', () => {
+    const layout = normalizeLayout({ railTop: ['downloads', 'assistant', 'rss'], railBottom: ['account'] }, CHROME_CATALOG)
     expect(layout.railTop.includes('assistant')).toBe(false)
-    expect(layout.statusTrailing.includes('assistantPanel')).toBe(true)
+    expect(layout.railBottom.includes('account')).toBe(false)
   })
 })

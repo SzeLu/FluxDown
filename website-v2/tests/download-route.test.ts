@@ -1,8 +1,7 @@
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import { bustApiCaches } from "../src/lib/api-cache";
 import { markReleaseViewer, recordUpdateAssets, resetReleaseViewers } from "../src/lib/download-gate";
-import { resetMemberCache } from "../src/lib/download-member";
-import { DOWNLOAD_PASS_COOKIE, MEMBER_PASS_COOKIE, issueDownloadPass, issueMemberPass } from "../src/lib/download-pass";
+import { DOWNLOAD_PASS_COOKIE, issueDownloadPass } from "../src/lib/download-pass";
 
 let configured = true;
 let cdnConfigured = true;
@@ -64,7 +63,6 @@ function manifest() {
 
 beforeEach(() => {
   bustApiCaches();
-  resetMemberCache();
   resetReleaseViewers();
   markReleaseViewer(MAINLAND_IP);
   configured = true;
@@ -298,46 +296,6 @@ test("daily budget: updaters stop at 80% so browsers keep the remainder", async 
   markReleaseViewer("114.114.115.1");
   const other = await get("auto", `v${sequence}`, "app.zip", "114.114.115.1", "Mozilla/5.0", pass("114.114.115.1"));
   expect(other.headers.get("X-Download-Limit")).toBe("budget");
-});
-
-test("members skip the mirror cost gate without consuming it; FluxCloud is asked once per token", async () => {
-  // 资产 12 字节：预算 14 字节时更新器上限 11.2 字节，浏览器 14 字节。
-  budgetGb = 14e-9;
-  mock.module("astro:env/server", envMock);
-  const updater = "fluxdown-agent/0.6.6";
-  for (let i = 0; i < 10; i++) {
-    const response = await get("auto", `v${sequence}`, "app.zip", MAINLAND_IP, updater, "", "member-access-token-01");
-    expect(response.headers.get("X-Download-Source")).toBe("cdn");
-    expect(response.headers.get("X-Download-Member")).toBe("1");
-  }
-  expect(requests.filter((url) => url.startsWith("http://cloud.test/")).length).toBe(1);
-  // 非会员与无效令牌照旧受预算限制。
-  for (const token of ["free-access-token-0001", "revoked-access-token-1"]) {
-    const response = await get("auto", `v${sequence}`, "app.zip", MAINLAND_IP, updater, "", token);
-    expect(response.headers.get("X-Download-Limit")).toBe("budget");
-    expect(response.headers.has("X-Download-Member")).toBe(false);
-  }
-  // 会员的签发没有计入当日预算与每 IP 配额：浏览器仍拿得到镜像。
-  expect((await get("auto", `v${sequence}`, "app.zip", MAINLAND_IP, "Mozilla/5.0", pass())).headers.get("X-Download-Source"))
-    .toBe("cdn");
-});
-
-test("a member pass replaces the captcha pass and lifts the per-IP quota for browsers", async () => {
-  const browser = "Mozilla/5.0 (Windows NT 10.0)";
-  const member = `${MEMBER_PASS_COOKIE}=${issueMemberPass(PASS_SECRET, MAINLAND_IP)}`;
-  for (let i = 0; i < 10; i++) {
-    const response = await get("auto", `v${sequence}`, "app.zip", MAINLAND_IP, browser, member);
-    expect(response.headers.get("X-Download-Source")).toBe("cdn");
-    expect(response.headers.get("X-Download-Member")).toBe("1");
-  }
-  // 绑定签发 IP；验证码通行证的值换到会员 Cookie 名下不算。
-  for (const cookie of [
-    `${MEMBER_PASS_COOKIE}=${issueMemberPass(PASS_SECRET, "114.114.114.115")}`,
-    `${MEMBER_PASS_COOKIE}=${issueDownloadPass(PASS_SECRET, MAINLAND_IP)}`,
-  ]) {
-    expect((await get("auto", `v${sequence}`, "app.zip", MAINLAND_IP, browser, cookie)).headers.get("X-Download-Source"))
-      .toBe("github");
-  }
 });
 
 /** 开启 123，并把当前 `v${sequence}/app.zip` 登记为更新清单资产（/api/release 生成清单时登记）。 */

@@ -9,10 +9,6 @@ import { defineMessages } from "../define";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
-
 export const legal = defineMessages("legal", {
   en: {
     index: "On this page",
@@ -21,13 +17,13 @@ export const legal = defineMessages("legal", {
       meta: {
         title: "Privacy Policy - FluxDown",
         description:
-          "FluxDown privacy policy. No ads, no tracking, account optional. Download data stays on your device; this page lists exactly what the apps and the optional FluxDown account send.",
+          "FluxDown privacy policy. No ads, no tracking, no account. Download data stays on your device; this page lists exactly what the apps and this website send.",
       },
       eyebrow: "Legal · Privacy",
       title: "Privacy <em>Policy</em>",
-      updated: "December 1, 2026",
+      updated: "December 4, 2026",
       intro:
-        'FluxDown ("we", "our", or "the software") is committed to protecting your privacy. This Privacy Policy explains what information we collect, what we do not collect, and how your data is handled when you use the FluxDown desktop application, the FluxDown mobile apps for iOS and Android, the browser extension, the optional FluxDown account, and this website.',
+        'FluxDown ("we", "our", or "the software") is committed to protecting your privacy. This Privacy Policy explains what information we collect, what we do not collect, and how your data is handled when you use the FluxDown desktop application, the FluxDown mobile apps for iOS and Android, the browser extension, and this website.',
       sections: [
         {
           id: "collect",
@@ -37,23 +33,8 @@ export const legal = defineMessages("legal", {
             "<strong>Website analytics:</strong> This website uses Cloudflare Web Analytics (cookieless, aggregated page views) and Google Analytics 4 (page views, referrers and on-page interactions, using first-party cookies). Details are in Website Analytics below.",
             "<strong>Feedback submissions:</strong> When you voluntarily submit feedback through our website, we collect the feedback type, title, description, and optionally your contact information. This data is stored as GitHub Issues in our repository.",
             "<strong>Email subscriptions:</strong> If you subscribe to platform availability notifications, we store your email address in a GitHub Issue. This is used solely to notify you when the requested platform becomes available.",
-            "<strong>Anonymous usage counters (desktop and server):</strong> The desktop application and the headless server send two anonymous events: <code>app_installed</code> once and <code>app_active</code> at most once a day. They contain a random installation ID, the operating system, CPU architecture and app version — never URLs, file names or account data. You can turn them off with the Anonymous Usage Statistics switch in settings. The mobile apps do not send these events.",
-            "<strong>CDN acceleration network (on by default, desktop and server):</strong> anonymous speed measurements of the download servers' CDN nodes (server host name, node IP address, connection time, speed and whether it worked) and, when you start an HTTPS download, a request for recommended nodes for that host name. Never URLs, file names or account data; see CDN Acceleration Network below. You can turn it off in settings.",
-          ],
-        },
-        {
-          id: "account",
-          title: "Optional FluxDown Account",
-          body: "Every download feature works without an account. If you choose to create or sign in to a FluxDown account, we store the following on our servers to provide account features:",
-          items: [
-            "<strong>Account details:</strong> your email address, your password (stored only as a salted hash), and the nickname you choose.",
-            "<strong>Signed-in devices:</strong> for each device you sign in on, a randomly generated device ID, the device name, platform, app version, and the IP address and time it was last seen, so you can see and manage your devices and keep your account secure.",
-            "<strong>Settings sync (optional):</strong> if you turn on sync, the settings groups you select are stored so they can be applied on your other devices. Download tasks and history are never synced.",
-            "<strong>Links you send to your devices:</strong> when you choose to send a download to another of your devices, the link and its options are stored so that device can receive and run it.",
-            "<strong>Cloud notifications (opt-in, desktop and server):</strong> if you enable them, task events (file name, size, status, error and queue name) are sent so we can deliver email or Telegram notifications. Download URLs and save folders are only included if you turn on those options separately. Events are kept for 7 days.",
-            "<strong>Download route quality:</strong> while signed in, the app reports connection measurements for download servers so FluxDown can choose faster routes. This is the report side of the CDN acceleration network; what it contains, how it is used and how to turn it off is described in the CDN Acceleration Network section below.",
-            "<strong>Plans:</strong> if you buy an optional plan on the desktop app or the website, we keep the order record (plan, amount and status) with your account. The mobile apps do not offer purchases.",
-            "<strong>Private extension grants and download records:</strong> if an administrator enables a private extension (an extension built for specific customers) for your account, we store the grant (the extension, its validity period and whether it was revoked) and a record of each download of that private extension's package (your account, the extension and version, and the time). Download records are deleted automatically after 365 days, and they do not include your IP address or device information. This data is used only to check that you are entitled to the extension, to safely withdraw a version that turns out to be malicious (the app receives the withdrawal list for extensions you were granted, including after a grant is revoked), and for access auditing. It does not involve your own downloads or download history.",
+            "<strong>Anonymous usage counters (desktop and server):</strong> The desktop application and the headless server send two anonymous events: <code>app_installed</code> once and <code>app_active</code> at most once a day. They contain a random installation ID, the operating system, CPU architecture and app version — never URLs, file names or personal data. You can turn them off with the Anonymous Usage Statistics switch in settings. The mobile apps do not send these events.",
+            "<strong>CDN acceleration network (on by default, desktop and server):</strong> anonymous speed measurements of the download servers' CDN nodes (server host name, node IP address, connection time, speed and whether it worked) and, when you start an HTTPS download, a request for recommended nodes for that host name. Never URLs, file names or personal data; see CDN Acceleration Network below. You can turn it off in settings.",
           ],
         },
         {

@@ -1,27 +1,22 @@
 //! FluxDown 官方客户端本地代理的应用边界。
 //!
-//! 本 crate 承载账户、云同步、设备协同与 UI Gateway；下载执行和下载任务事实属于
+//! 本 crate 承载本机 UI Gateway、局域网直连与外壳能力；下载执行和下载任务事实属于
 //! `fluxdown_daemon`。
 
 pub mod analytics;
 pub mod api_host;
 #[cfg(feature = "desktop")]
 mod app_icon;
-mod assistant;
 pub mod background_effects;
-pub mod bt_guard;
 mod bundle_watch;
 pub mod capture;
 mod category_dir;
 pub mod cdn_worker;
 #[cfg(feature = "desktop")]
 pub mod clipboard_watch;
-pub mod cloud;
-pub mod cloud_notify;
 pub mod daemon_client;
 mod demo;
 mod device_identity;
-pub mod device_meta;
 pub mod diagnostics;
 pub mod egress;
 pub mod embedded;
@@ -41,23 +36,19 @@ pub mod notification;
 mod open_association;
 pub mod permission;
 pub mod platform;
-pub mod plugin_revocation;
 pub mod power;
 pub mod preferences;
-pub mod private_plugin;
-pub mod remote;
 pub mod runtime;
 pub mod server_mode;
 pub mod shell;
-mod signed_envelope;
 pub mod sniff_rules;
 mod sound;
 mod startup_failure;
 pub mod state;
 pub mod supervisor;
-pub mod sync;
 mod system_proxy;
 mod task_events;
+mod task_notice;
 mod tls;
 pub mod update;
 mod web_assets;

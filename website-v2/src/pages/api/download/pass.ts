@@ -4,7 +4,7 @@
  * - POST：ESA AI 验证码规则 `download-pass`（URI `fluxdown.com/api/download/pass`、仅 POST、无痕验证、
  *   拦截空 Token）在边缘验签，验签不过或不带 `captcha-verify-param` 直接 403，不回源；到这里的请求
  *   还须经 ESA 回源（viaEdge）且路径与规则完全一致（尾斜杠、大小写变体不在规则内），才签发 Cookie。
- * - GET：不在验证码规则内，告诉下载页点击前是否要先验证（没配置、非大陆、不经 ESA、已有有效通行证或会员通行证时不要）。
+ * - GET：不在验证码规则内，告诉下载页点击前是否要先验证（没配置、非大陆、不经 ESA、已有有效通行证时不要）。
  */
 import type { APIRoute } from "astro";
 import { DOWNLOAD_PASS_SECRET } from "astro:env/server";
@@ -12,7 +12,6 @@ import { getClientCountry, getClientIp } from "@/lib/client-ip";
 import {
   DOWNLOAD_PASS_COOKIE,
   DOWNLOAD_PASS_TTL_SEC,
-  hasMemberPass,
   issueDownloadPass,
   readDownloadPass,
   verifyDownloadPass,
@@ -34,7 +33,7 @@ export const GET: APIRoute = ({ request, clientAddress }) => {
   const secret = DOWNLOAD_PASS_SECRET;
   const ip = getClientIp(request, clientAddress);
   const required = !!secret && viaEdge(request) && getClientCountry(request) === "CN" &&
-    !hasMemberPass(secret, request, ip) && !verifyDownloadPass(secret, readDownloadPass(request), ip);
+    !verifyDownloadPass(secret, readDownloadPass(request), ip);
   return json(200, { required });
 };
 

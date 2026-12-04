@@ -4,21 +4,15 @@
 import { useT } from '../../../../i18n'
 import { useAgent } from '../../../../lib/rpc'
 import { Switch } from '../../../../ui'
-import { mergeDevices } from '../../../downloads/model/devices'
 import { HIDE_TASK_SOURCE_PREF } from '../../../downloads/model/viewPrefs'
 import { PrefSwitchRow, SettingsPage, SettingsRow, SettingsSection, setPref, usePrefRaw, prefSyncKey } from '../../kit'
-import { useAssistantVisible } from '../../../../shell/useVisibleActivityEntries'
 
-/** `ui.show_sidebar_devices` 三态：未设置 = 登录或有其他设备（云 + 独立直连）时自动显示；开关显示有效值。 */
+/** `ui.show_sidebar_devices` 三态：未设置 = 有其他直连设备时自动显示；开关显示有效值。 */
 function SidebarDevicesRow() {
   const t = useT()
   const raw = usePrefRaw('ui.show_sidebar_devices')
-  const loggedIn = useAgent((snapshot) => snapshot.session !== null && snapshot.session !== undefined, false)
-  const hasOtherDevices = useAgent(
-    (snapshot) => mergeDevices(snapshot.cloudDevices, snapshot.linkedDevices, { cloud: true, local: true }).length > 0,
-    false,
-  )
-  const checked = typeof raw === 'boolean' ? raw : loggedIn || hasOtherDevices
+  const hasOtherDevices = useAgent((snapshot) => snapshot.linkedDevices.some((device) => !device.revoked), false)
+  const checked = typeof raw === 'boolean' ? raw : hasOtherDevices
   return (
     <SettingsRow title={t('showSidebarDevice')} description={t('showSidebarDeviceDesc')} compact syncKey={prefSyncKey('ui.show_sidebar_devices')}>
       <Switch checked={checked} onCheckedChange={(next) => setPref('ui.show_sidebar_devices', next)} aria-label={t('showSidebarDevice')} />
@@ -28,7 +22,6 @@ function SidebarDevicesRow() {
 
 export function GeneralSettings() {
   const t = useT()
-  const assistantVisible = useAssistantVisible()
   return (
     <SettingsPage title={t('settingsCatGeneral')} description={t('settingsCatGeneralDesc')}>
       <SettingsSection title={t('settingsGroupSystem')}>
@@ -46,8 +39,6 @@ export function GeneralSettings() {
       <SettingsSection title={t('activityBarSection')} subtitle={t('activityBarSectionDesc')}>
         <PrefSwitchRow prefKey="ui.show_activity_rss" fallback titleKey="showActivityRss" descKey="showActivityRssDesc" />
         <PrefSwitchRow prefKey="ui.show_activity_webhooks" fallback titleKey="showActivityWebhooks" descKey="showActivityWebhooksDesc" />
-        {assistantVisible ? <PrefSwitchRow prefKey="ui.show_activity_assistant" fallback titleKey="showActivityAssistant" descKey="showActivityAssistantDesc" /> : null}
-        <PrefSwitchRow prefKey="ui.show_activity_account" fallback titleKey="showActivityAccount" descKey="showActivityAccountDesc" />
       </SettingsSection>
     </SettingsPage>
   )

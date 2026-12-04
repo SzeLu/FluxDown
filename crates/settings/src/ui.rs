@@ -108,17 +108,6 @@ pub(crate) fn meta_text(cx: &App) -> Div {
         .text_color(tokens.colors.muted_foreground)
 }
 
-/// 分区 / 组标题文字（caption MEDIUM，三级文字色）。
-pub(crate) fn caption_heading(cx: &App) -> Div {
-    let theme = active_theme(cx);
-    let extended = theme.extended();
-    div()
-        .text_size(extended.caption.size)
-        .line_height(extended.caption.line_height)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(extended.colors.text_tertiary)
-}
-
 /// 设置分组标题（`typography.sm` SEMIBOLD，正文色）：比行标题更醒目，分出「组 > 行」层级。
 pub(crate) fn group_heading(cx: &App) -> Div {
     body_text(cx).font_weight(FontWeight::SEMIBOLD)
