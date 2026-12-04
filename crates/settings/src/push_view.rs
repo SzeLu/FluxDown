@@ -27,18 +27,10 @@ use crate::ui::{
 /// 宿主 / 页面内的窗口动作回调。
 pub type WindowAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// app 注入的宿主动作（跨能力的跳转由 app 装配，本 crate 不认识其他页面）。
-#[derive(Clone)]
-pub struct PushHost {
-    /// 打开账户页（登录 / 升级套餐都在那里）。
-    pub open_account: WindowAction,
-}
-
 /// 主窗口中的独立「推送通知」页面。
 pub struct PushView {
     store: Entity<SettingsStore>,
     translator: Entity<Translator>,
-    host: PushHost,
     /// 已锁定的标签；`None` = 尚未确定（云端开放且 daemon 快照到达后按默认规则确定一次，
     /// 之后只跟随用户选择）。
     tab: Option<PushTab>,
@@ -55,7 +47,6 @@ impl PushView {
     pub fn new(
         translator: Entity<Translator>,
         store: Entity<SettingsStore>,
-        host: PushHost,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&translator, |_, _, cx| cx.notify()).detach();
@@ -67,7 +58,6 @@ impl PushView {
         let mut this = Self {
             store,
             translator,
-            host,
             tab: None,
             user_chose: false,
             catalog_requested: false,
@@ -227,7 +217,6 @@ impl Render for PushView {
                 &CloudPage {
                     store: &self.store,
                     translator: &translator,
-                    host: &self.host,
                 },
                 window,
                 cx,
@@ -237,7 +226,6 @@ impl Render for PushView {
                     store: &self.store,
                     translator: &translator,
                     open_update_prompt: None,
-                    open_account: None,
                 };
                 // 云端关闭时没有可切换的目标，空态不显示「改用云端推送」。
                 let try_cloud: Option<WindowAction> = show_try_cloud(cloud_on).then(|| {

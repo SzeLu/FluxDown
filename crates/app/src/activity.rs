@@ -36,18 +36,16 @@ pub(crate) enum ActivityEntry {
     Webhooks,
     DhtRadar,
     Assistant,
-    Account,
     Settings,
 }
 
 impl ActivityEntry {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Downloads,
         Self::Rss,
         Self::Webhooks,
         Self::DhtRadar,
         Self::Assistant,
-        Self::Account,
         Self::Settings,
     ];
 
@@ -59,7 +57,6 @@ impl ActivityEntry {
             Self::Webhooks => "activity-webhooks",
             Self::DhtRadar => "activity-dht-radar",
             Self::Assistant => "activity-assistant",
-            Self::Account => "activity-account",
             Self::Settings => "activity-settings",
         }
     }
@@ -73,7 +70,6 @@ impl ActivityEntry {
             Self::Webhooks => WEBHOOKS_ID,
             Self::DhtRadar => DHT_RADAR_ID,
             Self::Assistant => "assistantPanel",
-            Self::Account => "account",
             Self::Settings => "settings",
         }
     }
@@ -86,7 +82,6 @@ impl ActivityEntry {
             Self::Webhooks => "pushNavTitle",
             Self::DhtRadar => "dhtRadarTitle",
             Self::Assistant => "assistantNavTitle",
-            Self::Account => "settingsCatAccount",
             Self::Settings => fluxdown_ui_i18n::keys::SETTINGS,
         }
     }
@@ -98,7 +93,7 @@ impl ActivityEntry {
             Self::Rss => Some(RSS_ROUTE),
             Self::Webhooks => Some(WEBHOOKS_ROUTE),
             Self::DhtRadar => Some(DHT_RADAR_ROUTE),
-            Self::Assistant | Self::Account | Self::Settings => None,
+            Self::Assistant | Self::Settings => None,
         }
     }
 
@@ -125,11 +120,6 @@ impl ActivityEntry {
                 pref_key: "ui.show_activity_assistant",
                 title_key: "showActivityAssistant",
                 desc_key: "showActivityAssistantDesc",
-            }),
-            Self::Account => Some(ActivityBarToggle {
-                pref_key: "ui.show_activity_account",
-                title_key: "showActivityAccount",
-                desc_key: "showActivityAccountDesc",
             }),
         }
     }
@@ -183,18 +173,6 @@ pub(crate) fn apply_visibility(
             && (entry != ActivityEntry::Assistant || assistant_visible);
         shell.set_entry_visible(entry.button_id(), visible, cx);
     }
-}
-
-/// 活动栏账户按钮 / 命令面板：打开设置窗口并定位到账户页（登录、资料与套餐都在这里）。
-pub(crate) fn open_account(cx: &mut App) {
-    crate::windows::settings::reveal(
-        cx,
-        fluxdown_ui_settings::SettingsTarget {
-            page: "account",
-            tab: "",
-            row: None,
-        },
-    );
 }
 
 /// 状态栏 AI 助手按钮之外的入口（命令面板）：主窗口到前台并开关右侧 AI 助手面板。

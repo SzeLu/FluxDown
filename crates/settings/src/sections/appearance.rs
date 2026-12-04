@@ -28,8 +28,7 @@ use gpui_component::{
     v_flex,
 };
 
-use super::{SectionContext, cloud_theme_dialog, cloud_theme_share};
-use crate::push_view::WindowAction;
+use super::SectionContext;
 use crate::store::SettingsStore;
 use crate::theme_library::{
     self, ImportError, ParsedImport, delete_theme, diagnostic_counts, export_document,
@@ -178,8 +177,6 @@ fn theme_cards_field(ctx: &SectionContext) -> Control {
     let dark_label = ctx.t("themeDarkTheme");
     let light_label = ctx.t("themeLightTheme");
     let delete_label = ctx.t("delete");
-    let share_label = ctx.t("themeCloudShare");
-    let open_account = ctx.open_account.clone();
     let labels: Vec<(BuiltinThemeId, SharedString)> = BuiltinThemeId::ALL
         .into_iter()
         .map(|id| (id, ctx.t(id.label_key())))
@@ -232,11 +229,6 @@ fn theme_cards_field(ctx: &SectionContext) -> Control {
                     let delete_store = store.clone();
                     let delete_id = theme.id.clone();
                     let delete_translator = translator.clone();
-                    let share_store = store.clone();
-                    let share_id = theme.id.clone();
-                    let share_name = theme.name.clone();
-                    let share_translator = translator.clone();
-                    let share_open_account = open_account.clone();
                     theme_card(
                         ThemeCard {
                             element_id: SharedString::from(format!(
@@ -253,20 +245,6 @@ fn theme_cards_field(ctx: &SectionContext) -> Control {
                         card_width,
                         move |cx| select_theme(selection.clone(), &select_store, cx),
                         CardActions {
-                            share: Some(CardAction {
-                                label: share_label.clone(),
-                                on_click: Box::new(move |window, cx| {
-                                    cloud_theme_share::start(
-                                        share_id.clone(),
-                                        share_name.clone(),
-                                        share_store.clone(),
-                                        share_translator.clone(),
-                                        share_open_account.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            }),
                             delete: Some(CardAction {
                                 label: delete_label.clone(),
                                 on_click: Box::new(move |window, cx| {
@@ -295,13 +273,7 @@ fn theme_cards_field(ctx: &SectionContext) -> Control {
                         .children(builtin_cards)
                         .children(custom_cards),
                 )
-                .child(theme_actions(
-                    &store,
-                    &translator,
-                    open_account.clone(),
-                    disabled,
-                    cx,
-                ))
+                .child(theme_actions(&store, &translator, disabled, cx))
                 .into_any_element()
         },
     )
@@ -365,16 +337,15 @@ struct ThemeCard {
 
 type WindowHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
-/// 卡片右下角的一个图标操作（分享 / 删除）：提示文案 + 点击回调。
+/// 卡片右下角的一个图标操作（删除）：提示文案 + 点击回调。
 struct CardAction {
     label: SharedString,
     on_click: WindowHandler,
 }
 
-/// 自定义主题卡片的操作；内置主题卡片没有任何操作（不可分享、不可删除）。
+/// 自定义主题卡片的操作；内置主题卡片没有任何操作（不可删除）。
 #[derive(Default)]
 struct CardActions {
-    share: Option<CardAction>,
     delete: Option<CardAction>,
 }
 
@@ -413,10 +384,7 @@ fn theme_card(
             })
             .child(Icon::new(icon).size(check_size))
     };
-    let CardActions { share, delete } = actions;
-    let share_button = share
-        .filter(|_| !disabled)
-        .map(|share| action_button("share", FluxIcon::CloudUpload, colors.foreground, share));
+    let CardActions { delete } = actions;
     let delete_button = delete
         .filter(|_| !disabled)
         .map(|delete| action_button("delete", FluxIcon::X, colors.destructive, delete));
@@ -463,7 +431,6 @@ fn theme_card(
                                     .text_color(colors.primary),
                             )
                         })
-                        .children(share_button)
                         .children(delete_button),
                 ),
         )
@@ -528,7 +495,6 @@ pub(super) fn theme_preview(
 fn theme_actions(
     store: &Entity<SettingsStore>,
     translator: &Translator,
-    open_account: Option<WindowAction>,
     disabled: bool,
     cx: &App,
 ) -> impl gpui::IntoElement {
@@ -582,28 +548,6 @@ fn theme_actions(
                             ))
                         })
                 }),
-        )
-        .child(
-            row_button(
-                "appearance-theme-cloud",
-                translator.text("themeMore").to_owned(),
-                ButtonVariant::Secondary,
-                cx,
-            )
-            .disabled(disabled)
-            .on_click({
-                let store = store.clone();
-                let translator = translator.clone();
-                move |_, window, cx| {
-                    cloud_theme_dialog::open(
-                        store.clone(),
-                        translator.clone(),
-                        open_account.clone(),
-                        window,
-                        cx,
-                    )
-                }
-            }),
         )
         .child({
             let url = theme_builder_url(translator.locale());

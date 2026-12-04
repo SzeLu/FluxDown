@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use fluxdown_ui_account::AccountAssets;
 use fluxdown_ui_components::ComponentAssets;
 use fluxdown_ui_downloads::FlagAssets;
 use fluxdown_ui_icon_pack::IconPackAssets;
@@ -22,9 +21,6 @@ impl AssetSource for DesktopAssets {
         if let Some(asset) = RssAssets.load(path)? {
             return Ok(Some(asset));
         }
-        if let Some(asset) = AccountAssets.load(path)? {
-            return Ok(Some(asset));
-        }
         if let Some(asset) = FlagAssets.load(path)? {
             return Ok(Some(asset));
         }
@@ -39,7 +35,6 @@ impl AssetSource for DesktopAssets {
         assets.extend(ShellAssets.list(path)?);
         assets.extend(ComponentAssets.list(path)?);
         assets.extend(RssAssets.list(path)?);
-        assets.extend(AccountAssets.list(path)?);
         assets.extend(FlagAssets.list(path)?);
         assets.extend(IconPackAssets.list(path)?);
         Ok(assets)
@@ -48,7 +43,6 @@ impl AssetSource for DesktopAssets {
 
 #[cfg(test)]
 mod tests {
-    use fluxdown_ui_account::{CLOUD_ICON_PATH, CROWN_ICON_PATH};
     use fluxdown_ui_components::FluxIcon;
     use fluxdown_ui_rss::RSS_ICON_PATH;
     use fluxdown_ui_shell::APP_LOGO_PATH;
@@ -61,8 +55,6 @@ mod tests {
         let assets = DesktopAssets;
         assert!(assets.load(APP_LOGO_PATH)?.is_some());
         assert!(assets.load(RSS_ICON_PATH)?.is_some());
-        assert!(assets.load(CROWN_ICON_PATH)?.is_some());
-        assert!(assets.load(CLOUD_ICON_PATH)?.is_some());
         assert!(assets.load(FluxIcon::FilePlay.asset_path())?.is_some());
         assert!(assets.load("icons/window-close.svg")?.is_some());
         let lucide = fluxdown_ui_icon_pack::builtin_pack("lucide").expect("builtin lucide");

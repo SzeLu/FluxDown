@@ -313,12 +313,6 @@ fn commands(labels: &Labels, cx: &App) -> Vec<PaletteItem> {
                     ));
                 }
             }
-            ActivityEntry::Account => items.push(labels.command(
-                "cmd.open_account",
-                label_key,
-                FluxIcon::User,
-                |_, cx| crate::activity::open_account(cx),
-            )),
             ActivityEntry::Settings => items.push(labels.command(
                 "cmd.open_settings",
                 label_key,
@@ -376,14 +370,7 @@ fn settings_items(labels: &Labels, cx: &mut App) -> Vec<PaletteItem> {
     let desktop = Desktop::global(cx);
     let translator = desktop.translator.clone();
     let store = desktop.settings_store.clone();
-    let referral_visible = desktop.referral_visibility.read(cx).visible();
-    let entries = search_index(
-        &translator,
-        &store,
-        &crate::activity::toggles(cx),
-        referral_visible,
-        cx,
-    );
+    let entries = search_index(&translator, &store, &crate::activity::toggles(cx), cx);
     let root = labels.title(fluxdown_ui_i18n::keys::SETTINGS);
     entries
         .into_iter()

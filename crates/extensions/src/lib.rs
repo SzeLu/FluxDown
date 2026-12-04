@@ -99,8 +99,6 @@ pub enum ExtensionsEvent {
         plugin: Box<fluxdown_protocol::PluginDto>,
         view: String,
     },
-    /// 打开账户页（专属插件区的登录入口；登录页由宿主决定）。
-    OpenAccount,
 }
 
 impl EventEmitter<ExtensionsEvent> for ExtensionsView {}

@@ -19,7 +19,7 @@ pub mod version_button;
 mod view;
 
 pub use port::{PortFuture, SettingsPort};
-pub use push_view::{PushHost, PushView, WindowAction};
+pub use push_view::{PushView, WindowAction};
 pub use search::{SettingsSearchEntry, SettingsTarget, search_index};
 pub use shortcut_display::{shortcut_label, shortcut_recording};
 pub use store::{SettingsError, SettingsErrorKind, SettingsStore};
@@ -30,9 +30,7 @@ pub use update_prompt::{
 pub use version_button::{
     VERSION_WIDGET_ID, VERSION_WIDGET_LABEL_KEY, VersionButton, VersionHost, VersionHostAction,
 };
-pub use view::{
-    ActivityBarToggle, SettingsContentSlots, SettingsView, SlotVisibility, VisibleSlot,
-};
+pub use view::{ActivityBarToggle, SettingsContentSlots, SettingsView};
 
 /// 打开分类编辑对话框（`id = None` 新建；未知 id 视为新建）。供 app 把下载侧栏的
 /// 「编辑分类」接到设置能力，而不让下载 crate 依赖设置 crate。

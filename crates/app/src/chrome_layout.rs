@@ -34,8 +34,6 @@ pub(crate) fn catalog() -> Vec<ChromeItemSpec> {
             | ActivityEntry::DhtRadar => (ChromeZone::RailTop, ChromeFamilies::ALL),
             // AI 助手开关默认紧挨版本号左侧，在下方 `assistant` 处按序登记。
             ActivityEntry::Assistant => return None,
-            // 账户头像是固定 32px 的自绘视图，高于状态栏。
-            ActivityEntry::Account => (ChromeZone::RailBottom, ChromeFamilies::RAIL_TITLE),
             ActivityEntry::Settings => (ChromeZone::RailBottom, ChromeFamilies::ALL),
         };
         let spec = ChromeItemSpec::new(entry.layout_id(), zone, families);
@@ -44,8 +42,7 @@ pub(crate) fn catalog() -> Vec<ChromeItemSpec> {
             ActivityEntry::Rss
             | ActivityEntry::Webhooks
             | ActivityEntry::DhtRadar
-            | ActivityEntry::Assistant
-            | ActivityEntry::Account => spec,
+            | ActivityEntry::Assistant => spec,
         })
     });
     let widgets = DownloadWidget::ALL.into_iter().map(|widget| {

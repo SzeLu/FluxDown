@@ -108,23 +108,13 @@ impl AssistantView {
 
     fn render_main(&self, cx: &Context<Self>) -> AnyElement {
         match self.gate() {
-            Gate::SignedOut => {
-                let action = Button::new("assistant-sign-in")
-                    .primary()
-                    .label(self.t("assistantSignIn", cx))
-                    .control(cx)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        (this.host.open_account)(window, cx);
-                    }))
-                    .into_any_element();
-                self.render_notice(
-                    FluxIcon::User,
-                    "assistantSignedOutTitle",
-                    "assistantSignedOutDesc",
-                    vec![action],
-                    cx,
-                )
-            }
+            Gate::SignedOut => self.render_notice(
+                FluxIcon::User,
+                "assistantSignedOutTitle",
+                "assistantSignedOutDesc",
+                Vec::new(),
+                cx,
+            ),
             Gate::Loading => self.render_loading(cx),
             Gate::NotOpen => {
                 // 说明页提到文档与常见问题：给一个直达官网文档的按钮。

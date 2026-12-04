@@ -2,12 +2,11 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use fluxdown_ui_account::AccountRailButton;
 use fluxdown_ui_assistant::{AssistantHost, AssistantView};
 use fluxdown_ui_components::FluxIcon;
 use fluxdown_ui_downloads::{DownloadHostActions, DownloadView};
 use fluxdown_ui_rss::RssView;
-use fluxdown_ui_settings::{PushHost, PushView, VersionButton, VersionHost};
+use fluxdown_ui_settings::{PushView, VersionButton, VersionHost};
 use fluxdown_ui_shell::{
     ChromeEditingChanged, ShellAction, ShellChrome, ShellRoute, ShellSidePanel, ShellView,
     main_window_options,
@@ -65,23 +64,13 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
                 translator.clone(),
                 assistant_port,
                 AssistantHost {
-                    open_account: Rc::new(|_, cx| activity::open_account(cx)),
-                    open_plan_purchase: Rc::new(crate::account_host::open_plan_purchase_dialog),
+                    open_plan_purchase: Rc::new(|_, cx| cx.open_url("https://fluxdown.cn/pricing")),
                 },
                 window,
                 cx,
             )
         });
-        let push = cx.new(|cx| {
-            PushView::new(
-                translator.clone(),
-                settings_store.clone(),
-                PushHost {
-                    open_account: Rc::new(|_, cx| activity::open_account(cx)),
-                },
-                cx,
-            )
-        });
+        let push = cx.new(|cx| PushView::new(translator.clone(), settings_store.clone(), cx));
         let dht_radar_client = crate::windows::dht_radar::client(cx);
         let dht_radar_translator = translator.read(cx).clone();
         let dht_radar = cx.new(|cx| {
@@ -168,22 +157,6 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
                     )
                     .optional(optional),
                 ),
-                ActivityEntry::Account => {
-                    let host = Desktop::global(cx).account_host.clone();
-                    let button = cx.new(|cx| {
-                        AccountRailButton::new(
-                            host,
-                            ShellView::ACTION_BUTTON_SIZE,
-                            |_, cx| activity::open_account(cx),
-                            cx,
-                        )
-                    });
-                    actions.push(
-                        ShellAction::view(button_id, entry.label_key(), button.into())
-                            .layout_id(entry.layout_id())
-                            .optional(optional),
-                    );
-                }
                 ActivityEntry::Settings => actions.push(
                     ShellAction::new(
                         button_id,
@@ -291,9 +264,9 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
                 open_queue_manager: Some(Rc::new(|_, cx| {
                     crate::windows::queue_manager::open(cx);
                 })),
-                open_add_device: Some(Rc::new(crate::account_host::open_add_device_dialog)),
-                rename_linked_device: Some(Rc::new(crate::account_host::open_link_rename_dialog)),
-                unpair_linked_device: Some(Rc::new(crate::account_host::confirm_link_unpair)),
+                open_add_device: None,
+                rename_linked_device: None,
+                unpair_linked_device: None,
                 open_file_conflicts: Some(Rc::new(|window, cx| {
                     crate::windows::file_conflict::open_from_window(window, cx);
                 })),
@@ -337,8 +310,7 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
         root
     });
     if handle.is_some() {
-        // 启动前就已存在的入站配对请求、窗口尚未就绪时跳过的插件熔断提示：窗口就绪后补弹。
-        cx.defer(crate::account_host::replay_pending);
+        // 启动前就已存在的插件熔断提示等：窗口就绪后补弹。
         cx.defer(crate::plugin_notices::replay_pending);
         cx.defer(crate::update_notices::replay_pending);
         cx.defer(crate::service_notices::replay_pending);

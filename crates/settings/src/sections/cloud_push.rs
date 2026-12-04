@@ -12,7 +12,7 @@ use fluxdown_protocol::{
 };
 use fluxdown_ui_components::toast;
 use fluxdown_ui_components::{
-    ButtonVariant, ControlExt as _, DialogIntent, FluxIcon, IconControlExt as _, button, card,
+    ButtonVariant, ControlExt as _, DialogIntent, FluxIcon, IconControlExt as _, card,
     color_transition, dialog_footer, dialog_title, loading_button, tabular_numbers,
 };
 use fluxdown_ui_i18n::Translator;
@@ -43,7 +43,6 @@ use crate::model::cloud_notify::{
     monthly_meter, privacy_field_keys, recipient_summary, reset_display, short_time,
     show_channel_subtitle, shows_retry,
 };
-use crate::push_view::PushHost;
 use crate::store::{SettingsStore, rpc_error_text};
 use crate::ui::{
     body_text, caption_heading, empty_state, meta_text, row_button, row_loading_button,
@@ -63,7 +62,6 @@ const TESTING_ALL_KEY: &str = "cloud_test_all";
 pub(crate) struct CloudPage<'a> {
     pub store: &'a Entity<SettingsStore>,
     pub translator: &'a Translator,
-    pub host: &'a PushHost,
 }
 
 fn t(translator: &Translator, key: &str) -> SharedString {
@@ -342,7 +340,6 @@ fn signed_out_strip(page: &CloudPage, cx: &mut App) -> Div {
     let theme = active_theme(cx);
     let tokens = theme.tokens().clone();
     let translator = page.translator;
-    let open_account = page.host.open_account.clone();
     card(cx)
         .w_full()
         .flex()
@@ -381,16 +378,6 @@ fn signed_out_strip(page: &CloudPage, cx: &mut App) -> Div {
                         )
                         .child(meta_text(cx).child(t(translator, "cloudNotifySignedOutDesc"))),
                 ),
-        )
-        .child(
-            button(
-                "cloud-sign-in",
-                t(translator, "cloudNotifySignIn"),
-                ButtonVariant::Primary,
-                cx,
-            )
-            .flex_shrink_0()
-            .on_click(move |_, window, cx| open_account(window, cx)),
         )
 }
 
@@ -443,17 +430,6 @@ fn usage_block(page: &CloudPage, state: &CloudNotifyStateDto, cx: &mut App) -> D
     let translator = page.translator;
     let width = theme.text_extent(USAGE_BLOCK_WIDTH);
     let block = v_flex().flex_none().w(width).gap(tokens.spacing.sm);
-    let open_account = page.host.open_account.clone();
-    let upgrade = move |cx: &App| {
-        let open_account = open_account.clone();
-        row_button(
-            "cloud-upgrade",
-            t(translator, "cloudNotifyUpgrade"),
-            ButtonVariant::Link,
-            cx,
-        )
-        .on_click(move |_, window, cx| open_account(window, cx))
-    };
 
     let Some(overview) = &state.overview else {
         if overview_failed(state) {
@@ -477,8 +453,7 @@ fn usage_block(page: &CloudPage, state: &CloudNotifyStateDto, cx: &mut App) -> D
                     meta_text(cx)
                         .text_color(theme.extended().colors.warning)
                         .child(t(translator, "cloudNotifyPlanDisabled")),
-                )
-                .child(upgrade(cx)),
+                ),
         );
     }
     let unlimited = translator.text("cloudNotifyUsageUnlimited").to_owned();
@@ -529,8 +504,7 @@ fn usage_block(page: &CloudPage, state: &CloudNotifyStateDto, cx: &mut App) -> D
                             "cloudNotifyQuotaExhausted",
                             &[("time", &short_time(reset_at))],
                         ))),
-                )
-                .child(upgrade(cx)),
+                ),
         );
     }
     block

@@ -1840,15 +1840,6 @@ impl SettingsPage {
         self
     }
 
-    /// 注入视图的 Tab 改为占满内容区高度、由视图自管滚动（固定头部 + 局部滚动）。
-    #[must_use]
-    pub(crate) fn fill_height(mut self) -> Self {
-        for tab in &mut self.tabs {
-            tab.fill = tab.view.is_some();
-        }
-        self
-    }
-
     /// 指定子 Tab 是否占满内容区高度（未知 id 按首个 Tab）。
     pub(crate) fn tab_fills_height(&self, tab_id: &str) -> bool {
         self.tabs
