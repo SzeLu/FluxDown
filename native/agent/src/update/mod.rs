@@ -1,9 +1,7 @@
 //! 应用内更新：检查 → 后台下载并校验 → 一键安装并重启。
 //!
-//! `UpdateService` 独占 `UpdateStatusDto`，经宿主发布（相同状态去重，下载进度节流）：
-//! 桌面 / headless agent 发 `AgentEvent::UpdateChanged` 并在本进程替换程序文件；
-//! 委托模式（[`UpdateService::delegated`]）把状态与安装请求交给 [`UpdateDelegate`]，
-//! 由宿主经系统安装器完成安装。状态迁移：
+//! `UpdateService` 独占 `UpdateStatusDto`，经事件总线发布（相同状态去重，下载进度节流）：
+//! 桌面 / headless agent 发 `AgentEvent::UpdateChanged` 并在本进程替换程序文件。状态迁移：
 //!
 //! ```text
 //! Idle/UpToDate/Available/Failed --check--> Checking --> UpToDate | Available | Failed(Network)
@@ -77,41 +75,10 @@ pub struct UpdateParts {
     pub request_restart: Box<dyn Fn() + Send + Sync>,
 }
 
-/// 由宿主语言安装更新的宿主。
-pub trait UpdateDelegate: Send + Sync + 'static {
-    /// 状态变化（已去重、下载进度已节流）。在服务内部锁内调用：实现必须立即返回，
-    /// 不得阻塞或回调 `UpdateService`。
-    fn status_changed(&self, status: &UpdateStatusDto);
-    /// 已校验的安装包就绪且用户已确认安装：宿主发起系统安装。失败 / 取消经
-    /// [`UpdateService::install_failed`] 回报；成功时系统替换应用并结束进程。
-    fn install_package(&self, package: &Path, version: &str);
-}
-
-/// 构造 [`UpdateService::delegated`] 所需的依赖。
-pub struct DelegatedParts {
-    /// 应用私有目录；更新包落在其 `updates/` 下。
-    pub data_dir: PathBuf,
-    /// 已安装的应用版本（Android `versionName`）。
-    pub current_version: String,
-    pub target: InstallTarget,
-    pub delegate: Arc<dyn UpdateDelegate>,
-    /// 请求的 User-Agent 产品名（如 `fluxdown-android`）。
-    pub user_agent_product: &'static str,
-    /// 宿主自身下载的统一出口；本机主机未运行时退回系统默认网络。
-    pub egress: Egress,
-    /// 更新包请求附带的会员凭据；本机主机未运行时没有。
-    pub member: MemberCredentials,
-}
-
-/// 状态发布与安装执行的宿主差异。
-enum Host {
-    /// 桌面 / headless agent：状态进事件总线，安装在本进程替换程序文件后重启。
-    Agent {
-        events: AgentEventHub,
-        request_restart: Box<dyn Fn() + Send + Sync>,
-    },
-    /// 宿主语言执行安装（Android：交给安装程序）。
-    Delegated(Arc<dyn UpdateDelegate>),
+/// 状态发布与安装执行的宿主设施（桌面 / headless）。
+struct Host {
+    events: AgentEventHub,
+    request_restart: Box<dyn Fn() + Send + Sync>,
 }
 
 /// 可安装的更新候选。
@@ -243,35 +210,9 @@ impl UpdateService {
         })
     }
 
-    /// 宿主语言安装的应用：检查 / 下载 / 校验与桌面同一状态机，
-    /// 安装交给 [`UpdateDelegate::install_package`]。不可解析的版本（开发构建）只能手动升级。
-    #[must_use]
-    pub fn delegated(parts: DelegatedParts) -> Self {
-        Self::delegated_with(parts, Endpoint::resolve())
-    }
-
-    fn delegated_with(parts: DelegatedParts, endpoint: Endpoint) -> Self {
-        let mut target = parts.target;
-        if target.manual_reason.is_none()
-            && is_newer(&parts.current_version, &parts.current_version).is_err()
-        {
-            target.manual_reason = Some(UpdateManualReason::UnofficialBuild);
-        }
-        Self::build(
-            Host::Delegated(parts.delegate),
-            &parts.data_dir,
-            target,
-            &parts.current_version,
-            endpoint,
-            parts.user_agent_product,
-            parts.egress,
-            parts.member,
-        )
-    }
-
     fn with_version(parts: UpdateParts, current_version: &str, endpoint: Endpoint) -> Self {
         Self::build(
-            Host::Agent {
+            Host {
                 events: parts.events,
                 request_restart: parts.request_restart,
             },
@@ -372,12 +313,9 @@ impl UpdateService {
     fn commit(&self, core: &mut Core) {
         if core.status != core.published {
             core.published = core.status.clone();
-            match &self.host {
-                Host::Agent { events, .. } => {
-                    events.publish(AgentEvent::UpdateChanged(core.status.clone()));
-                }
-                Host::Delegated(delegate) => delegate.status_changed(&core.status),
-            }
+            self.host
+                .events
+                .publish(AgentEvent::UpdateChanged(core.status.clone()));
         }
     }
 
@@ -904,95 +842,49 @@ impl UpdateService {
     ) {
         let dir = self.version_dir(&candidate.version);
         let package = dir.join(&candidate.asset_name);
-        match &self.host {
-            Host::Agent {
-                request_restart, ..
-            } => {
-                let work_dir = dir.join("staging");
-                if let Err(error) = self.prepare_install(&candidate, Some(&work_dir)).await {
-                    self.fail(UpdateFailure::Storage, format!("{error:#}"));
-                    return;
-                }
-                if let Some(automatic) = &automatic
-                    && (automatic.cancel.is_cancelled()
-                        || !self.silent_update_allowed(&automatic.shell))
-                {
-                    self.remove_pending().await;
-                    self.mutate(|core| core.status.phase = UpdatePhase::Ready);
-                    return;
-                }
-                match install::apply(&self.target, &package, &work_dir).await {
-                    Ok(plan) => {
-                        let plan = if let Some(automatic) = automatic {
-                            // The portable worker already holds the startup gate. If
-                            // staging raced with new activity, drop its commit pipe
-                            // and retry on a later idle tick rather than block launches.
-                            if self.target.kind
-                                == fluxdown_protocol::UpdateInstallKind::WindowsPortable
-                            {
-                                if automatic.cancel.is_cancelled()
-                                    || !self.background_idle(&automatic.shell)
-                                {
-                                    drop(plan);
-                                    self.remove_pending().await;
-                                    self.mutate(|core| core.status.phase = UpdatePhase::Ready);
-                                    return;
-                                }
-                            } else if !automatic.wait_for_idle(&self).await {
-                                return;
-                            }
-                            plan.in_background(automatic.restart)
-                        } else {
-                            plan
-                        };
-                        restart::schedule(plan);
-                        request_restart();
-                    }
-                    Err(error) => {
-                        tracing::warn!(error = %error, "update install failed");
-                        self.remove_pending().await;
-                        self.fail(error.failure(), format!("{error:#}"));
-                    }
-                }
-            }
-            Host::Delegated(delegate) => {
-                if let Err(error) = self.prepare_install(&candidate, None).await {
-                    self.fail(UpdateFailure::Storage, format!("{error:#}"));
-                    return;
-                }
-                delegate.install_package(&package, &candidate.version);
-            }
+        let work_dir = dir.join("staging");
+        if let Err(error) = self.prepare_install(&candidate, Some(&work_dir)).await {
+            self.fail(UpdateFailure::Storage, format!("{error:#}"));
+            return;
         }
-    }
-
-    /// 委托宿主回报安装失败或用户取消；`Installing` 之外的回报忽略。校验类失败（签名 /
-    /// 包名 / 版本不符）同时丢弃该版本的安装包，重试时重新下载而不是复用同一个坏包。
-    pub async fn install_failed(&self, failure: UpdateFailure, detail: String) -> UpdateStatusDto {
-        let version = {
-            let core = self.lock();
-            if core.status.phase != UpdatePhase::Installing {
-                return core.status.clone();
-            }
-            core.candidate
-                .as_ref()
-                .map(|candidate| candidate.version.clone())
-        };
-        tracing::warn!(?failure, detail = %detail, "update install failed");
-        self.remove_pending().await;
-        if failure == UpdateFailure::Verify
-            && let Some(version) = version
+        if let Some(automatic) = &automatic
+            && (automatic.cancel.is_cancelled() || !self.silent_update_allowed(&automatic.shell))
         {
-            let dir = self.version_dir(&version);
-            match tokio::fs::remove_dir_all(&dir).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    tracing::debug!(error = %error, path = %dir.display(), "cannot remove rejected update package");
-                }
+            self.remove_pending().await;
+            self.mutate(|core| core.status.phase = UpdatePhase::Ready);
+            return;
+        }
+        match install::apply(&self.target, &package, &work_dir).await {
+            Ok(plan) => {
+                let plan = if let Some(automatic) = automatic {
+                    // The portable worker already holds the startup gate. If
+                    // staging raced with new activity, drop its commit pipe
+                    // and retry on a later idle tick rather than block launches.
+                    if self.target.kind == fluxdown_protocol::UpdateInstallKind::WindowsPortable {
+                        if automatic.cancel.is_cancelled()
+                            || !self.background_idle(&automatic.shell)
+                        {
+                            drop(plan);
+                            self.remove_pending().await;
+                            self.mutate(|core| core.status.phase = UpdatePhase::Ready);
+                            return;
+                        }
+                    } else if !automatic.wait_for_idle(&self).await {
+                        return;
+                    }
+                    plan.in_background(automatic.restart)
+                } else {
+                    plan
+                };
+                restart::schedule(plan);
+                (self.host.request_restart)();
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "update install failed");
+                self.remove_pending().await;
+                self.fail(error.failure(), format!("{error:#}"));
             }
         }
-        self.fail(failure, detail);
-        self.status()
     }
 
     /// 写 `pending.json`；`work_dir` 给出时重建空的暂存目录。
@@ -1135,12 +1027,9 @@ impl UpdateService {
     }
 
     fn pref(&self, key: &str) -> Option<serde_json::Value> {
-        match &self.host {
-            Host::Agent { events, .. } => {
-                events.inspect(|snapshot| snapshot.preferences.values.get(key).cloned())
-            }
-            Host::Delegated(_) => None,
-        }
+        self.host
+            .events
+            .inspect(|snapshot| snapshot.preferences.values.get(key).cloned())
     }
 
     async fn periodic(self: &Arc<Self>, cancel: CancellationToken) {
@@ -1311,150 +1200,43 @@ mod tests {
     }
 
     fn events(service: &UpdateService) -> &AgentEventHub {
-        match &service.host {
-            Host::Agent { events, .. } => events,
-            Host::Delegated(_) => unreachable!("agent host expected"),
+        &service.host.events
+    }
+
+    async fn wait_phase(service: &UpdateService, phase: UpdatePhase) -> UpdateStatusDto {
+        for _ in 0..200 {
+            let status = service.status();
+            if status.phase == phase {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        panic!("phase {phase:?} not reached: {:?}", service.status());
     }
 
-    #[derive(Default)]
-    struct RecordingDelegate {
-        statuses: Mutex<Vec<UpdateStatusDto>>,
-        installs: Mutex<Vec<(PathBuf, String)>>,
-    }
-
-    impl UpdateDelegate for RecordingDelegate {
-        fn status_changed(&self, status: &UpdateStatusDto) {
-            self.statuses.lock().unwrap().push(status.clone());
-        }
-
-        fn install_package(&self, package: &Path, version: &str) {
-            self.installs
-                .lock()
-                .unwrap()
-                .push((package.to_path_buf(), version.to_owned()));
-        }
-    }
-
-    const APK: &[u8] = b"fake apk bytes";
-
-    /// 官网形状的移动端发布：`mobile.assets` 只有 arm64 分包，`SHA256SUMS-mobile.txt` 带其校验和。
-    async fn mobile_site(version: &'static str) -> String {
-        mobile_site_live(Arc::new(Mutex::new(version)), Arc::default()).await
-    }
-
-    fn mobile_apk(version: &str) -> String {
-        format!("FluxDown-{version}-android-arm64-v8a.apk")
-    }
-
-    /// 同上，发布版本可在测试中途更换（模拟常驻期间出了新版）；`authorizations` 记下每次安装包请求的
-    /// `Authorization` 头（没带记空串）。
-    async fn mobile_site_live(
-        version: Arc<Mutex<&'static str>>,
-        authorizations: Arc<Mutex<Vec<String>>>,
-    ) -> String {
-        use sha2::Digest;
-        let digest = hex::encode(sha2::Sha256::digest(APK));
-        let release_version = version.clone();
-        let app = Router::new()
-            .route(
-                "/api/release",
-                get(move || {
-                    let version = *release_version.lock().unwrap();
-                    let apk = mobile_apk(version);
-                    async move {
-                        axum::Json(serde_json::json!({
-                            "version": "9.9.9",
-                            "assets": {},
-                            "mobile": {
-                                "version": version,
-                                "tag": format!("v{version}"),
-                                "assets": {
-                                    "android_arm64": { "name": apk, "size": APK.len(), "download_url": format!("/api/download/{apk}") },
-                                    "android_universal": null
-                                }
-                            }
-                        }))
-                    }
-                }),
-            )
-            .route(
-                "/api/changelog",
-                get(|| async { axum::Json(serde_json::json!({ "releases": [] })) }),
-            )
-            .route(
-                "/api/download/{name}",
-                get(
-                    move |axum::extract::Path(name): axum::extract::Path<String>,
-                          headers: axum::http::HeaderMap| {
-                        let apk = mobile_apk(*version.lock().unwrap());
-                        let sums = format!("{digest}  {apk}\n");
-                        if name == apk {
-                            let authorization = headers
-                                .get(axum::http::header::AUTHORIZATION)
-                                .and_then(|value| value.to_str().ok())
-                                .unwrap_or_default()
-                                .to_owned();
-                            authorizations.lock().unwrap().push(authorization);
-                        }
-                        async move {
-                            if name == "SHA256SUMS-mobile.txt" {
-                                Ok(sums.into_bytes())
-                            } else if name == apk {
-                                Ok(APK.to_vec())
-                            } else {
-                                Err(axum::http::StatusCode::NOT_FOUND)
-                            }
-                        }
-                    },
-                ),
-            );
-        serve(app).await
-    }
-
-    /// 常驻不重启：已就绪的包不能挡住后续发布；同版本 / 检查失败保留就绪包。
-    #[tokio::test]
-    async fn ready_package_is_superseded_only_by_newer_release() {
-        let dir = temp_dir();
-        let version = Arc::new(Mutex::new("2.0.0"));
-        let base = mobile_site_live(version.clone(), Arc::default()).await;
-        let (service, _delegate) = delegated(
-            &dir,
-            "1.0.0",
-            Endpoint::with_bases(&[&base], true, FALLBACK_STAGGER),
-            &["arm64-v8a"],
-        );
-        service.check("stable").await.unwrap();
-        service.download().await.unwrap();
-        wait_phase(&service, UpdatePhase::Ready).await;
-
-        let status = service.check("stable").await.unwrap();
-        assert_eq!(status.phase, UpdatePhase::Ready, "same version keeps ready");
-        assert_eq!(status.latest_version, "2.0.0");
-
-        *version.lock().unwrap() = "2.1.0";
-        let status = service.check("stable").await.unwrap();
-        assert_eq!(status.phase, UpdatePhase::Available);
-        assert_eq!(status.latest_version, "2.1.0");
-        assert_eq!(status.asset_name, mobile_apk("2.1.0"));
-        service.download().await.unwrap();
-        wait_phase(&service, UpdatePhase::Ready).await;
-        let updates = dir.join("updates");
-        assert!(updates.join("2.1.0").join(mobile_apk("2.1.0")).exists());
-        assert!(!updates.join("2.0.0").exists(), "superseded package pruned");
-
-        // 已就绪时站点不可达：保留就绪包，不翻 Failed。
-        let (offline, _delegate) = delegated(
-            &dir,
-            "1.0.0",
-            Endpoint::with_bases(&[&dead_base().await], true, FALLBACK_STAGGER),
-            &["arm64-v8a"],
-        );
-        offline.lock().status = service.status();
-        let status = offline.check("stable").await.unwrap();
-        assert_eq!(status.phase, UpdatePhase::Ready);
-        assert_eq!(status.latest_version, "2.1.0");
-        std::fs::remove_dir_all(dir).unwrap();
+    #[allow(clippy::too_many_arguments)]
+    fn service_with(
+        dir: &Path,
+        current: &str,
+        endpoint: Endpoint,
+        egress: Egress,
+        member: MemberCredentials,
+        manual_reason: Option<UpdateManualReason>,
+    ) -> Arc<UpdateService> {
+        let parts = UpdateParts {
+            events: AgentEventHub::new(AgentSnapshot::default()),
+            data_dir: dir.to_path_buf(),
+            target: InstallTarget {
+                kind: UpdateInstallKind::Docker,
+                component: ReleaseComponent::Desktop,
+                asset_keys: vec!["setup"],
+                manual_reason,
+            },
+            egress,
+            member,
+            request_restart: Box::new(|| {}),
+        };
+        Arc::new(UpdateService::with_version(parts, current, endpoint))
     }
 
     async fn serve(app: Router) -> String {
@@ -1472,130 +1254,9 @@ mod tests {
         format!("http://{}", listener.local_addr().unwrap())
     }
 
-    fn delegated(
-        dir: &Path,
-        current: &str,
-        endpoint: Endpoint,
-        abis: &[&str],
-    ) -> (Arc<UpdateService>, Arc<RecordingDelegate>) {
-        let delegate = Arc::new(RecordingDelegate::default());
-        let abis: Vec<String> = abis.iter().map(|abi| (*abi).to_owned()).collect();
-        let service = UpdateService::delegated_with(
-            DelegatedParts {
-                data_dir: dir.to_path_buf(),
-                current_version: current.to_owned(),
-                target: InstallTarget::android(&abis, None),
-                delegate: delegate.clone(),
-                user_agent_product: "fluxdown-test",
-                egress: Egress::system_default(),
-                member: MemberCredentials::none(),
-            },
-            endpoint,
-        );
-        (Arc::new(service), delegate)
-    }
-
-    async fn wait_phase(service: &UpdateService, phase: UpdatePhase) -> UpdateStatusDto {
-        for _ in 0..200 {
-            let status = service.status();
-            if status.phase == phase {
-                return status;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("phase {phase:?} not reached: {:?}", service.status());
-    }
-
-    /// `Installing` 在校验与交接宿主之前就已提交：交接是异步的，需等到宿主真正收到安装请求。
-    async fn wait_installs(delegate: &RecordingDelegate, count: usize) {
-        for _ in 0..200 {
-            if delegate.installs.lock().unwrap().len() >= count {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("host did not receive {count} install request(s)");
-    }
-
-    #[test]
-    fn android_target_prefers_first_published_abi_then_universal() {
-        let abis = |list: &[&str]| list.iter().map(|abi| (*abi).to_owned()).collect::<Vec<_>>();
-        let arm = InstallTarget::android(&abis(&["arm64-v8a", "armeabi-v7a", "armeabi"]), None);
-        assert_eq!(arm.asset_keys, ["android_arm64", "android_universal"]);
-        assert_eq!(arm.component, ReleaseComponent::Mobile);
-        assert_eq!(arm.kind, UpdateInstallKind::AndroidApk);
-        // 32 位 x86 没有分包：跳到下一个可运行的 ABI。
-        let x86 = InstallTarget::android(&abis(&["x86", "armeabi-v7a"]), None);
-        assert_eq!(x86.asset_keys, ["android_armv7", "android_universal"]);
-        let unknown = InstallTarget::android(&abis(&["mips"]), None);
-        assert_eq!(unknown.asset_keys, ["android_universal"]);
-    }
-
-    #[tokio::test]
-    async fn delegated_flow_downloads_verifies_and_hands_package_to_host() {
-        let dir = temp_dir();
-        let base = mobile_site("2.0.0").await;
-        let (service, delegate) = delegated(
-            &dir,
-            "1.0.0",
-            Endpoint::with_bases(&[&base], true, FALLBACK_STAGGER),
-            &["arm64-v8a"],
-        );
-        let status = service.check("stable").await.unwrap();
-        assert_eq!(status.phase, UpdatePhase::Available);
-        assert_eq!(status.install_kind, UpdateInstallKind::AndroidApk);
-        assert_eq!(status.manual_reason, None);
-        assert_eq!(status.asset_name, "FluxDown-2.0.0-android-arm64-v8a.apk");
-        assert_eq!(status.release_page_url, format!("{base}/changelog"));
-
-        service.install().await.unwrap();
-        wait_phase(&service, UpdatePhase::Installing).await;
-        wait_installs(&delegate, 1).await;
-        let installs = delegate.installs.lock().unwrap().clone();
-        assert_eq!(installs.len(), 1);
-        let (package, version) = &installs[0];
-        assert_eq!(version, "2.0.0");
-        assert_eq!(std::fs::read(package).unwrap(), APK);
-        assert!(dir.join("updates").join(PENDING_FILE).exists());
-        assert!(
-            delegate
-                .statuses
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|status| status.phase == UpdatePhase::Downloading)
-        );
-
-        // 用户在系统确认框取消：回到失败态，包保留，重试直接复用（不重新下载）。
-        let status = service
-            .install_failed(UpdateFailure::ElevationCancelled, "aborted".to_owned())
-            .await;
-        assert_eq!(status.phase, UpdatePhase::Failed);
-        assert_eq!(status.failure, Some(UpdateFailure::ElevationCancelled));
-        assert!(!dir.join("updates").join(PENDING_FILE).exists());
-        assert!(package.exists());
-        service.install().await.unwrap();
-        wait_phase(&service, UpdatePhase::Installing).await;
-        wait_installs(&delegate, 2).await;
-        assert_eq!(delegate.installs.lock().unwrap().len(), 2);
-
-        // 签名 / 包名不符：丢弃该版本的包。
-        service
-            .install_failed(UpdateFailure::Verify, "signature mismatch".to_owned())
-            .await;
-        assert!(!package.exists());
-        // 非安装中的回报被忽略。
-        let status = service
-            .install_failed(UpdateFailure::Install, "late".to_owned())
-            .await;
-        assert_eq!(status.failure, Some(UpdateFailure::Verify));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// 插件给出的改写来源（如 GitHub 加速）内容不符：回退原地址，安装的仍是官方校验和对应的包；
-    /// 版本清单与校验和（非 `verifiedPayload`）不交给插件。会员凭据只随官方原地址发送，插件来源拿不到。
     #[tokio::test]
     async fn tampered_plugin_route_falls_back_to_the_official_package() {
+        use sha2::Digest;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         struct RewriteTo(String);
@@ -1630,9 +1291,44 @@ mod tests {
             }
         }
 
+        const PACKAGE: &[u8] = b"official package bytes";
+        let digest = hex::encode(sha2::Sha256::digest(PACKAGE));
         let dir = temp_dir();
         let official_auth = Arc::new(Mutex::new(Vec::new()));
-        let base = mobile_site_live(Arc::new(Mutex::new("2.0.0")), official_auth.clone()).await;
+        let auth_log = official_auth.clone();
+        let sums = format!("{digest}  FluxDown-setup.exe\n");
+        let app = Router::new()
+            .route(
+                "/api/release",
+                get(|| async {
+                    axum::Json(serde_json::json!({
+                        "version": "2.0.0",
+                        "tag": "v2.0.0",
+                        "assets": { "setup": {
+                            "name": "FluxDown-setup.exe", "size": PACKAGE.len(),
+                            "download_url": "/api/download/FluxDown-setup.exe"
+                        } }
+                    }))
+                }),
+            )
+            .route(
+                "/api/download/SHA256SUMS-app.txt",
+                get(move || async move { sums.clone() }),
+            )
+            .route(
+                "/api/download/{name}",
+                get(move |headers: axum::http::HeaderMap| {
+                    auth_log.lock().unwrap().push(
+                        headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok())
+                            .unwrap_or_default()
+                            .to_owned(),
+                    );
+                    async { PACKAGE.to_vec() }
+                }),
+            );
+        let base = serve(app).await;
         let mirror_hits = Arc::new(AtomicUsize::new(0));
         let hits = mirror_hits.clone();
         let mirror = serve(Router::new().route(
@@ -1646,47 +1342,26 @@ mod tests {
         .await;
         let source: Arc<dyn crate::egress::EgressSource> =
             Arc::new(RewriteTo(format!("{mirror}/pkg")));
-        let delegate = Arc::new(RecordingDelegate::default());
-        let service = Arc::new(UpdateService::delegated_with(
-            DelegatedParts {
-                data_dir: dir.clone(),
-                current_version: "1.0.0".to_owned(),
-                target: InstallTarget::android(&["arm64-v8a".to_owned()], None),
-                delegate: delegate.clone(),
-                user_agent_product: "fluxdown-test",
-                egress: Egress::dynamic(move || Some(source.clone())),
-                member: MemberCredentials::fixed(Arc::new(Member)),
-            },
+        let service = service_with(
+            &dir,
+            "1.0.0",
             Endpoint::with_bases(&[&base], true, FALLBACK_STAGGER),
-        ));
+            Egress::dynamic(move || Some(source.clone())),
+            MemberCredentials::fixed(Arc::new(Member)),
+            None,
+        );
 
         assert_eq!(
             service.check("stable").await.unwrap().phase,
             UpdatePhase::Available
         );
-        service.install().await.unwrap();
-        wait_installs(&delegate, 1).await;
-        let (package, _) = delegate.installs.lock().unwrap()[0].clone();
-        assert_eq!(std::fs::read(package).unwrap(), APK);
+        // 下载经插件改写来源；校验失败后回退官方地址，会员凭据只随官方请求发送。
+        service.download().await.unwrap();
+        wait_phase(&service, UpdatePhase::Ready).await;
+        let package = dir.join("updates/2.0.0/FluxDown-setup.exe");
+        assert_eq!(std::fs::read(package).unwrap(), PACKAGE);
         assert_eq!(mirror_hits.load(Ordering::SeqCst), 1);
         assert_eq!(*official_auth.lock().unwrap(), ["Bearer member-token"]);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn delegated_dev_version_is_manual_only() {
-        let dir = temp_dir();
-        let base = mobile_site("2.0.0").await;
-        let (service, _delegate) = delegated(
-            &dir,
-            "dev",
-            Endpoint::with_bases(&[&base], true, FALLBACK_STAGGER),
-            &["arm64-v8a"],
-        );
-        assert_eq!(
-            service.status().manual_reason,
-            Some(UpdateManualReason::UnofficialBuild)
-        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1694,9 +1369,16 @@ mod tests {
     async fn unreachable_primary_site_falls_back_and_sticks() {
         let dir = temp_dir();
         let dead = dead_base().await;
-        let base = mobile_site("2.0.0").await;
+        let base = site("2.0.0").await;
         let endpoint = Endpoint::with_bases(&[&dead, &base], true, Duration::from_secs(30));
-        let (service, _delegate) = delegated(&dir, "1.0.0", endpoint.clone(), &["arm64-v8a"]);
+        let service = service_with(
+            &dir,
+            "1.0.0",
+            endpoint.clone(),
+            Egress::system_default(),
+            MemberCredentials::none(),
+            None,
+        );
         let started = Instant::now();
         let status = service.check("stable").await.unwrap();
         // 连接被拒绝立即换站，不必等错峰间隔。
@@ -1718,9 +1400,16 @@ mod tests {
             }),
         );
         let stalled = serve(stalled).await;
-        let base = mobile_site("2.0.0").await;
+        let base = site("2.0.0").await;
         let endpoint = Endpoint::with_bases(&[&stalled, &base], true, Duration::from_millis(50));
-        let (service, _delegate) = delegated(&dir, "1.0.0", endpoint, &["arm64-v8a"]);
+        let service = service_with(
+            &dir,
+            "1.0.0",
+            endpoint,
+            Egress::system_default(),
+            MemberCredentials::none(),
+            None,
+        );
         let started = Instant::now();
         let status = service.check("stable").await.unwrap();
         assert!(started.elapsed() < REQUEST_TIMEOUT);
@@ -1733,7 +1422,14 @@ mod tests {
         let dir = temp_dir();
         let (first, second) = (dead_base().await, dead_base().await);
         let endpoint = Endpoint::with_bases(&[&first, &second], true, Duration::from_millis(50));
-        let (service, _delegate) = delegated(&dir, "1.0.0", endpoint, &["arm64-v8a"]);
+        let service = service_with(
+            &dir,
+            "1.0.0",
+            endpoint,
+            Egress::system_default(),
+            MemberCredentials::none(),
+            None,
+        );
         assert!(matches!(
             service.check("stable").await,
             Err(UpdateError::Http(_))

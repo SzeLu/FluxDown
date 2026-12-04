@@ -772,7 +772,6 @@ export type UpdateInstallKind =
   | 'qnap'
   | 'openwrt'
   | 'fnos'
-  | 'androidApk'
   | 'unknown';
 
 export type UpdateManualReason =

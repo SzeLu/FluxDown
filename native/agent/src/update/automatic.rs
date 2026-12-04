@@ -87,9 +87,7 @@ impl UpdateService {
         {
             return false;
         }
-        let super::Host::Agent { events, .. } = &self.host else {
-            return false;
-        };
+        let events = &self.host.events;
         shell.ui_clients() == 0
             && events.inspect(|snapshot| {
                 snapshot.preferences.values.get(PREF_SILENT_UPDATE)
@@ -114,9 +112,7 @@ impl UpdateService {
     }
 
     pub(super) fn background_idle(&self, shell: &ShellState) -> bool {
-        let super::Host::Agent { events, .. } = &self.host else {
-            return false;
-        };
+        let events = &self.host.events;
         shell.ui_clients() == 0 && events.inspect(engine_idle)
     }
 }
@@ -294,7 +290,6 @@ mod tests {
         for kind in [
             UpdateInstallKind::LinuxDeb,
             UpdateInstallKind::LinuxArch,
-            UpdateInstallKind::AndroidApk,
             UpdateInstallKind::ServerBinary,
         ] {
             service.mutate(|core| core.status.install_kind = kind);

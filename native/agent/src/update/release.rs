@@ -191,12 +191,10 @@ pub(super) struct RawRelease {
     desktop: RawComponent,
     #[serde(default)]
     server: Option<RawComponent>,
-    #[serde(default)]
-    mobile: Option<RawComponent>,
 }
 
 impl RawRelease {
-    /// 取目标组件的发布；服务端 / 移动端发布缺失（`null`）时返回 `None`。
+    /// 取目标组件的发布；服务端发布缺失（`null`）时返回 `None`。
     pub(super) fn component(
         self,
         target: &InstallTarget,
@@ -205,7 +203,6 @@ impl RawRelease {
         let component = match target.component {
             ReleaseComponent::Desktop => self.desktop,
             ReleaseComponent::Server => self.server?,
-            ReleaseComponent::Mobile => self.mobile?,
         };
         if component.version.is_empty() {
             return None;
@@ -256,7 +253,6 @@ pub(super) fn checksum_file_names(component: ReleaseComponent) -> [&'static str;
     match component {
         ReleaseComponent::Desktop => ["SHA256SUMS-app.txt", "SHA256SUMS.txt"],
         ReleaseComponent::Server => ["SHA256SUMS-server.txt", "SHA256SUMS.txt"],
-        ReleaseComponent::Mobile => ["SHA256SUMS-mobile.txt", "SHA256SUMS.txt"],
     }
 }
 
@@ -566,57 +562,6 @@ mod tests {
         assert_eq!(
             checksum_file_names(ReleaseComponent::Server),
             ["SHA256SUMS-server.txt", "SHA256SUMS.txt"]
-        );
-        assert_eq!(
-            checksum_file_names(ReleaseComponent::Mobile),
-            ["SHA256SUMS-mobile.txt", "SHA256SUMS.txt"]
-        );
-    }
-
-    #[test]
-    fn mobile_component_reads_mobile_block_and_falls_back_to_universal() {
-        let endpoint = Endpoint::with_bases(&[DEFAULT_API_BASES[0]], false, FALLBACK_STAGGER);
-        let raw = || -> RawRelease {
-            serde_json::from_value(json!({
-                "version": "1.4.0",
-                "assets": {},
-                "mobile": {
-                    "version": "1.4.0-rc.2",
-                    "tag": "v1.4.0-rc.2",
-                    "assets": {
-                        "android_arm64": null,
-                        "android_universal": { "name": "FluxDown-1.4.0-rc.2-android-universal.apk", "size": 90, "download_url": "/api/download/u.apk?tag=v1.4.0-rc.2" }
-                    }
-                }
-            }))
-            .unwrap()
-        };
-        let release = raw()
-            .component(
-                &target(
-                    ReleaseComponent::Mobile,
-                    &["android_arm64", "android_universal"],
-                ),
-                &endpoint,
-            )
-            .unwrap();
-        assert_eq!(release.version, "1.4.0-rc.2");
-        assert_eq!(release.tag, "v1.4.0-rc.2");
-        let asset = release.asset.unwrap();
-        assert_eq!(asset.name, "FluxDown-1.4.0-rc.2-android-universal.apk");
-        assert_eq!(
-            asset.download_url,
-            "https://fluxdown.com/api/download/u.apk?tag=v1.4.0-rc.2"
-        );
-        let without_mobile: RawRelease =
-            serde_json::from_value(json!({ "version": "1.4.0", "mobile": null })).unwrap();
-        assert!(
-            without_mobile
-                .component(
-                    &target(ReleaseComponent::Mobile, &["android_universal"]),
-                    &endpoint
-                )
-                .is_none()
         );
     }
 

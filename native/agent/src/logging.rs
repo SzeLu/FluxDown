@@ -39,19 +39,6 @@ pub fn init_desktop() {
     init_at(&agent_data_dir, &crate::runtime::resolve_engine_data_dir());
 }
 
-/// Returns true if the engine sink is initialized and accepted the formatted event.
-pub type EngineLogSink = fn(Level, &str) -> bool;
-
-/// Install the embedded process subscriber before starting the daemon.
-pub fn init_embedded(
-    agent_data_dir: &Path,
-    engine_data_dir: &Path,
-    _external_dir: Option<&Path>,
-    _engine_sink: Option<EngineLogSink>,
-) {
-    init_at(agent_data_dir, engine_data_dir);
-}
-
 pub(crate) const LEVEL_PREF: &str = "diagnostics.log_level";
 
 pub(crate) fn seed_level_preference(state: &mut crate::state::AgentState, engine_data_dir: &Path) {
@@ -109,14 +96,10 @@ fn init_at(agent_data_dir: &Path, engine_data_dir: &Path) {
             log
         }
     };
-    install_subscriber(log, engine_data_dir, None);
+    install_subscriber(log, engine_data_dir);
 }
 
-fn install_subscriber(
-    log: &fluxdown_logfile::LogFile,
-    engine_data_dir: &Path,
-    engine_sink: Option<EngineLogSink>,
-) {
+fn install_subscriber(log: &fluxdown_logfile::LogFile, engine_data_dir: &Path) {
     fluxdown_logfile::install_panic_hook();
     let (filter, source, level) = resolve_filter(engine_data_dir);
     let fmt_layer = tracing_subscriber::fmt::layer()
@@ -124,7 +107,7 @@ fn install_subscriber(
         .without_time()
         .with_level(false)
         .with_target(true)
-        .with_writer(LogFileWriter { engine_sink })
+        .with_writer(LogFileWriter)
         .with_filter(filter);
     let subscriber = tracing_subscriber::registry().with(fmt_layer);
     if let Err(error) = tracing::subscriber::set_global_default(subscriber) {
@@ -292,14 +275,10 @@ fn build_header(agent_data_dir: &Path, engine_data_dir: &Path) -> String {
 }
 
 /// `tracing` → `LogFile` 适配：每个事件一个 writer，Drop 时整条转发。
-#[derive(Clone, Copy)]
-struct LogFileWriter {
-    engine_sink: Option<EngineLogSink>,
-}
+struct LogFileWriter;
 
 struct EventWriter {
     level: Level,
-    engine_sink: Option<EngineLogSink>,
     buf: Vec<u8>,
 }
 
@@ -309,7 +288,6 @@ impl<'a> MakeWriter<'a> for LogFileWriter {
     fn make_writer(&'a self) -> Self::Writer {
         EventWriter {
             level: Level::Info,
-            engine_sink: None,
             buf: Vec::new(),
         }
     }
@@ -324,19 +302,9 @@ impl<'a> MakeWriter<'a> for LogFileWriter {
         };
         EventWriter {
             level,
-            engine_sink: self
-                .engine_sink
-                .filter(|_| is_engine_target(meta.module_path().unwrap_or_else(|| meta.target()))),
             buf: Vec::new(),
         }
     }
-}
-
-fn is_engine_target(target: &str) -> bool {
-    matches!(
-        target.split("::").next(),
-        Some("fluxdown_daemon" | "fluxdown_engine")
-    )
 }
 
 impl io::Write for EventWriter {
@@ -355,11 +323,6 @@ impl Drop for EventWriter {
         let text = String::from_utf8_lossy(&self.buf);
         let text = text.trim_end();
         if text.is_empty() {
-            return;
-        }
-        if let Some(sink) = self.engine_sink
-            && sink(self.level, text)
-        {
             return;
         }
         if let Some(log) = fluxdown_logfile::global() {
@@ -414,14 +377,6 @@ mod tests {
             "warn,fluxdown_agent=info,fluxdown_daemon=info,fluxdown_engine=info,fluxdown_link=info,fluxdown_api=info,fluxdown_protocol=info"
         );
         assert_eq!(default_directives(Level::Error), "error");
-    }
-
-    #[test]
-    fn separates_engine_and_daemon_from_agent_targets() {
-        assert!(is_engine_target("fluxdown_engine::logger"));
-        assert!(is_engine_target("fluxdown_daemon"));
-        assert!(!is_engine_target("fluxdown_agent::logging"));
-        assert!(!is_engine_target("fluxdown_engine_helper"));
     }
 
     #[test]
