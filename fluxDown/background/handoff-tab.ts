@@ -1,5 +1,5 @@
 /**
- * 交接标签页：把「唤起外部 App」的 URL（`fluxdown://` 协议、Android `intent:`）交给浏览器导航。
+ * 交接标签页：把「唤起外部 App」的 URL（`fluxdown://` 协议）交给浏览器导航。
  * 复用单个标签页（连续下载不开一排标签），并在最后一次唤起 4s 后自动回收。
  */
 import { browser } from "wxt/browser";

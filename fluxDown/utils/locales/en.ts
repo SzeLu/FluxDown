@@ -9,7 +9,6 @@ const en: Record<MessageKey, string> = {
   "header.languageSwitch": "Switch to {language}",
   "header.checking": "Checking...",
   "header.connected": "Connected",
-  "header.androidHandoff": "To FluxDown app",
   "header.disconnected": "Disconnected",
 
   // Main switch
@@ -175,8 +174,6 @@ const en: Record<MessageKey, string> = {
   "notify.batchSentDetail": "{count} tasks sent to FluxDown",
   "notify.sendFailed": "Send Failed",
   "notify.connectionFailed": "Cannot connect to FluxDown app: {message}",
-  "notify.androidUnsupported": "This download can't be handed to the FluxDown Android app (audio/video track pairs, form submissions and FTP links need the desktop or remote channel)",
-  "notify.androidHandoffFailed": "The browser refused to open the FluxDown Android app",
   "notify.fallbackBrowser": "Fell back to browser download",
   "notify.fallbackBrowserDetail":
     "Could not send to FluxDown, fell back to browser: {url}",
@@ -379,7 +376,7 @@ const en: Record<MessageKey, string> = {
   "options.protocol.label": "FluxDown Protocol",
   "options.protocol.enabled": "On — launch app via fluxdown://",
   "options.protocol.disabled": "Off (default)",
-  "options.protocol.desc": "Launch the app via the fluxdown:// protocol — supported on Windows, macOS and Linux (browsers on Android hand downloads to the FluxDown app automatically, no need to enable this). The native channel is more capable, so enable this only when it is unavailable",
+  "options.protocol.desc": "Launch the app via the fluxdown:// protocol — supported on Windows, macOS and Linux. The native channel is more capable, so enable this only when it is unavailable",
 
   // Task completion notification (task panel)
   "notify.taskCompletedTitle": "Download Complete",
@@ -788,7 +785,7 @@ const en: Record<MessageKey, string> = {
   "rules.share.withdrawConfirm": "Withdraw \"{title}\"? A pending share is cancelled; a published one is removed from the community pack. You can share it again later.",
   "rules.share.withdrawn": "\"{title}\" withdrawn",
   "rules.share.error.unknown": "Sharing failed: {message}",
-  "rules.share.error.desktop_required": "Sharing rules needs the FluxDown desktop app on this computer. It isn't available in remote-server mode or on Android.",
+  "rules.share.error.desktop_required": "Sharing rules needs the FluxDown desktop app on this computer. It isn't available in remote-server mode.",
   "rules.share.error.host_outdated": "The installed FluxDown desktop app is too old to share rules. Update FluxDown and try again.",
   "rules.share.error.host_unavailable": "Can't reach the FluxDown desktop app. Start it and refresh.",
   "rules.share.error.host_error": "The desktop app gave an unexpected answer: {message}",

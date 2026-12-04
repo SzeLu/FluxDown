@@ -36,7 +36,6 @@ import {
   type SniffShareAction,
 } from "./sniff-share";
 import { logWarn } from "@/utils/error-log";
-import { isAndroidPlatform } from "@/utils/platform";
 
 const CAPABILITIES_TTL_MS = 60_000;
 /** 未连接时的结果只缓存很短时间，App 一启动就能被感知。 */
@@ -107,9 +106,6 @@ async function probeCapabilities(): Promise<HostCapabilities> {
     const connected = await checkFluxDownAvailable().catch(() => false);
     return { ...PROTOCOL_ONE_OFFLINE, connected };
   }
-  // Android：本机通道是 Intent 唤起 App（单向投递，没有能力协议），视为可投递。
-  if (await isAndroidPlatform()) return { ...PROTOCOL_ONE_OFFLINE, connected: true };
-
   const reply = await nmhCall<CapabilitiesData>("capabilities", {});
   if (reply.success) {
     const data = reply.data ?? {};
@@ -304,10 +300,10 @@ async function callSniffShare<T>(
   timeoutMs: number,
   parse: (data: unknown) => T | null,
 ): Promise<SniffShareReply<T>> {
-  const [remoteMode, android] = await Promise.all([effectiveRemoteMode(), isAndroidPlatform()]);
-  // 远程服务器模式 / Android 没有本机 NMH 通道，不必再探测桌面端能力。
-  const caps = android || remoteMode === "always" ? PROTOCOL_ONE_OFFLINE : await getCapabilities(true);
-  const blocked = gateSniffShare({ action, android, remoteMode, caps });
+  const remoteMode = await effectiveRemoteMode();
+  // 远程服务器模式没有本机 NMH 通道，不必再探测桌面端能力。
+  const caps = remoteMode === "always" ? PROTOCOL_ONE_OFFLINE : await getCapabilities(true);
+  const blocked = gateSniffShare({ action, remoteMode, caps });
   if (blocked) return blocked;
   const reply = await invokePool.call(SNIFF_SHARE_LANE, action, payload, timeoutMs);
   return interpretShareReply(reply, parse, isUnreachableFailure({ success: reply.success, message: reply.message }));

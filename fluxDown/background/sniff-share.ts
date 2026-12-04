@@ -40,18 +40,17 @@ export function refusedShare(): SniffShareFailure {
 
 interface GateInput {
   action: SniffShareAction;
-  android: boolean;
   remoteMode: RemoteMode;
   caps: Pick<HostCapabilities, "connected" | "actions">;
 }
 
 /**
- * 分享只走本机桌面端（NMH）：远程服务器模式与 Android 没有这条通道；桌面端已连接且明确声明了动作清单却没有该动作 = 版本过旧。
+ * 分享只走本机桌面端（NMH）：远程服务器模式没有这条通道；桌面端已连接且明确声明了动作清单却没有该动作 = 版本过旧。
  * 动作清单为空 / 未知（握手没带清单）时放行，真发过去由桌面端的 `unknown action` 应答判定（见 `interpretShareReply`）。
  * `sniff_rule_share` 允许拉起未运行的桌面端，所以「未连接」不拦截它；另两个动作不拉起 App，未连接即不可达。
  */
 export function gateSniffShare(input: GateInput): SniffShareFailure | null {
-  if (input.android || input.remoteMode === "always") {
+  if (input.remoteMode === "always") {
     return failure("desktop_required", "sharing needs the local FluxDown desktop app");
   }
   if (input.caps.connected && input.caps.actions.length > 0 && !input.caps.actions.includes(input.action)) {

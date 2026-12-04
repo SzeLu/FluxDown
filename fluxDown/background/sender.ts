@@ -1,5 +1,5 @@
 /**
- * 发送层：把下载交给 FluxDown（NMH / 远程 / Android Intent，经 download-dispatch 路由；或 fluxdown:// 协议），以及失败回退。
+ * 发送层：把下载交给 FluxDown（NMH / 远程，经 download-dispatch 路由；或 fluxdown:// 协议），以及失败回退。
  */
 import { browser } from "wxt/browser";
 import type { Browser } from "wxt/browser";
@@ -20,8 +20,7 @@ import { incrementStat } from "./stats";
 import { maybeArmTaskPollForChannel } from "./tasks";
 import { getEngine } from "./rules-store";
 import { logError, logWarn } from "@/utils/error-log";
-import { hasDownloadsApi, isAndroidPlatform } from "@/utils/platform";
-import { ANDROID_UNSUPPORTED_MESSAGES } from "./android-handoff";
+import { hasDownloadsApi } from "@/utils/platform";
 import { openInHandoffTab } from "./handoff-tab";
 import { createSendDeduper, interceptDedupeKey } from "./send-dedupe";
 
@@ -143,12 +142,12 @@ async function deliverToFluxDown(input: SendInput): Promise<SendOutcome> {
   const { url, referrer, filename, fileSize, mimeType, originalUrl, storedCookies, storedHeaders, audioUrl, channel } = input;
   // === fluxdown:// 自定义协议模式 ===
   // 开启后跳过 NMH/远端投递，经协议 URL 唤起 FluxDown 客户端。
-  // 限制：不经过 NMH，Cookie/Headers/method/body 无法携带，适用于公开文件。仅桌面：Android 由 Intent 交接（可携带 Cookie / 请求头）取代。
+  // 限制：不经过 NMH，Cookie/Headers/method/body 无法携带，适用于公开文件。
   {
     const protocolSettings = await getCachedSettings();
     // fluxdown:// 只承载单 URL；音视频分轨对必须继续走 NMH/远程，
     // 否则音频轨会被静默丢弃，最终得到无声视频。
-    if (protocolSettings.enableFluxdownProtocol && !audioUrl && !channel && !(await isAndroidPlatform())) {
+    if (protocolSettings.enableFluxdownProtocol && !audioUrl && !channel) {
       const ok = await openProtocolUrl(url, filename);
       await incrementStat(ok ? "sent" : "failed");
       if (ok && (await shouldNotifyChannel("local"))) {
@@ -271,8 +270,6 @@ export function describeSendError(message?: string): string {
     return t("remote.testNotConfigured");
   if (message?.startsWith("remote_unreachable"))
     return t("remote.testUnreachable");
-  if (message && ANDROID_UNSUPPORTED_MESSAGES.has(message)) return t("notify.androidUnsupported");
-  if (message === "android_handoff_failed") return t("notify.androidHandoffFailed");
   return t("notify.connectionFailed", { message: message || "unknown" });
 }
 

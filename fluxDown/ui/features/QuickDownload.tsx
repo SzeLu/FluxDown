@@ -1,6 +1,5 @@
 /**
- * 快速下载输入框：粘贴一条 URL，经 background 的 downloadUrls 发送。TaskList（桌面，连接后显示）与
- * Android popup（无任务列表）共用同一实现。
+ * 快速下载输入框：粘贴一条 URL，经 background 的 downloadUrls 发送。TaskList 内嵌使用。
  */
 import type { JSX } from "preact";
 import { useState } from "preact/hooks";
