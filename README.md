@@ -11,17 +11,14 @@
 [![Latest Release](https://img.shields.io/github/v/release/zerx-lab/FluxDown?style=flat-square&color=06b6d4&label=release)](https://github.com/zerx-lab/FluxDown/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/zerx-lab/FluxDown/total?style=flat-square&color=22c55e)](https://github.com/zerx-lab/FluxDown/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20NAS%20%7C%20Android-8b5cf6?style=flat-square)](#installation)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20NAS-8b5cf6?style=flat-square)](#installation)
 [![Rust](https://img.shields.io/badge/engine-Rust-f74c00?style=flat-square&logo=rust)](native/engine)
 [![GPUI](https://img.shields.io/badge/desktop-GPUI-f74c00?style=flat-square&logo=rust)](crates/app)
-[![Android](https://img.shields.io/badge/mobile-Kotlin%20%2B%20Swift-02569B?style=flat-square)](mobile)
 [![MCP Server](https://glama.ai/mcp/servers/zerx-lab/FluxDown/badges/score.svg)](https://glama.ai/mcp/servers/zerx-lab/FluxDown)
 
 [![Awesome Rust](https://img.shields.io/badge/Awesome-Rust-orange?logo=rust&style=flat-square)](https://github.com/rust-unofficial/awesome-rust#utilities)
 [![Awesome Windows](https://img.shields.io/badge/Awesome-Windows-0078D4?style=flat-square)](https://github.com/thechampagne/awesome-windows#utilities)
 [![Awesome Free Apps](https://img.shields.io/badge/Awesome-Free%20Apps-22c55e?style=flat-square)](https://github.com/Axorax/awesome-free-apps#download-managers)
-[![Android FOSS](https://img.shields.io/badge/Android-FOSS-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/offa/android-foss#-downloader--manager)
-[![Open Source Android](https://img.shields.io/badge/Open%20Source-Android%20Apps-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/pcqpcq/open-source-android-apps/blob/master/categories/tools.md)
 [![Portainer](https://img.shields.io/badge/Portainer-Template-13BEF9?style=flat-square&logo=portainer&logoColor=white)](https://portainer-templates.as93.net/fluxdown)
 [![Unraid CA](https://img.shields.io/badge/Unraid-CA-F15A2C?style=flat-square)](https://github.com/selfhosters/unRAID-CA-templates/blob/master/templates/fluxdown.xml)
 [![Chinese Indie Dev](https://img.shields.io/badge/Chinese%20Indie-Dev-ef4444?style=flat-square)](https://github.com/1c7/chinese-independent-developer)
@@ -38,7 +35,7 @@
 
 - **Dynamic download acceleration** — Rust + Tokio engine with adaptive segmentation and slow-segment rescue
 - **Multi-protocol** — HTTP/HTTPS, FTP, BitTorrent, eD2K, HLS & DASH streaming
-- **One engine, multiple clients** — native GPUI desktop, Kotlin Android and SwiftUI iOS apps, React Web UI and CLI
+- **One engine, multiple clients** — native GPUI desktop, React Web UI and CLI
 - **Browser integration** — Chrome / Edge / Firefox extension with a 3-layer interception engine, plus a userscript
 - **AI-agent ready** — built-in MCP (Model Context Protocol) server: let Claude, Cursor & other AI clients manage your downloads
 - **Automation & remote management** — RSS subscriptions, scheduled queues, webhooks, plugins and optional FluxCloud device collaboration
@@ -54,7 +51,7 @@ Desktop RSS only collects history on the first fetch. **Download all eligible** 
 
 | Feature | Description |
 |---|---|
-| **Rust-Powered Engine** | Shared Rust + Tokio engine, independent of UI and FFI, used by desktop, mobile, server and standalone CLI hosts |
+| **Rust-Powered Engine** | Shared Rust + Tokio engine, independent of UI and FFI, used by desktop, server and standalone CLI hosts |
 | **Smart Segmentation** | Segments split dynamically at runtime; idle workers take over slow segments |
 | **Multi-Protocol** | Dedicated engines for HTTP/HTTPS, FTP, BitTorrent (DHT/UPnP/magnet), eD2K (server + Kad DHT source finding, MD4 verification), HLS (AES-decrypt) and DASH |
 | **BitTorrent Web Seeds** | On desktop and Web, right-click a torrent to add a BEP 19 source: a direct HTTP(S) file URL for a single-file torrent, or the root of a mirror that preserves the original torrent folder and file paths for a multi-file torrent. The server must support HTTP range requests. The address is saved with the task. |
@@ -62,7 +59,7 @@ Desktop RSS only collects history on the first fetch. **Download all eligible** 
 | **Persistence & Resume** | SQLite with WAL by default; server deployments can use PostgreSQL; recover downloads from persisted state |
 | **Browser Integration** | Download interception, streaming media sniffing, Alt+Click bypass, right-click send and connection diagnostics |
 | **Desktop & Web UI** | GPUI desktop and React Web management, light/dark themes, custom themes, task details and segment visualization; desktop tray keeps the service available after the UI closes |
-| **Batch TXT Export** | Select tasks or select all in the download list, or use **Export task information (.txt)** from the new-download batch or resolved file list. Available in desktop, Web, Android, and iOS; resolved plugin lists are available in desktop, Web, and full iOS. |
+| **Batch TXT Export** | Select tasks or select all in the download list, or use **Export task information (.txt)** from the new-download batch or resolved file list. Available in desktop and Web; resolved plugin lists are available in desktop and Web. |
 | **RSS & Automation** | Feed filters, unattended downloads, JavaScript plugins, managed FFmpeg/yt-dlp components and task-event webhooks |
 | **Torrent Radar** | Desktop and Web passively collect torrents announced on the DHT and let you browse them (off by default). Every 1,000 newly discovered entries (configurable) are copied into re-importable gzip JSON under `dht_radar_archive/` in the app data directory; copies are kept until you delete them |
 | **Remote Devices** | Optional FluxCloud account, settings sync and remote task management, plus LAN device pairing and direct connections |
@@ -88,7 +85,7 @@ Resolved plugin lists export only checked files, including checked files hidden 
 |---|:---:|:---:|
 | Price | **Free & open source** | $24.95 + renewals |
 | Open source | Yes (AGPL-3.0) | No |
-| Platforms | Windows / macOS / Linux / NAS / Android | Windows only |
+| Platforms | Windows / macOS / Linux / NAS | Windows only |
 | BitTorrent & magnet | Yes | No |
 | eD2K / eMule links | Yes | No |
 | HLS / DASH streaming | Yes | Partial |
@@ -105,7 +102,6 @@ Grab the latest build from [**GitHub Releases**](https://github.com/zerx-lab/Flu
 | **Windows** (x64 / ARM64) | `setup.exe` installer · portable `.zip` |
 | **macOS** (Intel / Apple Silicon) | `.dmg` · portable `.tar.gz` |
 | **Linux** (x64) | `.AppImage` · `.deb` · Arch `.pkg.tar.zst` · portable `.tar.gz` |
-| **Android** (arm64-v8a / armeabi-v7a / x86_64) | per-ABI `.apk` · universal `.apk` |
 | **NAS / Server** (headless, x64 / ARM64) | [Docker](https://ghcr.io/zerx-lab/fluxdown-server) · Synology DSM 6/7 `.spk` · QNAP `.qpkg` · OpenWrt `.apk` (25.12+) / `.ipk` · Unraid CA template · CasaOS / ZimaOS app store |
 
 ### Browser Extension
@@ -132,7 +128,6 @@ Open `http://<server>:17800/` and complete the first-run wizard: it asks for a o
 
 **Browser extension:** Viewing remote progress and removing tasks requires the host’s Management API. If an existing Docker deployment can accept downloads but cannot list tasks, open the server’s Web UI, enable **Settings → API Service → Management API**, then test the connection again in the extension. If you use a reverse proxy, make sure it forwards `/api/v1/` requests. Remote Only shows the server automatically; in Desktop First, select Remote server in the task panel. Removing tasks does not delete downloaded files.
 
-**iOS:** In FluxDown, go to Devices → Add Host switch the mode to **Access key** (the default is LAN pairing), then enter the server address and access key. Switch to that host, then use Downloads to add tasks, check progress, or remove tasks.
 
 - Server mode listens on `[::]:17800` (IPv4 + IPv6, falling back to `0.0.0.0` without IPv6) by default; override it with `FLUXDOWN_BIND`.
 - For unattended setup, supply `FLUXDOWN_TOKEN` through your deployment environment or secret manager, not a committed file. It initializes the key only if one has not already been set.
@@ -205,7 +200,7 @@ The MCP layer is implemented in [`native/api/src/mcp.rs`](native/api/src/mcp.rs)
 
 ## Architecture
 
-**One Rust download engine, multiple hosts and clients.** Desktop uses `fluxdown-desktop → fluxdown-agent → fluxdownd`; headless deployments reuse the agent and daemon with a React Web UI. Native Android and iOS clients connect through UniFFI (`native/mobile`), using an embedded agent and daemon for local downloads or `/rpc` for remote hosts.
+**One Rust download engine, multiple hosts and clients.** Desktop uses `fluxdown-desktop → fluxdown-agent → fluxdownd`; headless deployments reuse the agent and daemon with a React Web UI.
 
 ```mermaid
 flowchart TD
@@ -216,8 +211,6 @@ flowchart TD
     CLI["fluxdown CLI"] -->|"HTTP API"| AGENT
     AGENT -->|"Authenticated JSON-RPC"| DAEMON["fluxdownd — download core"]
     DAEMON --> ENGINE["fluxdown_engine"]
-    MOBILE["Native Android / iOS"] -->|"UniFFI"| CORE["fluxdown_mobile"]
-    CORE -->|"embedded or remote"| AGENT
     LOCAL["fluxdown add --local"] --> ENGINE
     ENGINE --> PROTOCOLS["HTTP/HTTPS, FTP, BitTorrent, eD2K, HLS, DASH"]
     ENGINE --> DB[("SQLite / PostgreSQL")]
@@ -234,7 +227,6 @@ flowchart TD
 | Agent / daemon | UI gateway and headless host / download core | [`native/agent/`](native/agent), [`native/daemon/`](native/daemon) |
 | Shared protocol / HTTP API | JSON-RPC DTOs / REST, aria2, MCP adapters | [`native/protocol/`](native/protocol), [`native/api/`](native/api) |
 | Download engine | Rust + Tokio, no UI or FFI dependencies | [`native/engine/`](native/engine) |
-| Mobile UI / bridge | Kotlin + Jetpack Compose / SwiftUI + UniFFI | [`mobile/Android/`](mobile/Android), [`mobile/FluxDown/`](mobile/FluxDown), [`native/mobile/`](native/mobile) |
 | Web management UI | React + TypeScript + Vite | [`web/`](web) |
 | CLI | HTTP client or embedded engine | [`native/cli/`](native/cli) |
 | Browser integration | WXT + TypeScript, Native Messaging, userscript | [`fluxDown/`](fluxDown), [`native/nmh/`](native/nmh), [`userscript/`](userscript) |
@@ -242,7 +234,7 @@ flowchart TD
 
 ## Building from Source
 
-Start with the [Rust toolchain](https://www.rust-lang.org/tools/install) and your platform's native build tools (MSVC on Windows, Xcode command-line tools on macOS). Linux desktop builds also need graphics, audio and tray development libraries; the maintained Ubuntu package list is in [CI](.github/workflows/ci.yml). [Bun](https://bun.sh) is needed for the Web UI. Android uses Android Studio's JBR, Android SDK/NDK and `cargo-ndk`; iOS uses Xcode.
+Start with the [Rust toolchain](https://www.rust-lang.org/tools/install) and your platform's native build tools (MSVC on Windows, Xcode command-line tools on macOS). Linux desktop builds also need graphics, audio and tray development libraries; the maintained Ubuntu package list is in [CI](.github/workflows/ci.yml). [Bun](https://bun.sh) is needed for the Web UI.
 
 ```shell
 # Clone the development branch (main = active development, stable = stable releases)
@@ -286,20 +278,6 @@ cargo build -p fluxdown_cli
 cargo run -p fluxdown_cli -- ping
 ```
 
-### Native mobile
-
-Android lives in `mobile/Android`; iOS lives in `mobile/FluxDown`. Both use the shared Rust core in `native/mobile` and shared translations in `assets/i18n`.
-
-```shell
-# Android: use Android Studio's JBR as JAVA_HOME
-(cd mobile/Android && ./gradlew :core:testDebugUnitTest :bridge:testDebugUnitTest :app:assembleDebug)
-# iOS: from repository root
-mobile/FluxDown/scripts/build-core.sh
-(cd mobile/FluxDown && xcodebuild build -project FluxDown.xcodeproj -scheme FluxDown -destination 'generic/platform=iOS Simulator')
-```
-
-Official Android releases use the native project's `ANDROID_NATIVE_*` signing credentials. **They cannot be installed over the old Flutter APK**; back up needed data before uninstalling the old app. The retired Flutter SDK, Rinf and hub are no longer build prerequisites. Shared assets, legacy desktop data/theme upgrade compatibility and the website's legacy theme editor remain supported.
-
 ### Release builds
 
 Official release artifacts are built by GitHub Actions: [`.github/workflows/release.yml`](.github/workflows/release.yml) drives the unified release from a `v*` tag, including signing, notarization and store uploads. The commands below reproduce the same builds locally; the results are unsigned (or ad-hoc signed) and meant for personal use, not redistribution.
@@ -330,7 +308,7 @@ FLUXDOWN_APP_VERSION=0.6.4 cargo build --locked --release -p fluxdown_daemon
 FLUXDOWN_APP_VERSION=0.6.4 cargo build --locked --release -p fluxdown_cli
 ```
 
-Ship `fluxdown-agent` and `fluxdownd` together in one directory. Native mobile releases follow the same split: iOS runs `scripts/build-core.sh --release` (add `--flavor store` for App Store builds) before the Xcode Release build; Android uses `mobile/Android/scripts/package.sh --version 0.6.4 --signing <file>`, which cross-compiles the core with `cargo-ndk` and produces signed APKs.
+Ship `fluxdown-agent` and `fluxdownd` together in one directory.
 
 <details>
 <summary><b>Running tests</b></summary>
@@ -341,7 +319,6 @@ cargo test -p fluxdown_api           # HTTP / aria2 / MCP contracts
 cargo test -p fluxdown_agent         # Gateway / server
 cargo test -p fluxdown_cli           # CLI
 cd web && bun test && cd ..          # Web UI
-cargo test -p fluxdown_mobile        # Shared native mobile core
 ```
 
 </details>

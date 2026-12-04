@@ -2,7 +2,7 @@
 
 每次请求都携带，只收不可逆操作门槛、分支模型与用户拍板的产品决定；其余规范见项目根 AGENTS.md（会话开头加载）与 `.omp/rules/` 路径规则（编辑命中时注入）：
 
-- UI 维护边界：PC 默认指 GPUI（`crates/*` 包 `fluxdown_ui_*` + `native/{agent,daemon,protocol}`）；headless Web SPA `web/` 同走 agent `/rpc`。移动端为 `mobile/Android` 与 `mobile/FluxDown`，经 `native/mobile` 的 UniFFI 共享核心。旧 Flutter 工程及 hub 已退役，不要求维护或恢复；共享 assets、当前客户端的旧数据/主题/升级兼容与官网旧主题编辑器保留。Android 正式发布沿用 `ANDROID_NATIVE_*` 原生签名，不能覆盖旧 Flutter APK。
+- UI 维护边界：PC 默认指 GPUI（`crates/*` 包 `fluxdown_ui_*` + `native/{agent,daemon,protocol}`）；headless Web SPA `web/` 同走 agent `/rpc`。旧 Flutter 工程、hub 与原生移动端客户端已退役，不要求维护或恢复；共享 assets、当前客户端的旧数据/主题/升级兼容与官网旧主题编辑器保留。
 - git 写操作门槛 = 用户授权：用户在本会话要求过（含 `/commit`、「提交」「推一下」「发版」）即视为已授权，核对前置条件后直接做完；未要求而想顺手做 → 先问。授权按动作粒度计（提交 ≠ 推送，打 tag ≠ 发布）。推送 v* tag 会立即触发 GitHub Actions 全平台发布流水线，不可逆。
 - 分支模型：`main` = 开发分支（超集 / 最新），`stable` = 稳定分支（子集）。日常开发一律在 `main`；禁止直接向 `stable` 提交功能。
 - `stable` 只能通过合并 `main`（或从 `main` cherry-pick）前进；hotfix 若直接进 `stable`，必须同回合同步回 `main`。
@@ -21,4 +21,4 @@
 - 主题市场（用户 2026-11-30 决定）：主题集中由 FluxCloud 管控，取代 GitHub 仓 `fluxdown-themes`（旧主题经后台一次性导入）；客户端分享先待审、管理员批准后才公开；浏览 / 安装免登录，分享须登录；本次客户端 UI 只做 GPUI。细则见 `clients.md` 云端主题市场条。
 - 嗅探规则云端管控（用户 2026-12-01 决定）：官方 / 社区规则与吊销列表统一由 FluxCloud 管理并经 HTTPS 下发（桌面端按 sequence 防回滚），GitHub 仓 `fluxdown-sniff-rules` 直接归档（不做镜像、不保留登记仓库 / Issue 通道）；用户从扩展本地规则经已登录桌面端分享，自动检查不过直接拒、通过后管理员批准才进社区包，管理员可下架 / 吊销并留审计；不设分类，按站点自动归组；云端检查器由扩展规则源码打包、FluxCloud 内嵌 QuickJS 执行。细则见 `ops.md` 嗅探规则条。
 - 云同步 v2（用户 2026-11-30 决定）：凭据（密码、Cookie、Token、带令牌地址、签名密钥）永不上云，换机后补填；插件从其他设备同步时自动安装、跟随卸载（卸载保留云端配置），本机授权仍须本机确认；代理设置默认只在本机、用户可开启。细则见 `hosts-and-api.md` 配置同步 v2 条。
-- Rust 默认安全：`unsafe`（块 / fn / impl / extern / 属性）仅限经审查、std 与现有直接依赖无**语义等价**安全替代的平台边界；必须 cfg + SAFETY + 最小范围 + 健全的安全接口 + RAII/线程归属，禁止 unsafe Send/Sync。不得为去 unsafe 破坏预分配、并发写、大卷空间或错误语义；`native/{api,protocol,daemon,server,nmh,mobile}` 与 `crates/*`、`scripts/desktop-dev` 的项目源码保持零 unsafe（宏展开/依赖另审：UniFFI 生成胶水为独立审计边界；唯一例外 `crates/app/src/app_icon.rs` 的 macOS `setApplicationIconImage(Some)` 单个调用，用户 2026-10-30 决定）。细则见 `rule://no-unsafe-in-rust`。
+- Rust 默认安全：`unsafe`（块 / fn / impl / extern / 属性）仅限经审查、std 与现有直接依赖无**语义等价**安全替代的平台边界；必须 cfg + SAFETY + 最小范围 + 健全的安全接口 + RAII/线程归属，禁止 unsafe Send/Sync。不得为去 unsafe 破坏预分配、并发写、大卷空间或错误语义；`native/{api,protocol,daemon,server,nmh}` 与 `crates/*`、`scripts/desktop-dev` 的项目源码保持零 unsafe（宏展开/依赖另审；唯一例外 `crates/app/src/app_icon.rs` 的 macOS `setApplicationIconImage(Some)` 单个调用，用户 2026-10-30 决定）。细则见 `rule://no-unsafe-in-rust`。

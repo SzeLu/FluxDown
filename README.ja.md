@@ -11,17 +11,14 @@
 [![Latest Release](https://img.shields.io/github/v/release/zerx-lab/FluxDown?style=flat-square&color=06b6d4&label=release)](https://github.com/zerx-lab/FluxDown/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/zerx-lab/FluxDown/total?style=flat-square&color=22c55e)](https://github.com/zerx-lab/FluxDown/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20NAS%20%7C%20Android-8b5cf6?style=flat-square)](#インストール)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20NAS-8b5cf6?style=flat-square)](#インストール)
 [![Rust](https://img.shields.io/badge/engine-Rust-f74c00?style=flat-square&logo=rust)](native/engine)
 [![GPUI](https://img.shields.io/badge/desktop-GPUI-f74c00?style=flat-square&logo=rust)](crates/app)
-[![Android](https://img.shields.io/badge/mobile-Kotlin%20%2B%20Swift-02569B?style=flat-square)](mobile)
 [![MCP Server](https://glama.ai/mcp/servers/zerx-lab/FluxDown/badges/score.svg)](https://glama.ai/mcp/servers/zerx-lab/FluxDown)
 
 [![Awesome Rust](https://img.shields.io/badge/Awesome-Rust-orange?logo=rust&style=flat-square)](https://github.com/rust-unofficial/awesome-rust#utilities)
 [![Awesome Windows](https://img.shields.io/badge/Awesome-Windows-0078D4?style=flat-square)](https://github.com/thechampagne/awesome-windows#utilities)
 [![Awesome Free Apps](https://img.shields.io/badge/Awesome-Free%20Apps-22c55e?style=flat-square)](https://github.com/Axorax/awesome-free-apps#download-managers)
-[![Android FOSS](https://img.shields.io/badge/Android-FOSS-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/offa/android-foss#-downloader--manager)
-[![Open Source Android](https://img.shields.io/badge/Open%20Source-Android%20Apps-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/pcqpcq/open-source-android-apps/blob/master/categories/tools.md)
 [![Portainer](https://img.shields.io/badge/Portainer-Template-13BEF9?style=flat-square&logo=portainer&logoColor=white)](https://portainer-templates.as93.net/fluxdown)
 [![Unraid CA](https://img.shields.io/badge/Unraid-CA-F15A2C?style=flat-square)](https://github.com/selfhosters/unRAID-CA-templates/blob/master/templates/fluxdown.xml)
 [![Chinese Indie Dev](https://img.shields.io/badge/Chinese%20Indie-Dev-ef4444?style=flat-square)](https://github.com/1c7/chinese-independent-developer)
@@ -38,7 +35,7 @@
 
 - **動的なダウンロードの高速化** — 適応的な分割と遅いセグメントの救済を備えた Rust + Tokio のエンジン
 - **マルチプロトコル** — HTTP/HTTPS、FTP、BitTorrent、eD2K、HLS と DASH のストリーミング
-- **1 つのエンジンで複数のクライアント** — ネイティブの GPUI デスクトップ、Kotlin の Android アプリと SwiftUI の iOS アプリ、React の Web UI と CLI
+- **1 つのエンジンで複数のクライアント** — ネイティブの GPUI デスクトップ、React の Web UI と CLI
 - **ブラウザとの統合** — 3 層の横取りエンジンを備えた Chrome / Edge / Firefox の拡張機能と、ユーザースクリプト
 - **AI エージェントに対応** — MCP（Model Context Protocol）サーバーを内蔵：Claude、Cursor などの AI クライアントにダウンロードを管理させられます
 - **自動化とリモート管理** — RSS の購読、スケジュールされたキュー、Webhook、プラグイン、オプションの FluxCloud によるデバイス間の連携
@@ -48,7 +45,7 @@
 
 | 機能 | 説明 |
 |---|---|
-| **Rust によるエンジン** | UI と FFI から独立した共通の Rust + Tokio のエンジンで、デスクトップ、モバイル、サーバー、単独の CLI のホストで使われます |
+| **Rust によるエンジン** | UI と FFI から独立した共通の Rust + Tokio のエンジンで、デスクトップ、サーバー、単独の CLI のホストで使われます |
 | **スマートな分割** | セグメントは実行時に動的に分割され、手の空いたワーカーが遅いセグメントを引き継ぎます |
 | **マルチプロトコル** | HTTP/HTTPS、FTP、BitTorrent（DHT/UPnP/マグネット）、eD2K（サーバーと Kad DHT によるソースの検索、MD4 による検証）、HLS（AES の復号）、DASH 向けの専用のエンジン |
 | **BitTorrent Web シード** | デスクトップまたは Web UI でトレントを右クリックし、BEP 19 の取得元を追加できます。単一ファイルには HTTP(S) の直接リンク、複数ファイルには元のフォルダー構成とファイルパスを保持するミラーのルート URL を指定します。サーバーは HTTP Range リクエストに対応している必要があります。URL はタスクとともに保存されます。 |
@@ -68,7 +65,7 @@
 |---|:---:|:---:|
 | 価格 | **無料でオープンソース** | $24.95 + 更新料 |
 | オープンソース | はい（AGPL-3.0） | いいえ |
-| プラットフォーム | Windows / macOS / Linux / NAS / Android | Windows のみ |
+| プラットフォーム | Windows / macOS / Linux / NAS | Windows のみ |
 | BitTorrent とマグネット | はい | いいえ |
 | eD2K / eMule のリンク | はい | いいえ |
 | HLS / DASH のストリーミング | はい | 一部 |
@@ -85,7 +82,6 @@
 | **Windows**（x64 / ARM64） | `setup.exe` インストーラー · ポータブル版 `.zip` |
 | **macOS**（Intel / Apple Silicon） | `.dmg` · ポータブル版 `.tar.gz` |
 | **Linux**（x64） | `.AppImage` · `.deb` · Arch `.pkg.tar.zst` · ポータブル版 `.tar.gz` |
-| **Android**（arm64-v8a / armeabi-v7a / x86_64） | ABI ごとの `.apk` · ユニバーサル `.apk` |
 | **NAS / サーバー**（ヘッドレス、x64 / ARM64） | [Docker](https://ghcr.io/zerx-lab/fluxdown-server) · Synology DSM 6/7 `.spk` · QNAP `.qpkg` · OpenWrt `.apk`（25.12 以降）/ `.ipk` · Unraid CA のテンプレート · CasaOS / ZimaOS のアプリストア |
 
 ### ブラウザの拡張機能
@@ -111,8 +107,6 @@ docker compose -f docker/docker-compose.yml up -d
 `http://<server>:17800/` を開き、初回起動時のウィザードを完了します。ウィザードはまずワンタイムのセットアップコードを求め、その後アクセスキーを設定します。Docker では `docker logs <container>` またはデータボリューム内の `agent/setup-bootstrap` からコードを確認できます。Synology・fnOS・QNAP のパッケージはダウンロード用（QNAP は Public）共有フォルダーに `FluxDown-setup-code.txt` を置き、OpenWrt は LuCI に表示します。キーは 8〜128 文字の表示可能な ASCII 文字で、英字と数字の両方を含む必要があります。サービスを公開する前に、信頼できるネットワーク上で設定してください。リモートからアクセスする場合は、HTTPS のリバースプロキシを使ってください。
 
 **ブラウザー拡張機能：** リモートタスクの進捗確認と削除には、ホストの管理 API が必要です。既存の Docker 環境でダウンロードを送信できてもタスク一覧が表示されない場合は、サーバーの Web UI の「設定 → API サービス → 管理 API」を有効にし、拡張機能で接続を再テストしてください。リバースプロキシを使用する場合は、`/api/v1/` 以下のリクエストが転送されていることを確認してください。リモートのみのモードではサーバーが自動で表示され、デスクトップ優先モードではタスク画面でリモートサーバーを選択します。タスクを削除しても、ダウンロード済みファイルは残ります。
-
-**iOS：** FluxDown のデバイス画面からホストを追加し、モードを既定の「LAN pairing」から「Access key」に切り替えて、サーバーアドレスとアクセスキーを入力してください。そのホストに切り替えると、ダウンロード画面でタスクの追加、進捗の確認、削除ができます。
 
 - サーバーモードは、デフォルトで `[::]:17800`（IPv4 + IPv6。IPv6 がない場合は `0.0.0.0` にフォールバック）で待ち受けます。`FLUXDOWN_BIND` で上書きできます。
 - 無人でセットアップする場合は、コミットするファイルではなく、デプロイの環境変数やシークレットマネージャーを通じて `FLUXDOWN_TOKEN` を渡してください。キーがまだ設定されていない場合にのみ、キーを初期化します。
@@ -185,7 +179,7 @@ MCP のレイヤーは、REST の管理 API と aria2 互換の JSON-RPC を支�
 
 ## アーキテクチャ
 
-**1 つの Rust のダウンロードエンジンと、複数のホストとクライアント。** デスクトップは `fluxdown-desktop → fluxdown-agent → fluxdownd` を使い、ヘッドレスのデプロイでは、エージェントとデーモンを React の Web UI とともに再利用します。ネイティブの Android と iOS のクライアントは UniFFI（`native/mobile`）を通じて接続し、ローカルのダウンロードには組み込みのエージェントとデーモンを、リモートのホストには `/rpc` を使います。
+**1 つの Rust のダウンロードエンジンと、複数のホストとクライアント。** デスクトップは `fluxdown-desktop → fluxdown-agent → fluxdownd` を使い、ヘッドレスのデプロイでは、エージェントとデーモンを React の Web UI とともに再利用します。
 
 ```mermaid
 flowchart TD
@@ -196,8 +190,6 @@ flowchart TD
     CLI["fluxdown CLI"] -->|"HTTP API"| AGENT
     AGENT -->|"Authenticated JSON-RPC"| DAEMON["fluxdownd — download core"]
     DAEMON --> ENGINE["fluxdown_engine"]
-    MOBILE["Native Android / iOS"] -->|"UniFFI"| CORE["fluxdown_mobile"]
-    CORE -->|"embedded or remote"| AGENT
     LOCAL["fluxdown add --local"] --> ENGINE
     ENGINE --> PROTOCOLS["HTTP/HTTPS, FTP, BitTorrent, eD2K, HLS, DASH"]
     ENGINE --> DB[("SQLite / PostgreSQL")]
@@ -214,7 +206,6 @@ flowchart TD
 | エージェント / デーモン | UI のゲートウェイとヘッドレスのホスト / ダウンロードのコア | [`native/agent/`](native/agent), [`native/daemon/`](native/daemon) |
 | 共通のプロトコル / HTTP API | JSON-RPC の DTO / REST、aria2、MCP のアダプター | [`native/protocol/`](native/protocol), [`native/api/`](native/api) |
 | ダウンロードのエンジン | Rust + Tokio。UI や FFI への依存なし | [`native/engine/`](native/engine) |
-| モバイルの UI / ブリッジ | Kotlin + Jetpack Compose / SwiftUI + UniFFI | [`mobile/Android/`](mobile/Android), [`mobile/FluxDown/`](mobile/FluxDown), [`native/mobile/`](native/mobile) |
 | Web の管理画面 | React + TypeScript + Vite | [`web/`](web) |
 | CLI | HTTP のクライアントまたは組み込みのエンジン | [`native/cli/`](native/cli) |
 | ブラウザとの統合 | WXT + TypeScript、Native Messaging、ユーザースクリプト | [`fluxDown/`](fluxDown), [`native/nmh/`](native/nmh), [`userscript/`](userscript) |
@@ -222,7 +213,7 @@ flowchart TD
 
 ## ソースからのビルド
 
-まず、[Rust のツールチェーン](https://www.rust-lang.org/tools/install)と、お使いのプラットフォームのネイティブのビルドツール（Windows では MSVC、macOS では Xcode のコマンドラインツール）を用意してください。Linux のデスクトップのビルドには、グラフィックス、オーディオ、トレイの開発用ライブラリも必要です。メンテナンスされている Ubuntu のパッケージの一覧は [CI](.github/workflows/ci.yml) にあります。Web UI には [Bun](https://bun.sh) が必要です。Android では Android Studio の JBR、Android SDK/NDK、`cargo-ndk` を使い、iOS では Xcode を使います。
+まず、[Rust のツールチェーン](https://www.rust-lang.org/tools/install)と、お使いのプラットフォームのネイティブのビルドツール（Windows では MSVC、macOS では Xcode のコマンドラインツール）を用意してください。Linux のデスクトップのビルドには、グラフィックス、オーディオ、トレイの開発用ライブラリも必要です。メンテナンスされている Ubuntu のパッケージの一覧は [CI](.github/workflows/ci.yml) にあります。Web UI には [Bun](https://bun.sh) が必要です。
 
 ```shell
 # Clone the development branch (main = active development, stable = stable releases)
@@ -266,20 +257,6 @@ cargo build -p fluxdown_cli
 cargo run -p fluxdown_cli -- ping
 ```
 
-### ネイティブのモバイル
-
-Android は `mobile/Android` に、iOS は `mobile/FluxDown` にあります。どちらも、`native/mobile` の共通の Rust のコアと、`assets/i18n` の共通の翻訳を使います。
-
-```shell
-# Android: use Android Studio's JBR as JAVA_HOME
-(cd mobile/Android && ./gradlew :core:testDebugUnitTest :bridge:testDebugUnitTest :app:assembleDebug)
-# iOS: from repository root
-mobile/FluxDown/scripts/build-core.sh
-(cd mobile/FluxDown && xcodebuild build -project FluxDown.xcodeproj -scheme FluxDown -destination 'generic/platform=iOS Simulator')
-```
-
-公式の Android のリリースには、ネイティブのプロジェクトの `ANDROID_NATIVE_*` の署名用の認証情報が使われます。**古い Flutter の APK の上からインストールすることはできません**。古いアプリをアンインストールする前に、必要なデータをバックアップしてください。廃止された Flutter SDK、Rinf、hub は、もはやビルドの前提条件ではありません。共通のアセット、旧デスクトップのデータ/テーマのアップグレードの互換性、Web サイトの旧テーマエディターは、引き続きサポートされています。
-
 ### リリースビルド
 
 リリース用の成果物は GitHub Actions が生成します。[`.github/workflows/release.yml`](.github/workflows/release.yml) が `v*` タグから統一リリースを駆動し、署名、公証、ストアへのアップロードまで行います。以下のコマンドで同じビルドをローカルで再現できますが、生成物は未署名（または ad-hoc 署名）で、個人利用向けであり、再配布用ではありません。
@@ -310,7 +287,7 @@ FLUXDOWN_APP_VERSION=0.6.4 cargo build --locked --release -p fluxdown_daemon
 FLUXDOWN_APP_VERSION=0.6.4 cargo build --locked --release -p fluxdown_cli
 ```
 
-`fluxdown-agent` と `fluxdownd` は同じディレクトリにまとめて配置してください。ネイティブのモバイルのリリースも同じ分担です。iOS では Xcode の Release ビルドの前に `scripts/build-core.sh --release`（App Store 版は `--flavor store` を追加）を実行し、Android では `mobile/Android/scripts/package.sh --version 0.6.4 --signing <file>` を使います（cargo-ndk でコアをクロスコンパイルし、署名済み APK を生成します）。
+`fluxdown-agent` と `fluxdownd` は同じディレクトリにまとめて配置してください。
 
 <details>
 <summary><b>テストの実行</b></summary>
@@ -321,7 +298,6 @@ cargo test -p fluxdown_api           # HTTP / aria2 / MCP contracts
 cargo test -p fluxdown_agent         # Gateway / server
 cargo test -p fluxdown_cli           # CLI
 cd web && bun test && cd ..          # Web UI
-cargo test -p fluxdown_mobile        # Shared native mobile core
 ```
 
 </details>

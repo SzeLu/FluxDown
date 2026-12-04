@@ -184,7 +184,7 @@ CONTRIBUTING → *What does not qualify* 中有两条正对 FluxDown：
 
 1. > Software that is a **desktop**, mobile, or command-line application, which relies on a separate file synchronisation/server program
 
-   FluxDown PC 使用 GPUI，移动端为原生 Android/iOS。**此类 PR 应定位在 `fluxdown-agent --server` + `fluxdownd`**：headless Rust 服务链路自带 Web UI（端口 17800），可独立部署、无需桌面客户端。桌面 App 是可选客户端而非前提。
+   FluxDown 桌面端使用 GPUI。**此类 PR 应定位在 `fluxdown-agent --server` + `fluxdownd`**：headless Rust 服务链路自带 Web UI（端口 17800），可独立部署、无需桌面客户端。桌面 App 是可选客户端而非前提。
 
 2. > Software contributions that merely **port an existing application to another system** (e.g., Dockerization)
 

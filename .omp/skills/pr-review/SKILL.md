@@ -61,8 +61,8 @@ Rust 构建复用主目录 target 免全量编译：worktree 内每条 cargo 命
 - 实际行为是否等于 PR 描述与关联 issue 的诉求；有没有描述外的顺手改动（夹带 = 退回拆分）。
 - 边界与错误路径：空值、超大文件 >2GB、取消/暂停/恢复、重试、并发竞态、状态码转移（见 `.omp/knowledge/engine.md`）。
 - 硬不变式（`AGENTS.md` §4）：actor drain `resolve_rx`/`plugin_retry_rx`、PG 字节列 `BIGINT` + 双 schema + 迁移、子进程 `proc::no_console_window`、anyhow `{e:#}`、BT 只认哨兵、复制链接读 `origin_url`、RSS 无人值守、单写者锁、空闲静默。
-- wire 兼容：protocol DTO/事件改动不破坏 GPUI、Web、原生移动端；严格事件枚举新增要升协议版本。
-- 跨平台：Windows/macOS/Linux 路径、权限、编码；移动端 feature 关闭时（`plugins`/`components`）主链路零变化。
+- wire 兼容：protocol DTO/事件改动不破坏 GPUI、Web、headless；严格事件枚举新增要升协议版本。
+- 跨平台：Windows/macOS/Linux 路径、权限、编码；可选 feature 关闭时（`plugins`/`components`）主链路零变化。
 
 ### 性能
 - current_thread actor 内无阻塞 IO/长计算（应 `spawn_blocking` 或 off-actor）；锁不跨 `.await`。
@@ -72,7 +72,7 @@ Rust 构建复用主目录 target 免全量编译：worktree 内每条 cargo 命
 
 ### 完整性
 - 测试：新行为、边界、回归有测试且能抓住真实 bug；无测源码文本 / mock 回显 / 只测不 panic 的伪测试。
-- 镜像契约（`AGENTS.md` §5 索引的 `.omp/rules/mirror-*.md`，按改动文件命中各规则 `globs` 逐条核对）：改了一侧没改另一侧即不完整（RSS filter、排序/来源构成 Web 镜像、webhook 事件名、protocol ↔ `web/src/lib/rpc/protocol`、UniFFI DTO ↔ Kotlin/Swift 等）。
+- 镜像契约（`AGENTS.md` §5 索引的 `.omp/rules/mirror-*.md`，按改动文件命中各规则 `globs` 逐条核对）：改了一侧没改另一侧即不完整（RSS filter、排序/来源构成 Web 镜像、webhook 事件名、protocol ↔ `web/src/lib/rpc/protocol` 等）。
 - i18n：新增文案 en + zh 基线对齐（`assets/i18n/{en,zh}.json`），无硬编码文案；`assets/i18n` 的其余语言不要求补（合入 main 后由 `i18n-mt.yml` qwen-mt 自动翻译）；扩展 `ru.ts` / `zh-TW.ts` 允许是 en 文本占位。
 - API 改动重生成 `website-v2/public/openapi.json`；架构/契约变化同步 `.omp/knowledge/*`。
 - lint 红线：非测试 `unwrap`/`expect`、静默忽错、`todo!`、通配 import、新增 `unsafe`（`rule://no-unsafe-in-rust`）、用 `allow` 消音。
@@ -121,12 +121,10 @@ flowchart TD
 |任何 Rust|`cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`|
 |`native/engine`|`cargo nextest run -p fluxdown_engine <filter>`；插件相关加 `--features plugins,components`|
 |`native/{api,protocol,daemon,engine_protocol,link,logfile,cli}`|`cargo nextest run -p <crate>`；API 改动跑 `gen_openapi` 后确认无漂移|
-|`native/agent` / `native/mobile` / `crates/*`|`cargo nextest run -p <crate>`|
+|`native/agent` / `crates/*`|`cargo nextest run -p <crate>`|
 |`web/`|`cd web && bun install --frozen-lockfile && bun run lint && bun run test && bun run build`|
 |`website-v2/`|`cd website-v2 && bun install --frozen-lockfile && bun run test`|
 |`fluxDown/`（扩展）|`cd fluxDown && npm ci && npm run build`|
-|`mobile/Android`|`AGENTS.md` §2 的 gradle 命令|
-|`mobile/FluxDown`|`AGENTS.md` §2 的 FluxKit 测试与 Xcode 构建命令|
 
 禁 `cargo test --workspace`（项目禁令）。推送后 CI 会重跑，合并前等它结束（§6）。
 

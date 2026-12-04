@@ -4,7 +4,7 @@ condition: native/**
 interruptMode: never
 ---
 
-你正在修改 FluxDown Rust 本机核心或宿主。GPUI 桌面与 headless 运行于 `native/{protocol,daemon,agent}`；原生 Android/iOS 经 `native/mobile` 复用进程内 daemon + agent 或连接远端 `/rpc`。
+你正在修改 FluxDown Rust 本机核心或宿主。GPUI 桌面与 headless 运行于 `native/{protocol,daemon,agent}`。
 
 ## 固定分层
 
@@ -61,7 +61,7 @@ protocol <- daemon / agent / clients
 
 ## 迁移纪律
 
-- 原生移动端复用 `EventSink`、`HostSelection`、`ApiHost` 与既有错误类型；禁止复制出第二套引擎 actor 语义。
+- 各宿主复用 `EventSink`、`HostSelection`、`ApiHost` 与既有错误类型；禁止复制出第二套引擎 actor 语义。
 - 一个 data dir 同时只允许一个 Engine/daemon 写入；禁止 daemon 与其它宿主或 CLI `--local` 共享 DB 并发运行。
 - 云状态机只归 agent；不保留双 Token、双 SSE、双 revision 实现。已被当前客户端消费的旧数据迁移与主题兼容必须保留。
 - 只为真实迁移切片创建模块；禁止预建空目录、空 trait、占位 handler、假成功响应或无运行行为的二进制。

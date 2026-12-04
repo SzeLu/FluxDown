@@ -57,10 +57,10 @@ repeatGap: 2
 |`native/agent/src/platform/app_icon/`|应用图标：Windows 跨进程 `WM_SETICON`（只认类名 `GpuiFast::Window` + 进程映像 = 同目录桌面程序，HICON 由 agent RAII 持有）、`.lnk` `IconLocation` 改写（`windows` 类型化 COM，目标 fail-closed）、`fluxdown-desktop.exe` 图标资源改写（`Begin/Update/EndUpdateResourceW` 只作用于同目录临时副本，句柄 RAII、失败丢弃；读资源用纯 Rust 有界 PE 解析，不碰 OS 映射；校验后 `MoveFileExW` 原子替换，从不改名运行中的 exe）；macOS `NSWorkspace.setIcon` 为安全 API；Linux X11 `_NET_WM_ICON` 用 x11rb 安全 API，零 unsafe|
 |`crates/app/src/app_icon.rs`（**`crates/*` 唯一例外**，用户 2026-10-30 决定）|macOS `NSApplication::setApplicationIconImage(Some(..))` 单个调用（objc2 因参数可为 `None` 标为 `unsafe fn`；Cmd-Tab / 强制退出窗口只读它，Dock tile 安全 API 覆盖不到）；主线程由 `MainThreadMarker` 证明、参数恒为 `Some`。不得扩到其他调用|
 
-`native/{api,protocol,daemon,server,mobile}`、`crates/*`（GPUI，上表 `crates/app/src/app_icon.rs` 单点例外除外）、`native/nmh`、`scripts/desktop-dev` 的项目源码保持零 unsafe；冻结 server 不改动。测试不自动豁免：先用安全 API，确需独立平台 oracle 才保留最小 FFI 并检查失败。
+`native/{api,protocol,daemon,server}`、`crates/*`（GPUI，上表 `crates/app/src/app_icon.rs` 单点例外除外）、`native/nmh`、`scripts/desktop-dev` 的项目源码保持零 unsafe；冻结 server 不改动。测试不自动豁免：先用安全 API，确需独立平台 oracle 才保留最小 FFI 并检查失败。
 
 ## 防止回归
 
 - workspace deny `unsafe_op_in_unsafe_fn` 与 `clippy::undocumented_unsafe_blocks`；NMH 以 `forbid(unsafe_code)` 锁定安全实现。不得 allow/命令行关闭这些检查来消音。
-- 源码扫描不覆盖第三方实现及宏展开。`native/mobile`（`fluxdown_mobile`）的 UniFFI 导出宏是独立审计边界：手写源码仍零 unsafe，宏生成的 FFI 胶水不计入“零 unsafe”声明；若 workspace lint 命中宏展开，只允许在该 crate 针对具体生成 lint 局部放行并注明边界，不得全局关闭。也不要另写第二套 ABI。
+- 源码扫描不覆盖第三方实现及宏展开；宏生成的 FFI 胶水不计入“零 unsafe”声明，不得为此全局关闭 lint，也不要另写第二套 ABI。
 - 验证实际目标与 feature：macOS 编译通过不证明 Windows cfg 已编译；没有目标运行环境时明确报告限制。规则准入变更同步根 AGENTS.md、RULES.md 与 WATCHDOG.md，避免相互矛盾。
