@@ -81,8 +81,8 @@ fn available_space_impl(dir: &Path) -> Option<u64> {
     // fs2 0.4.3 对 available/free/total 都做普通乘法且不暴露原始计数；
     // 保留此边界，避免异常或虚拟文件系统的大计数导致 panic/回绕。
     // 64-bit target 上 fsblkcnt_t/f_frsize 均为 64 位,无截断;32-bit
-    // glibc 旧 ABI / 32-bit Android 上 fsblkcnt_t 为 u32,存在与 apple
-    // 相同的大卷截断风险——FluxDown 仅支持 64 位桌面端,不在支持矩阵内。
+    // glibc 旧 ABI 上 fsblkcnt_t 为 u32,存在与 apple 相同的大卷截断风险
+    // ——FluxDown 仅支持 64 位桌面端,不在支持矩阵内。
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: c_path 有效且 NUL 结尾；stat 提供正确对齐、足够大小的可写出参。
     let ret = unsafe { libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) };

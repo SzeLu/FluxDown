@@ -246,8 +246,7 @@ impl Notifier {
             .map_err(|error| error.to_string())
     }
 
-    /// Android / iOS：通知由宿主应用经平台 API 发送（前台服务通知 / UserNotifications），
-    /// agent 进程内没有可用的系统通知后端。
+    /// 其它平台：agent 进程内没有可用的系统通知后端。
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     fn send(
         &self,

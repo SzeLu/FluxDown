@@ -844,7 +844,7 @@ fn cached_system_proxy_probe(probe: impl FnOnce() -> SystemProxySnapshot) -> Sys
     fresh
 }
 
-/// 其余平台（Android/iOS 等）：沙箱环境不支持任意子进程与桌面配置源，保持
+/// 其它平台：不支持任意子进程与桌面配置源，保持
 /// 原有行为直接返回 `None`。
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn detect_system_proxy() -> Result<Option<ProxyConfig>, DownloadError> {

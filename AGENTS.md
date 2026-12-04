@@ -107,7 +107,7 @@ cd fluxDown && npm run dev            # 扩展（Chrome）；dev:firefox / build
 - `fluxdown_daemon`：独占 engine / 下载 DB，拥有任务、队列、组、下载设置、RSS、插件、Webhook 与选择。`fluxdown_agent`：UI Gateway 与 FluxCloud owner（Token、设备身份、同步、远程任务、捕获、兼容 API），只经 protocol RPC 调 daemon。
 - `fluxdown_link`：局域网直连 L1 协议，零引擎 / DB / UI 依赖。`fluxdown_logfile`：desktop 与 agent 共用诊断日志，零第三方依赖。
 - `crates/*`（GPUI）：`app` 是唯一 composition root，capability 只依赖本地端口与 protocol DTO（`rule://gpui-crate-architecture`）。
-- **feature 门控**：`plugins` / `components` 默认关（desktop / server 开，CLI 关），关闭时下载主链路零行为变化（no-op `PluginManager`）。`bt` / `ed2k` 默认开。共享 crate 的 `cfg(target_os = "android"/"ios")` 平台分支暂留，不再维护移动客户端。
+- **feature 门控**：`plugins` / `components` 默认关（desktop / server 开，CLI 关），关闭时下载主链路零行为变化（no-op `PluginManager`）。`bt` / `ed2k` 默认开。共享 crate 不再有 Android / iOS 专属 `cfg` 分支；仅保留非桌面平台的通用兜底实现。
 
 **编译期陷阱**
 - GPUI = crates.io gpui-fast + gpui-kit 同一发布版（各包开 `gpui-fast` feature）、engine 的 `quickjs-jit` 与 gpui-shell 同版本、根 `[patch.crates-io]` 的 librqbit 系补丁 / `third_party/librqbit-dualstack-sockets` 与 `profile.release` 不设 `panic="abort"`：改 `Cargo.toml` / `Cargo.lock` / `third_party/` 前读 `rule://workspace-patches`。

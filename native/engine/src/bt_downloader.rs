@@ -951,10 +951,10 @@ impl SharedBtSession {
             // with optional persistence. When DHT is on we pin the routing
             // table file inside our app-private data directory. librqbit's
             // default resolves a system config/cache dir (via `directories`),
-            // which FAILS on Android (no XDG dirs) and surfaces as "BT session
-            // init failed: error initializing persistent DHT". Providing an
-            // explicit path makes it work on every platform and keeps DHT
-            // state next to session.json.
+            // which can fail on platforms without XDG dirs and surfaces as
+            // "BT session init failed: error initializing persistent DHT".
+            // Providing an explicit path makes it work on every platform and
+            // keeps DHT state next to session.json.
             dht: dht.then(|| librqbit::DhtSessionConfig {
                 // 多节点 bootstrap：上游默认仅 transmissionbt + libtorrent.org
                 // （后者在部分网络反复失败），补主流路由器保证纯 DHT 磁力

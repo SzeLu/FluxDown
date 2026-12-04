@@ -1603,10 +1603,6 @@ pub const DEFAULT_BROWSER_UA: &str = if cfg!(target_os = "macos") {
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
 } else if cfg!(target_os = "windows") {
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
-} else if cfg!(target_os = "android") {
-    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36"
-} else if cfg!(target_os = "ios") {
-    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 } else {
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
 };
@@ -1642,7 +1638,7 @@ const BOT_CHALLENGE_TAG: &str = "bot-challenge";
 const POST_ONLY_TAG: &str = "post-only";
 
 /// 探测发现端点只接受 POST（如 OneDrive `*.svc.ms/transform/zip` 打包下载）时的
-/// 任务错误文案。客户端按全文匹配本地化（GPUI / Web / Android / iOS 镜像同一字符串），
+/// 任务错误文案。客户端按全文匹配本地化（GPUI / Web 镜像同一字符串），
 /// 改动须同步各端。
 pub const POST_ONLY_ENDPOINT_MESSAGE: &str =
     "This link only accepts POST requests (HTTP 405); start the download from the browser";

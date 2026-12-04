@@ -4,7 +4,7 @@
 //! 分配并写零 `[EOF, len)`：Linux exfat / vfat 在 ftruncate 扩展时就同步零填充
 //! （`cont_write_begin`），macOS exFAT 推迟到首次高偏移写入时零填充 `[VDL, offset)`。
 //! 两者耗时都与距离成正比——整文件预分配或从 `k·N/n` 起写的均匀分段，在
-//! ~15 MB/s 的 SD 卡上让 1 GB 任务在首字节前卡近一分钟（#974，Android exFAT SD 卡）。
+//! ~15 MB/s 的 SD 卡上让 1 GB 任务在首字节前卡近一分钟（#974，exFAT SD 卡）。
 //!
 //! Unix 上这类目标改走 `FileLayout::GrowOnWrite`：不预分配，全新任务只规划一个段，
 //! 拆分时持有者最多保留 [`FRONTIER_WINDOW_BYTES`]、帮手紧接其后起写——所有写入
@@ -68,7 +68,7 @@ impl FileLayout {
 ///
 /// Unix：在当前末尾试延伸 [`EXTEND_PROBE_BYTES`]，看分配块是否随之增长（稀疏
 /// 文件系统不增长），随后截回原长——既有数据不受影响。`st_blocks` 在 Linux /
-/// Android / macOS 上以 512 字节为单位；判据取一半容忍末簇已有余量。
+/// macOS 上以 512 字节为单位；判据取一半容忍末簇已有余量。
 /// Windows：NTFS 走 sparse 标记，非 NTFS 退回物理预分配（见 `preallocate_file_len`），
 /// 保持原行为。
 #[cfg(unix)]

@@ -3,7 +3,7 @@
 //! 配置键 [`PROXY_RULES_KEY`] 的值是 JSON 数组，数组顺序即优先级，第一条命中的
 //! 启用规则生效。本模块是匹配的**唯一实现**；客户端只经 `daemon.config.proxyRoute`
 //! 询问（[`validate`] + [`explain`]）。宽松解析与 `fluxdown_protocol::proxy_rules`、
-//! Web / Android / iOS 解析器逐条一致：空串 / 非法 JSON / 非数组 → 空列表，非对象
+//! Web 解析器逐条一致：空串 / 非法 JSON / 非数组 → 空列表，非对象
 //! 元素跳过但保留数组下标，字段缺失或类型错误回退默认值。
 //!
 //! 作用范围：只有跟随全局（`tasks.proxy_url == ""`）的任务、未自带代理的 RSS

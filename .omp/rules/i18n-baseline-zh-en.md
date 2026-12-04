@@ -27,7 +27,7 @@ interruptMode: never
 3. 删键同理两边一起删；改键名等于删旧加新。
 4. **不要手补 `assets/i18n/` 的非基线语言**：缺键在运行时按键级回退英文，不是 bug；合入 main 后自动化发现并直接补齐。人工修正某条已有译文可以直接改（锁文件里有记录的译文，只在 en 原文变化时才重译；无记录的现存译文视为人工译文，不覆盖）；同类术语问题优先改 `i18n/glossary/<locale>.md`。
 5. GPUI（`build.rs`）与 Web（Vite 插件 / bun 预加载生成 `virtual:i18n-tables`，见 `web/i18n-tables.ts`）都自动发现 `assets/i18n/*.json`。新增一门语言 = 加 JSON（至少含 `languageNativeName`）+ `i18n/glossary/<locale>.md`（含 `## qwen-mt 机器翻译配置` JSON 块，缺则该语言不被翻译），之后自动化负责补全。官网语言集在 `website-v2/src/i18n/config.ts::LANGS`（en、zh 手写，其余机翻；`scripts/i18n-mt` 按正则读同一常量，`astro.config.mjs` 同契约），加官网语言 = 改 `LANGS` 及同文件各 `Record<Lang, …>` + 确认有对应术语表（站点码小写，`zh-tw` 对应 `zh-TW.md`）+ `bun run i18n:generate`。
-6. 共享 crate 的 `cfg(target_os = "android"/"ios")` 平台分支暂留，不再维护移动客户端；新增键时无需为它们单独生成资源。
+6. 移动客户端已移除，共享 crate 不再有 Android / iOS 专属 `cfg` 分支；新增键只需覆盖桌面 / headless / Web / 扩展。
 
 ## 非基线语言（自动化维护）
 

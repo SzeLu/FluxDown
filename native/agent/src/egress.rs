@@ -129,7 +129,7 @@ impl Egress {
         Self::dynamic(move || Some(Arc::clone(&source)))
     }
 
-    /// 来源随宿主生命周期变化（原生 Android：本机主机可能未运行）；`None` = 当前没有。
+    /// 来源随宿主生命周期变化；`None` = 当前没有。
     #[must_use]
     pub fn dynamic(
         provider: impl Fn() -> Option<Arc<dyn EgressSource>> + Send + Sync + 'static,

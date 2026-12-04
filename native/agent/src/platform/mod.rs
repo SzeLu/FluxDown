@@ -649,7 +649,7 @@ fn launch_path(path: &Path, reveal: bool) -> Result<(), PlatformError> {
     open_with_shell(path)
 }
 
-/// Android / iOS：由宿主应用（Intent / UIDocumentInteraction）打开文件，agent 进程内不可用。
+/// 其它平台：agent 进程内无法打开文件。
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn launch_path(_path: &Path, _reveal: bool) -> Result<(), PlatformError> {
     Err(PlatformError::Unsupported(

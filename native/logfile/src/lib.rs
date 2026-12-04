@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-pub use sanitize::{ANDROID_DISK_URL_PATTERN, SANITIZE_PATTERNS};
+pub use sanitize::SANITIZE_PATTERNS;
 pub use time::utc_timestamp;
 
 use throttle::{Decision, Summary, Throttle};

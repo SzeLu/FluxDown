@@ -498,12 +498,9 @@ const RAMP_SOFT_PROBE_TASK_BUDGET: u32 = 6;
 
 /// hint 解封天花板：在无负面域名 cap、且存在正面 hint 时，允许把 `worker_cap`
 /// 抬到 `hint × 2`（下一档探索空间），但仍受此平台上限与 [`MAX_SEGMENTS`] 钳制。
-/// 移动端连接/电量更敏感，上限减半；桌面端封顶 64（自动探索不进入高风险区间）。
-/// 证据门槛：仅当调用方显式允许（用户 Auto 默认档）且无未过期负面 cap 时生效；
-/// ramp 的 IMPROVE/Collapse/reject 反馈闭环全额保留，解封只放宽天花板不跳过评估。
-#[cfg(any(target_os = "android", target_os = "ios"))]
-const HINT_UNCAP_MAX: usize = 32;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// 封顶 64（自动探索不进入高风险区间）。证据门槛：仅当调用方显式允许（用户 Auto 默认档）
+/// 且无未过期负面 cap 时生效；ramp 的 IMPROVE/Collapse/reject 反馈闭环全额保留，
+/// 解封只放宽天花板不跳过评估。
 const HINT_UNCAP_MAX: usize = 64;
 
 /// Range 能力裁决（`range_verdict: AtomicU8` 的取值）。
