@@ -43,6 +43,7 @@ pub mod permission;
 pub mod platform;
 pub mod plugin_revocation;
 pub mod power;
+pub mod preferences;
 pub mod private_plugin;
 pub mod remote;
 pub mod runtime;

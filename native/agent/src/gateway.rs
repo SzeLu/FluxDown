@@ -48,6 +48,7 @@ use crate::lifecycle::Lifecycle;
 use crate::link::LinkService;
 use crate::platform::PlatformError;
 use crate::power::PowerService;
+use crate::preferences::LocalPreferences;
 use crate::private_plugin::PrivatePluginService;
 use crate::remote::{RemoteError, RemoteTaskService};
 use crate::server_mode::{AuthThrottle, ServerHandle};
@@ -72,6 +73,8 @@ pub struct GatewayService {
     auth: Arc<CloudAuthService>,
     cloud: Arc<CloudApi>,
     sync: Arc<SyncService>,
+    /// 设备本地偏好：`agent.preferences.patch` 与平台操作（应用图标、日志级别）的写入方。
+    preferences: LocalPreferences,
     remote: Arc<RemoteTaskService>,
     notify: Arc<CloudNotifyService>,
     /// AI 助手；嵌入式宿主不装配（`agent.assistant.*` 返回 Unsupported）。
@@ -136,12 +139,14 @@ impl GatewayService {
             Arc::clone(&blobs),
         ));
         sync.attach_notifier(Arc::clone(&local.notifier));
+        let preferences = LocalPreferences::new(events.clone(), state.clone(), store.clone());
         Self {
             daemon,
             events,
             auth,
             cloud,
             sync,
+            preferences,
             remote,
             notify,
             assistant: None,
@@ -1505,25 +1510,24 @@ impl GatewayService {
                     RpcErrorData::new(ApplicationErrorCode::Internal, false)
                 })?;
                 let level = fluxdown_logfile::startup::setting_name(configured);
-                let revision_now = self
-                    .sync
-                    .project_local_preference(key.clone(), level.into())
-                    .await;
+                let revision_now = self.preferences.project(key.clone(), level.into()).await;
                 revision = revision.max(revision_now);
                 continue;
             }
-            // JSON null = 恢复默认（墓碑）：本机移除该偏好 / daemon 键回到默认，并把删除同步给云端。
+            // JSON null = 恢复默认（墓碑）：本机移除该偏好 / daemon 键回到默认。
             let deleted = value.is_null();
             let result = if sync {
                 self.sync
                     .mark_local(key.clone(), value.clone(), deleted)
                     .await
+                    .map_err(sync_error_data)
             } else {
-                self.sync
-                    .set_local_preference(key.clone(), value.clone(), deleted)
+                self.preferences
+                    .set(key.clone(), value.clone(), deleted)
                     .await
+                    .map_err(preference_error_data)
             };
-            revision = revision.max(result.map_err(sync_error_data)?);
+            revision = revision.max(result?);
         }
         to_value(fluxdown_protocol::AgentPreferencesPatchResult { ok: true, revision })
     }
@@ -1784,14 +1788,14 @@ impl GatewayService {
                 == Some(value.as_str())
         });
         if !unchanged {
-            self.sync
-                .set_local_preference(
+            self.preferences
+                .set(
                     APP_ICON_PREF_KEY.to_owned(),
                     serde_json::Value::String(value.clone()),
                     false,
                 )
                 .await
-                .map_err(sync_error_data)?;
+                .map_err(preference_error_data)?;
         }
         to_value(AppIconStateDto { value })
     }
@@ -2250,6 +2254,11 @@ fn sync_error_data(error: crate::sync::SyncError) -> RpcErrorData {
         SyncError::Protocol(message) => internal_error("config sync protocol", message),
         SyncError::State(error) => internal_error("agent state", error),
     }
+}
+
+/// 设备本地偏好写入失败：只有状态文件落盘失败一种原因，按内部错误上报。
+fn preference_error_data(error: crate::state::StateError) -> RpcErrorData {
+    internal_error("agent preferences", error)
 }
 
 #[derive(Clone)]

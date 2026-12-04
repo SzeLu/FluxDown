@@ -523,7 +523,7 @@ async fn run_agent(
         blobs.clone(),
         diagnostics.clone(),
         update,
-        shared_state,
+        shared_state.clone(),
         store.clone(),
         api_switches,
         api_token.clone(),
@@ -555,6 +555,11 @@ async fn run_agent(
         host,
         cancel.clone(),
     ));
+    let preferences = crate::preferences::LocalPreferences::new(
+        events.clone(),
+        shared_state.clone(),
+        store.clone(),
+    );
     #[cfg(feature = "desktop")]
     if server.is_none() {
         // 应用图标：启动对账 + 跟随偏好变化（托盘由外壳控制器读同一偏好）；旧 Flutter 选择在此一次性迁移。
@@ -562,7 +567,7 @@ async fn run_agent(
             crate::app_icon::AppIconService::new(
                 &paths.agent_data_dir,
                 paths.daemon_data_dir.clone(),
-                sync,
+                preferences.clone(),
                 events.clone(),
                 notifier,
                 shell,

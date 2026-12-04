@@ -46,6 +46,7 @@ use tokio_util::sync::CancellationToken;
 use crate::cloud::{CloudApi, CloudError};
 use crate::daemon_client::DaemonClient;
 use crate::event_hub::AgentEventHub;
+use crate::preferences::LocalPreferences;
 use crate::state::{AgentState, StateStore};
 use fluxdown_protocol::CUSTOM_THEMES_KEY;
 use fluxdown_protocol::{setting_spec, validate_value, value_to_daemon_config};
@@ -142,6 +143,8 @@ pub struct SyncService {
     events: AgentEventHub,
     state: Arc<Mutex<AgentState>>,
     store: Arc<StateStore>,
+    /// 设备本地偏好写入方（同步开关 / 逐项选择之外的偏好键）。
+    preferences: LocalPreferences,
     gate: Mutex<()>,
     /// 本地变更 / 开关变化：唤醒等待中的循环。
     wake: Notify,
@@ -167,12 +170,14 @@ impl SyncService {
         store: Arc<StateStore>,
     ) -> Self {
         let rpc: Arc<dyn DaemonRpc> = daemon.clone();
+        let preferences = LocalPreferences::new(events.clone(), state.clone(), store.clone());
         Self {
             cloud,
             daemon,
             events,
             state,
             store,
+            preferences,
             gate: Mutex::new(()),
             wake: Notify::new(),
             resume: Notify::new(),
@@ -1062,7 +1067,7 @@ impl SyncService {
             )));
         }
         let Some(spec) = setting_spec(&key).filter(|spec| spec.owner != SyncOwner::Excluded) else {
-            return self.set_local_preference(key, value, deleted).await;
+            return Ok(self.preferences.set(key, value, deleted).await?);
         };
         if spec.owner == SyncOwner::Collection {
             // 集合成员由集合引擎对账写入:这里写墓碑会绕过「插件卸载记录」与批量删除闸门。
@@ -1119,40 +1124,6 @@ impl SyncService {
         self.persist().await?;
         self.wake.notify_one();
         Ok(revision)
-    }
-
-    /// 只写本机偏好，不进入同步（设备本地偏好、目录外键）；返回写入后的偏好 revision。
-    pub async fn set_local_preference(
-        &self,
-        key: String,
-        value: Value,
-        deleted: bool,
-    ) -> Result<u64, SyncError> {
-        let preferences = {
-            let mut state = self.state.lock().await;
-            if deleted {
-                state.preferences.values.remove(&key);
-            } else {
-                state.preferences.values.insert(key, value);
-            }
-            state.preferences.revision = state.preferences.revision.saturating_add(1);
-            state.preferences.clone()
-        };
-        let revision = preferences.revision;
-        self.persist().await?;
-        self.events
-            .publish(AgentEvent::PreferencesChanged(preferences));
-        Ok(revision)
-    }
-
-    /// Project a preference whose durable source is managed outside the sync store.
-    pub(crate) async fn project_local_preference(&self, key: String, value: Value) -> u64 {
-        let mut state = self.state.lock().await;
-        state.preferences.values.insert(key, value);
-        state.preferences.revision = state.preferences.revision.saturating_add(1);
-        self.events
-            .publish(AgentEvent::PreferencesChanged(state.preferences.clone()));
-        state.preferences.revision
     }
 }
 

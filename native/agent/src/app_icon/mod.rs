@@ -26,8 +26,8 @@ use tokio_util::sync::CancellationToken;
 use crate::event_hub::AgentEventHub;
 use crate::notification::{Notifier, NotifierIcon};
 use crate::platform::PlatformError;
+use crate::preferences::LocalPreferences;
 use crate::shell::{ShellState, TrayIconSource};
-use crate::sync::SyncService;
 #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 pub(crate) use store::write_atomic;
 pub(crate) use store::{IconStore, StoreError};
@@ -272,7 +272,7 @@ pub(crate) async fn preference_lock() -> tokio::sync::MutexGuard<'static, ()> {
 /// 订阅偏好、启动对账并串行落实应用图标。
 pub(crate) struct AppIconService {
     store: IconStore,
-    sync: Arc<SyncService>,
+    preferences: LocalPreferences,
     events: AgentEventHub,
     notifier: Arc<Notifier>,
     /// 官方 UI 连接状态：程序本体图标补丁被运行中的桌面进程挡住时，等它断开后重试。
@@ -285,14 +285,14 @@ impl AppIconService {
     pub(crate) fn new(
         agent_data_dir: &Path,
         legacy_data_dir: PathBuf,
-        sync: Arc<SyncService>,
+        preferences: LocalPreferences,
         events: AgentEventHub,
         notifier: Arc<Notifier>,
         shell: Arc<ShellState>,
     ) -> Self {
         Self {
             store: IconStore::new(agent_data_dir),
-            sync,
+            preferences,
             events,
             notifier,
             shell,
@@ -443,8 +443,8 @@ impl AppIconService {
 
     async fn write_preference(&self, choice: &AppIconChoice) {
         if let Err(error) = self
-            .sync
-            .set_local_preference(
+            .preferences
+            .set(
                 APP_ICON_PREF_KEY.to_owned(),
                 Value::String(choice.to_preference()),
                 false,
