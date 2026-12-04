@@ -71,9 +71,8 @@ describe('同步范围：协议与文案对齐', () => {
       'SyncHistoryDialog.tsx',
       'CloudFeaturesCard.tsx',
     ].map((file) => Bun.file(new URL(file, import.meta.url)).text())
-    const plugin = Bun.file(new URL('../extensions/PluginSyncToggles.tsx', import.meta.url)).text()
     const used = new Set<string>()
-    for (const text of await Promise.all([...files, plugin])) {
+    for (const text of await Promise.all(files)) {
       for (const match of text.matchAll(/['"`](sync[A-Z][A-Za-z]+)['"`]/g)) used.add(match[1] as string)
     }
     expect(used.size > 30).toBe(true)

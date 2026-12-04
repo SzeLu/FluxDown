@@ -4,7 +4,7 @@
 //! 最大者），保证列表展示的版本就是 `daemon.plugin.marketInstall` 实际装上的版本。
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::HashMap,
     time::{Duration, Instant},
 };
 
@@ -13,36 +13,6 @@ use fluxdown_protocol::{MarketEntryDto, PluginDto};
 /// 引擎只安装 `yanked == "none"` 的条目（`MarketClient::install_latest` 不放行任何撤回版本）。
 fn installable(entry: &MarketEntryDto) -> bool {
     entry.yanked == "none"
-}
-
-/// 私有商店条目的渠道标记（`MarketEntryDto.channel`）；公开市场条目无此字段。
-const PRIVATE_CHANNEL: &str = "private";
-
-/// 条目来自私有商店（`agent.privatePlugin.list`）。
-pub fn is_private_entry(entry: &MarketEntryDto) -> bool {
-    entry.channel.as_deref() == Some(PRIVATE_CHANNEL)
-}
-
-/// 插件由私有商店安装（`PluginDto.source == "private"`）；空 / 其他值 = 公开市场 / 本机包 / 旧版安装。
-pub fn is_private_install(plugin: &PluginDto) -> bool {
-    plugin.source == PRIVATE_CHANNEL
-}
-
-/// 安装 / 更新所走的目录渠道：决定重新拉取哪份目录、调用哪个安装方法。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MarketChannel {
-    Public,
-    Private,
-}
-
-impl MarketChannel {
-    pub fn of(entry: &MarketEntryDto) -> Self {
-        if is_private_entry(entry) {
-            Self::Private
-        } else {
-            Self::Public
-        }
-    }
 }
 
 /// 每个插件一条：最新可安装版本；全部撤回（下架）的插件不出现在市场列表中。
@@ -100,28 +70,10 @@ pub fn filter_market<'a>(entries: &'a [MarketEntryDto], query: &str) -> Vec<&'a 
 }
 
 /// 分页切片：`items` 的前 `limit` 条可见，`remaining` = 其后还没展开的条数（0 = 不再显示「显示更多」）。
-/// 公开市场与专属插件区共用；`limit` 超过总数时全部可见、`remaining` 为 0。
+/// `limit` 超过总数时全部可见、`remaining` 为 0。
 pub fn page_of<T>(items: &[T], limit: usize) -> (&[T], usize) {
     let shown = limit.min(items.len());
     (&items[..shown], items.len() - shown)
-}
-
-/// 专属插件区条目数达到该值才出现搜索框：少量条目一眼可见，不占一行输入框。
-pub const PRIVATE_SEARCH_MIN_ENTRIES: usize = 8;
-
-/// 专属插件区是否显示搜索框（`total` = 可装条目数，未过滤）。
-pub fn private_search_visible(total: usize) -> bool {
-    total >= PRIVATE_SEARCH_MIN_ENTRIES
-}
-
-/// 专属插件区过滤：搜索框不可见时忽略 `query`（残留的关键字不能在看不见的输入框里隐藏条目），
-/// 可见时与公开市场同一规则（[`filter_market`]）。
-pub fn filter_private<'a>(entries: &'a [MarketEntryDto], query: &str) -> Vec<&'a MarketEntryDto> {
-    if private_search_visible(entries.len()) {
-        filter_market(entries, query)
-    } else {
-        entries.iter().collect()
-    }
 }
 
 /// 市场列表排序方式；仅内存态，不持久化。
@@ -132,19 +84,16 @@ pub enum MarketSort {
     Default,
     /// 发布时间倒序。
     Newest,
-    /// 收藏数倒序（同数按发布时间倒序）。
-    Favorites,
 }
 
 impl MarketSort {
-    pub const ALL: [Self; 3] = [Self::Default, Self::Newest, Self::Favorites];
+    pub const ALL: [Self; 2] = [Self::Default, Self::Newest];
 
     /// 下拉项 / 当前值的 i18n 键。
     pub fn label_key(self) -> &'static str {
         match self {
             Self::Default => "marketSortDefault",
             Self::Newest => "marketSortNewest",
-            Self::Favorites => "marketSortFavorites",
         }
     }
 }
@@ -159,29 +108,14 @@ fn newest_first(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// 收藏筛选 + 排序（与 Web `arrangeMarket` 共用 `market_sort_cases.json`）。
-/// 排序均为稳定排序，平手保持输入（索引）顺序。
-pub fn arrange_market<'a>(
-    mut entries: Vec<&'a MarketEntryDto>,
-    sort: MarketSort,
-    counts: &BTreeMap<String, u64>,
-    mine: &HashSet<String>,
-    favorites_only: bool,
-) -> Vec<&'a MarketEntryDto> {
-    if favorites_only {
-        entries.retain(|entry| mine.contains(&entry.plugin_id));
-    }
-    let count_of = |entry: &MarketEntryDto| counts.get(&entry.plugin_id).copied().unwrap_or(0);
+/// 市场排序（与 Web `arrangeMarket` 共用 `market_sort_cases.json`）。
+/// 排序为稳定排序，平手保持输入（索引）顺序。
+pub fn arrange_market(mut entries: Vec<&MarketEntryDto>, sort: MarketSort) -> Vec<&MarketEntryDto> {
     match sort {
         MarketSort::Default => {}
         MarketSort::Newest => {
             entries.sort_by(|a, b| newest_first(&a.publish_time, &b.publish_time));
         }
-        MarketSort::Favorites => entries.sort_by(|a, b| {
-            count_of(b)
-                .cmp(&count_of(a))
-                .then_with(|| newest_first(&a.publish_time, &b.publish_time))
-        }),
     }
     entries
 }
@@ -220,15 +154,11 @@ pub enum MarketAction {
     Unavailable,
 }
 
-/// 开发模式插件的源码由本地目录管理，不从市场覆盖；私有商店安装的插件不被公开市场条目
-/// 覆盖（公开行按「已安装」处理），其更新只取自私有条目。
+/// 开发模式插件的源码由本地目录管理，不从市场覆盖。
 pub fn market_action(entry: &MarketEntryDto, installed: Option<&PluginDto>) -> MarketAction {
     match installed {
         None if installable(entry) => MarketAction::Install,
         None => MarketAction::Unavailable,
-        Some(plugin) if is_private_install(plugin) && !is_private_entry(entry) => {
-            MarketAction::Installed
-        }
         Some(plugin)
             if !plugin.dev_mode
                 && installable(entry)
@@ -240,25 +170,12 @@ pub fn market_action(entry: &MarketEntryDto, installed: Option<&PluginDto>) -> M
     }
 }
 
-/// 私有条目的安装将替换本机同 id 的非私有插件（公开市场 / 本机包安装的；dev 副本不算）：
-/// 权限确认弹窗据此追加替换警示，且即使没有新增权限也要弹出确认。
-pub fn replaces_local_plugin(entry: &MarketEntryDto, installed: Option<&PluginDto>) -> bool {
-    is_private_entry(entry)
-        && installed.is_some_and(|plugin| !plugin.dev_mode && !is_private_install(plugin))
-}
-
-/// 已安装插件的可用更新：私有商店安装的插件只看私有目录条目，其余只看公开目录条目。
+/// 已安装插件的可用更新。
 pub fn available_update<'a>(
     plugin: &PluginDto,
-    public: Option<&'a MarketEntryDto>,
-    private: Option<&'a MarketEntryDto>,
+    entry: Option<&'a MarketEntryDto>,
 ) -> Option<&'a MarketEntryDto> {
-    let candidate = if is_private_install(plugin) {
-        private
-    } else {
-        public
-    };
-    candidate.filter(|entry| market_action(entry, Some(plugin)) == MarketAction::Update)
+    entry.filter(|entry| market_action(entry, Some(plugin)) == MarketAction::Update)
 }
 
 /// 需要用户确认的权限：新装取条目全部权限，更新只取已安装版本没有的新增权限。
@@ -294,8 +211,7 @@ pub fn confirmation_holds(
 }
 
 /// 已安装版本在目录中的撤回标记（`deprecated` / `vulnerable` / `malicious`）；未撤回或
-/// 目录无此版本返回 `None`。私有商店安装的插件只匹配私有条目，其余只匹配公开条目，
-/// 调用方传哪份目录都不会串用另一份的撤回信息。
+/// 目录无此版本返回 `None`。
 pub fn installed_version_yanked<'a>(
     entries: &'a [MarketEntryDto],
     plugin: &PluginDto,
@@ -303,14 +219,9 @@ pub fn installed_version_yanked<'a>(
     if plugin.dev_mode {
         return None;
     }
-    let private = is_private_install(plugin);
     entries
         .iter()
-        .find(|entry| {
-            is_private_entry(entry) == private
-                && entry.plugin_id == plugin.identity
-                && entry.version == plugin.version
-        })
+        .find(|entry| entry.plugin_id == plugin.identity && entry.version == plugin.version)
         .map(|entry| entry.yanked.as_str())
         .filter(|yanked| !yanked.is_empty() && *yanked != "none")
 }
@@ -424,9 +335,9 @@ mod tests {
     use fluxdown_protocol::{MarketEntryDto, PluginDto};
 
     use super::{
-        MARKET_MAX_AGE, MarketAction, MarketChannel, available_update, confirmation_holds,
-        filter_market, installed_version_yanked, latest_per_plugin, market_action,
-        market_needs_load, permissions_to_confirm, replaces_local_plugin, version_newer,
+        MARKET_MAX_AGE, MarketAction, available_update, confirmation_holds, filter_market,
+        installed_version_yanked, latest_per_plugin, market_action, market_needs_load,
+        permissions_to_confirm, version_newer,
     };
 
     #[test]
@@ -465,8 +376,6 @@ mod tests {
 
     #[test]
     fn arrange_market_follows_shared_fixture() {
-        use std::collections::{BTreeMap, HashSet};
-
         use super::{MarketSort, arrange_market};
 
         let text = include_str!("../tests/fixtures/market_sort_cases.json");
@@ -483,26 +392,15 @@ mod tests {
                     built
                 })
                 .collect();
-            let counts: BTreeMap<String, u64> =
-                serde_json::from_value(case["counts"].clone()).expect("counts");
-            let mine: HashSet<String> = fixture_list(case, "mine").into_iter().collect();
             let sort = match case["sort"].as_str().expect("sort") {
                 "default" => MarketSort::Default,
                 "newest" => MarketSort::Newest,
-                "favorites" => MarketSort::Favorites,
                 other => panic!("unknown sort {other}"),
             };
-            let favorites_only = case["favoritesOnly"].as_bool().expect("favoritesOnly");
-            let got = arrange_market(
-                entries.iter().collect(),
-                sort,
-                &counts,
-                &mine,
-                favorites_only,
-            )
-            .into_iter()
-            .map(|entry| entry.plugin_id.clone())
-            .collect::<Vec<_>>();
+            let got = arrange_market(entries.iter().collect(), sort)
+                .into_iter()
+                .map(|entry| entry.plugin_id.clone())
+                .collect::<Vec<_>>();
             assert_eq!(got, fixture_list(case, "expected"), "{}", case["name"]);
         }
     }
@@ -726,147 +624,16 @@ mod tests {
         ));
     }
 
-    fn private_entry(id: &str, version: &str, sequence: u64, yanked: &str) -> MarketEntryDto {
-        let mut built = entry(id, version, sequence, yanked);
-        built.channel = Some("private".to_owned());
-        built
-    }
-
-    fn private_plugin(id: &str, version: &str) -> PluginDto {
-        let mut built = plugin(id, version, false, &[]);
-        built.source = "private".to_owned();
-        built
-    }
-
     #[test]
-    fn private_entries_follow_the_public_action_rules() {
-        let latest = private_entry("a@acme", "1.2.0", 3, "none");
-        assert_eq!(market_action(&latest, None), MarketAction::Install);
-        assert_eq!(
-            market_action(&latest, Some(&private_plugin("a@acme", "1.0.0"))),
-            MarketAction::Update
-        );
-        assert_eq!(
-            market_action(&latest, Some(&private_plugin("a@acme", "1.2.0"))),
-            MarketAction::Installed
-        );
-        // 私有条目替换同名的公开 / 本机安装：照常给出更新。
-        assert_eq!(
-            market_action(&latest, Some(&plugin("a@acme", "1.0.0", false, &[]))),
-            MarketAction::Update
-        );
-        assert_eq!(
-            market_action(&latest, Some(&plugin("a@acme", "1.0.0", true, &[]))),
-            MarketAction::Installed
-        );
-    }
-
-    #[test]
-    fn public_rows_never_update_a_private_install() {
-        let public = entry("a@acme", "9.0.0", 9, "none");
-        assert_eq!(
-            market_action(&public, Some(&private_plugin("a@acme", "1.0.0"))),
-            MarketAction::Installed
-        );
-        // 公开条目对非私有安装的行为不变。
-        assert_eq!(
-            market_action(&public, Some(&plugin("a@acme", "1.0.0", false, &[]))),
-            MarketAction::Update
-        );
-        assert_eq!(market_action(&public, None), MarketAction::Install);
-    }
-
-    #[test]
-    fn installed_update_comes_from_the_matching_catalog_only() {
-        let public = entry("a@acme", "9.0.0", 9, "none");
-        let private = private_entry("a@acme", "2.0.0", 2, "none");
-        let installed_private = private_plugin("a@acme", "1.0.0");
-        let installed_public = plugin("a@acme", "1.0.0", false, &[]);
-        let picked = available_update(&installed_private, Some(&public), Some(&private));
-        assert_eq!(picked.map(|e| e.version.as_str()), Some("2.0.0"));
-        let picked = available_update(&installed_public, Some(&public), Some(&private));
+    fn installed_update_comes_from_the_catalog() {
+        let latest = entry("a@acme", "9.0.0", 9, "none");
+        let installed = plugin("a@acme", "1.0.0", false, &[]);
+        let picked = available_update(&installed, Some(&latest));
         assert_eq!(picked.map(|e| e.version.as_str()), Some("9.0.0"));
-        // 私有目录没有该插件（授权被收回 / 尚未加载）：不回落到公开版本。
-        assert!(available_update(&installed_private, Some(&public), None).is_none());
-        // 已是最新：无更新。
-        assert!(
-            available_update(
-                &private_plugin("a@acme", "2.0.0"),
-                Some(&public),
-                Some(&private)
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn yanked_badge_never_crosses_catalogs() {
-        let entries = [
-            entry("a@acme", "1.0.0", 1, "malicious"),
-            private_entry("a@acme", "1.0.0", 2, "vulnerable"),
-            private_entry("b@acme", "1.0.0", 3, "deprecated"),
-        ];
-        assert_eq!(
-            installed_version_yanked(&entries, &private_plugin("a@acme", "1.0.0")),
-            Some("vulnerable")
-        );
-        assert_eq!(
-            installed_version_yanked(&entries, &plugin("a@acme", "1.0.0", false, &[])),
-            Some("malicious")
-        );
-        // 公开索引里有同 id 同版本的撤回记录，但私有安装只认私有条目。
-        let public_only = [entry("a@acme", "1.0.0", 1, "malicious")];
-        assert_eq!(
-            installed_version_yanked(&public_only, &private_plugin("a@acme", "1.0.0")),
-            None
-        );
-        // 私有条目不污染公开安装的判断。
-        let private_only = [private_entry("b@acme", "1.0.0", 3, "deprecated")];
-        assert_eq!(
-            installed_version_yanked(&private_only, &plugin("b@acme", "1.0.0", false, &[])),
-            None
-        );
-    }
-
-    #[test]
-    fn private_install_over_a_local_plugin_is_flagged_as_a_replacement() {
-        let private = private_entry("a@acme", "2.0.0", 2, "none");
-        let public = entry("a@acme", "2.0.0", 2, "none");
-        // 本机已有公开 / 本机包安装的同 id 插件：需要警示。
-        assert!(replaces_local_plugin(
-            &private,
-            Some(&plugin("a@acme", "1.0.0", false, &[]))
-        ));
-        // 全新安装、已是私有来源（普通升级）、dev 副本：不警示。
-        assert!(!replaces_local_plugin(&private, None));
-        assert!(!replaces_local_plugin(
-            &private,
-            Some(&private_plugin("a@acme", "1.0.0"))
-        ));
-        assert!(!replaces_local_plugin(
-            &private,
-            Some(&plugin("a@acme", "1.0.0", true, &[]))
-        ));
-        // 公开条目永不触发该警示。
-        assert!(!replaces_local_plugin(
-            &public,
-            Some(&plugin("a@acme", "1.0.0", false, &[]))
-        ));
-    }
-
-    #[test]
-    fn channel_follows_the_entry_marker() {
-        assert_eq!(
-            MarketChannel::of(&private_entry("a@acme", "1.0.0", 1, "none")),
-            MarketChannel::Private
-        );
-        assert_eq!(
-            MarketChannel::of(&entry("a@acme", "1.0.0", 1, "none")),
-            MarketChannel::Public
-        );
-        let mut other = entry("a@acme", "1.0.0", 1, "none");
-        other.channel = Some("beta".to_owned());
-        assert_eq!(MarketChannel::of(&other), MarketChannel::Public);
+        // 目录没有该插件 / 已是最新 / dev 插件：无更新。
+        assert!(available_update(&installed, None).is_none());
+        assert!(available_update(&plugin("a@acme", "9.0.0", false, &[]), Some(&latest)).is_none());
+        assert!(available_update(&plugin("a@acme", "1.0.0", true, &[]), Some(&latest)).is_none());
     }
 
     #[test]
@@ -946,38 +713,5 @@ mod tests {
         // 可见的是前缀，顺序不变。
         let (visible, _) = super::page_of(&items[..PAGE + 1], PAGE);
         assert_eq!(visible.last(), Some(&(PAGE - 1)));
-    }
-
-    #[test]
-    fn private_search_appears_only_for_long_catalogs_and_is_ignored_when_hidden() {
-        use super::{PRIVATE_SEARCH_MIN_ENTRIES, filter_private, private_search_visible};
-
-        assert!(!private_search_visible(0));
-        assert!(!private_search_visible(PRIVATE_SEARCH_MIN_ENTRIES - 1));
-        assert!(private_search_visible(PRIVATE_SEARCH_MIN_ENTRIES));
-
-        let make = |count: usize| {
-            (0..count)
-                .map(|index| {
-                    let mut built = entry(&format!("p{index}@acme"), "1.0.0", 1, "none");
-                    built.name = format!("Plugin {index}");
-                    built
-                })
-                .collect::<Vec<_>>()
-        };
-        // 搜索框不可见：残留关键字不得把条目过滤掉。
-        let few = make(PRIVATE_SEARCH_MIN_ENTRIES - 1);
-        assert_eq!(filter_private(&few, "nothing-matches").len(), few.len());
-        // 可见：与公开市场同规则；全部被滤掉得到空，空查询保留全部。
-        let many = make(120);
-        assert_eq!(filter_private(&many, "").len(), 120);
-        assert_eq!(filter_private(&many, "  PLUGIN 119").len(), 1);
-        assert!(filter_private(&many, "nothing-matches").is_empty());
-        // 长名称与 CJK 名称同样可命中。
-        let mut long = entry("long@acme", "1.0.0", 1, "none");
-        long.name = format!("{}专属插件", "很长的名字".repeat(40));
-        let mut with_long = make(PRIVATE_SEARCH_MIN_ENTRIES);
-        with_long.push(long);
-        assert_eq!(filter_private(&with_long, "专属").len(), 1);
     }
 }

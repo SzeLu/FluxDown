@@ -6,10 +6,7 @@ import type { MarketSort } from './logic'
 interface Case {
   name: string
   entries: { pluginId: string; publishTime: string }[]
-  counts: Record<string, number>
-  mine: string[]
   sort: MarketSort
-  favoritesOnly: boolean
   expected: string[]
 }
 
@@ -21,7 +18,7 @@ describe('arrangeMarket (shared fixtures)', () => {
   for (const item of fixture.cases) {
     test(item.name, () => {
       const entries = item.entries as unknown as MarketEntryDto[]
-      const result = arrangeMarket(entries, item.sort, item.counts, new Set(item.mine), item.favoritesOnly)
+      const result = arrangeMarket(entries, item.sort)
       expect(result.map((entry) => entry.pluginId)).toEqual(item.expected)
     })
   }

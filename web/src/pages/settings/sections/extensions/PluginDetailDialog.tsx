@@ -31,7 +31,6 @@ export function PluginDetailDialog({
   archiveBusy = false,
   archiveMessage = null,
   onArchiveRefresh,
-  syncSection,
 }: {
   detail: PluginDetail | null
   onClose: () => void
@@ -44,8 +43,6 @@ export function PluginDetailDialog({
   archiveBusy?: boolean
   archiveMessage?: 'success' | 'error' | null
   onArchiveRefresh?: () => void
-  /** 仅已安装插件提供：云同步开关区（`PluginSyncToggles`）。 */
-  syncSection?: ReactNode
 }) {
   const t = useT()
   const shown = detail
@@ -159,7 +156,6 @@ export function PluginDetailDialog({
               </div>
             </>
           ) : null}
-          {syncSection}
           <SectionTitle>{t('pluginDetailUsage')}</SectionTitle>
           <div className="text-xs text-muted-foreground">{t('pluginDetailUsageBody')}</div>
         </div>

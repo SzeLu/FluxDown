@@ -153,19 +153,6 @@ export function pageOf<T>(items: readonly T[], limit: number): { visible: T[]; r
   return { visible: items.slice(0, shown), remaining: items.length - shown }
 }
 
-/** 专属插件区条目数达到该值才出现搜索框（对齐 GPUI `PRIVATE_SEARCH_MIN_ENTRIES`）。 */
-export const PRIVATE_SEARCH_MIN_ENTRIES = 8
-
-/** 专属插件区是否显示搜索框（`total` = 可装条目数，未过滤）。 */
-export function privateSearchVisible(total: number): boolean {
-  return total >= PRIVATE_SEARCH_MIN_ENTRIES
-}
-
-/** 专属插件区过滤（对齐 GPUI `market::filter_private`）：搜索框不可见时忽略 `query`，可见时同公开市场规则。 */
-export function filterPrivate(entries: readonly MarketEntryDto[], query: string): MarketEntryDto[] {
-  return privateSearchVisible(entries.length) ? filterMarket(entries, query) : [...entries]
-}
-
 /** 引擎只安装 `yanked === 'none'` 的条目。 */
 function installable(entry: MarketEntryDto): boolean {
   return entry.yanked === 'none'
@@ -215,27 +202,12 @@ export function versionNewer(candidate: string, current: string): boolean {
 
 export type MarketAction = 'install' | 'update' | 'installed' | 'unavailable'
 
-/** 私有商店条目（`agent.privatePlugin.list`）；公开市场条目无 `channel`。 */
-export function isPrivateEntry(entry: MarketEntryDto): boolean {
-  return entry.channel === 'private'
-}
-
 /**
- * 私有条目的安装将替换本机同 id 的非私有插件（公开市场 / 本机包安装的；dev 副本不算）：
- * 权限确认弹窗据此追加替换警示。与 Rust `market::replaces_local_plugin` 逐条对齐。
- */
-export function replacesLocalPlugin(entry: MarketEntryDto, installed: PluginDto | undefined): boolean {
-  return isPrivateEntry(entry) && installed !== undefined && !installed.devMode && installed.source !== 'private'
-}
-
-/**
- * 市场条目相对本机安装状态的动作；开发模式插件不被市场覆盖。
- * 私有隔离（镜像 crates/extensions/src/market.rs `market_action`）：`source === 'private'` 的已装插件
- * 只受私有条目更新，公开条目对它一律按「已安装」处理（不给公开 Update / Install）。
+ * 市场条目相对本机安装状态的动作；开发模式插件不被市场覆盖
+ * （镜像 crates/extensions/src/market.rs `market_action`）。
  */
 export function marketAction(entry: MarketEntryDto, installed: PluginDto | undefined): MarketAction {
   if (installed === undefined) return installable(entry) ? 'install' : 'unavailable'
-  if (installed.source === 'private' && !isPrivateEntry(entry)) return 'installed'
   if (!installed.devMode && installable(entry) && versionNewer(entry.version, installed.version)) return 'update'
   return 'installed'
 }
@@ -248,62 +220,14 @@ export function permissionsToConfirm(entry: MarketEntryDto, installed: PluginDto
 
 /**
  * 已安装版本在目录中的撤回标记；未撤回或目录无此版本返回 null。
- * 私有隔离：`source === 'private'` 的插件只认私有条目，其余插件只认公开条目。
  */
 export function installedVersionYanked(entries: readonly MarketEntryDto[], plugin: PluginDto): string | null {
   if (plugin.devMode) return null
-  const privateSource = plugin.source === 'private'
   const hit = entries.find(
-    (entry) => isPrivateEntry(entry) === privateSource && entry.pluginId === plugin.identity && entry.version === plugin.version,
+    (entry) => entry.pluginId === plugin.identity && entry.version === plugin.version,
   )
   if (hit === undefined || hit.yanked === '' || hit.yanked === 'none') return null
   return hit.yanked
-}
-
-/** 私有条目授权到期时间的展示串：缺省 / null / 空 = 永久（null）；无法解析原样返回，解析成功交给 `format`。 */
-export function privateExpiryText(expiresAt: string | null | undefined, format: (date: Date) => string): string | null {
-  if (expiresAt === undefined || expiresAt === null || expiresAt.trim() === '') return null
-  const ms = Date.parse(expiresAt)
-  return Number.isNaN(ms) ? expiresAt : format(new Date(ms))
-}
-
-/** 私有目录加载状态：`signedIn` 为 null = 尚未拿到过应答。 */
-export interface PrivateCatalogState {
-  loading: boolean
-  /** 拉取失败（只影响专属区）。 */
-  failed: boolean
-  signedIn: boolean | null
-  entries: readonly MarketEntryDto[]
-}
-
-/** 专属区呈现：hidden 整区不展示（未请求 / 已登录无授权，防存在性暗示）。 */
-export type PrivateSectionView = 'hidden' | 'loading' | 'error' | 'signIn' | 'list'
-
-/** 专属区呈现判定（镜像 crates/extensions/src/market.rs `private_section_view`）。 */
-export function privateSectionView(state: PrivateCatalogState): PrivateSectionView {
-  if (state.failed) return 'error'
-  if (state.signedIn === null) return state.loading ? 'loading' : 'hidden'
-  if (!state.signedIn) return 'signIn'
-  return latestPerPlugin(state.entries).length === 0 ? 'hidden' : 'list'
-}
-
-/** 私有目录的初始状态：尚未请求。 */
-export const INITIAL_PRIVATE_CATALOG: PrivateCatalogState = { loading: false, failed: false, signedIn: null, entries: [] }
-
-/**
- * 发起一次拉取后的状态（镜像 GPUI `PrivateUi::begin_load`）。
- * `reset`：丢弃已有目录回到加载态（首次 / 重试 / 登录态变化）。
- * 否则（刷新 / 安装时发现版本已变）：已加载的目录保持显示，完成后整体替换，不闪空；
- * 失败态没有可展示的条目，回到加载态。
- */
-export function beginPrivateLoad(current: PrivateCatalogState, reset: boolean): PrivateCatalogState {
-  if (reset || current.failed) return { ...INITIAL_PRIVATE_CATALOG, loading: true }
-  return { ...current, loading: true }
-}
-
-/** 拉取失败后的状态：只影响专属区，错误条取代列表。 */
-export function failedPrivateLoad(current: PrivateCatalogState): PrivateCatalogState {
-  return { ...current, loading: false, failed: true }
 }
 
 /** 市场 `yanked` 标记 → i18n 键；空 / 未知值不展示。 */
@@ -653,7 +577,7 @@ export function formatBytes(bytes: number, units?: FileSizeUnits): string {
   return unit === 0 ? `${Math.trunc(clamped)} ${byteUnit(unit, units)}` : `${value.toFixed(1)} ${byteUnit(unit, units)}`
 }
 
-export type MarketSort = 'default' | 'newest' | 'favorites'
+export type MarketSort = 'default' | 'newest'
 
 /** 发布时间降序比较（ISO-8601 字符串比较），空串排最后。 */
 function comparePublishDesc(a: string, b: string): number {
@@ -664,27 +588,12 @@ function comparePublishDesc(a: string, b: string): number {
 }
 
 /**
- * 市场排序 / 收藏筛选（镜像 crates/extensions/src/market.rs `arrange_market`）：
- * 先按 `favoritesOnly` 过滤；default 保持输入顺序，newest 按发布时间降序，
- * favorites 按收藏数降序（缺省 0）、同数按发布时间降序；均稳定。
+ * 市场排序（镜像 crates/extensions/src/market.rs `arrange_market`）：
+ * default 保持输入顺序，newest 按发布时间降序；稳定排序。
  */
-export function arrangeMarket(
-  entries: readonly MarketEntryDto[],
-  sort: MarketSort,
-  counts: Readonly<Record<string, number>>,
-  mine: ReadonlySet<string>,
-  favoritesOnly: boolean,
-): MarketEntryDto[] {
-  const kept = favoritesOnly ? entries.filter((entry) => mine.has(entry.pluginId)) : [...entries]
-  if (sort === 'default') return kept
-  const count = (entry: MarketEntryDto) => counts[entry.pluginId] ?? 0
-  const indexed = kept.map((entry, index) => ({ entry, index }))
-  indexed.sort((x, y) => {
-    if (sort === 'favorites') {
-      const diff = count(y.entry) - count(x.entry)
-      if (diff !== 0) return diff
-    }
-    return comparePublishDesc(x.entry.publishTime, y.entry.publishTime) || x.index - y.index
-  })
+export function arrangeMarket(entries: readonly MarketEntryDto[], sort: MarketSort): MarketEntryDto[] {
+  if (sort === 'default') return [...entries]
+  const indexed = entries.map((entry, index) => ({ entry, index }))
+  indexed.sort((x, y) => comparePublishDesc(x.entry.publishTime, y.entry.publishTime) || x.index - y.index)
   return indexed.map((item) => item.entry)
 }

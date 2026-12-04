@@ -7,33 +7,30 @@ use std::{
     time::Instant,
 };
 
-use fluxdown_protocol::{InstalledPlugin, MarketEntryDto, PluginDto, PrivatePluginListDto, method};
+use fluxdown_protocol::{InstalledPlugin, MarketEntryDto, PluginDto};
 use fluxdown_ui_components::{
     BusyExt as _, BusyHold, ControlExt as _, FluxIcon, IconControlExt as _, card, form, form_field,
     input_with_action, tabular_numbers, toast, tooltip_view,
 };
 use fluxdown_ui_theme::active_theme;
 use gpui::{
-    AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    Anchor, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Disableable as _, WindowExt as _,
+    Disableable as _, Icon, WindowExt as _,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     h_flex,
-    input::{InputEvent, InputState},
+    input::{Input, InputEvent, InputState},
     link::Link,
+    menu::{DropdownMenu as _, PopupMenuItem},
     switch::Switch,
     v_flex,
 };
 
-use super::{
-    Frame,
-    private_plugins::{expiry_date, parse_private_list},
-    sync_consent::{self, SyncConsentUi},
-};
+use super::Frame;
 use crate::{
     ExtensionsTab, ExtensionsView, PluginViewSlot,
     components::{
@@ -47,11 +44,10 @@ use crate::{
     controller::{COMPONENT_KINDS, component_wire_name, grant_plugin_consent},
     error_text,
     market::{
-        ConsentFlow, MarketAction, MarketChannel, MarketSort, arrange_market, available_update,
+        ConsentFlow, MarketAction, MarketSort, arrange_market, available_update,
         confirmation_holds, consent_flow, filter_market, hosts_to_confirm,
-        installed_version_yanked, is_private_entry, is_private_install, latest_per_plugin,
-        market_action, market_needs_load, page_of, permissions_to_confirm, replaces_local_plugin,
-        risk_of,
+        installed_version_yanked, latest_per_plugin, market_action, market_needs_load, page_of,
+        permissions_to_confirm, risk_of,
     },
     plugin_detail_text, ui,
 };
@@ -97,16 +93,12 @@ pub(crate) struct PluginsUi {
     /// 点击「刷新市场」后的最短转圈保持（自动加载不启动）。
     pub market_hold: BusyHold,
     pub market: MarketUi,
-    /// 专属插件（私有商店）目录；与公开市场分开存放，不持久化。
-    pub private: super::private_plugins::PrivateUi,
     pub site_defaults: super::site_defaults::SiteDefaultsUi,
     /// 安装 / 更新 / 重载成功、等待插件列表追上后再判定授权流程的插件；
     /// 值 = 市场路径下用户安装前确认过的（权限，主机）。
     pub awaiting_consent: HashMap<String, Option<ConfirmedSets>>,
     /// 市场安装在途时用户已确认的（权限，主机），按插件 id。
     pub market_confirmed: HashMap<String, ConfirmedSets>,
-    /// 其他设备同步来、等待本机授权的插件（置顶并提示）。
-    pub sync_consent: SyncConsentUi,
 }
 
 pub(crate) struct MarketUi {
@@ -119,8 +111,6 @@ pub(crate) struct MarketUi {
     pub catalog: Vec<MarketEntryDto>,
     pub search: Option<Entity<InputState>>,
     pub sort: MarketSort,
-    pub favorites_only: bool,
-    pub favorites: super::market_favorites::FavoritesUi,
     pub limit: usize,
     /// 安装 / 更新在途的市场插件 id。
     pub pending: HashSet<String>,
@@ -140,8 +130,6 @@ impl Default for MarketUi {
             catalog: Vec::new(),
             search: None,
             sort: MarketSort::default(),
-            favorites_only: false,
-            favorites: super::market_favorites::FavoritesUi::default(),
             limit: MARKET_PAGE_SIZE,
             pending: HashSet::new(),
             retry_on_reconnect: false,
@@ -157,13 +145,9 @@ impl ExtensionsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.ensure_market_loaded(window, cx);
-        self.ensure_favorites_loaded(window, cx);
-        self.ensure_private_loaded(window, cx);
-        self.ensure_sync_consent(cx);
         let search = self.ensure_market_search(window, cx);
         self.schedule_ready_consents(window, cx);
         let query = search.read(cx).value().to_string();
-        let private_query = self.private_query(window, cx);
         let theme = active_theme(cx);
         let frame = Frame {
             translator: self.translator.read(cx),
@@ -181,37 +165,18 @@ impl ExtensionsView {
 
         let plugins = self.controller.plugins();
         let market = &self.plugins.market;
-        let private = &self.plugins.private;
         let catalog_by_id = market
             .catalog
             .iter()
             .map(|entry| (entry.plugin_id.as_str(), entry))
             .collect::<HashMap<_, _>>();
-        let private_by_id = private
-            .catalog()
+        let installed = plugins
             .iter()
-            .map(|entry| (entry.plugin_id.as_str(), entry))
-            .collect::<HashMap<_, _>>();
-        let sync_status = self.controller.sync_status();
-        let sync_waiting = self.plugins.sync_consent.waiting(sync_status);
-        let sync_waiting_count = sync_consent::waiting_count(plugins, sync_waiting);
-        let installed = sync_consent::display_order(plugins, sync_waiting)
-            .into_iter()
-            .map(|index| (index, &plugins[index]))
+            .enumerate()
             .map(|(index, plugin)| {
-                // 私有商店安装的插件只对账私有目录（更新 / 撤回），公开目录对它不可见。
                 let id = plugin.identity.as_str();
-                let update = available_update(
-                    plugin,
-                    catalog_by_id.get(id).copied(),
-                    private_by_id.get(id).copied(),
-                );
-                let yanked_source: &[MarketEntryDto] = if is_private_install(plugin) {
-                    private.entries()
-                } else {
-                    &market.entries
-                };
-                let yanked = installed_version_yanked(yanked_source, plugin);
+                let update = available_update(plugin, catalog_by_id.get(id).copied());
+                let yanked = installed_version_yanked(&market.entries, plugin);
                 self.render_plugin_row(index, plugin, update, yanked, frame, cx)
                     .into_any_element()
             })
@@ -267,17 +232,6 @@ impl ExtensionsView {
             })
             .children(self.render_install_area(frame, cx))
             .children(self.render_resolver_conflicts(frame, cx))
-            .when(sync_waiting_count > 0, |this| {
-                this.child(ui::status_line(
-                    FluxIcon::Cloud,
-                    frame.extended.colors.warning,
-                    translator.text_with(
-                        "syncConsentPendingHint",
-                        &[("count", &sync_waiting_count.to_string())],
-                    ),
-                    frame,
-                ))
-            })
             .child(if installed.is_empty() {
                 ui::empty_state(
                     FluxIcon::Package,
@@ -288,7 +242,6 @@ impl ExtensionsView {
             } else {
                 list_card(installed, frame, cx)
             })
-            .children(self.render_private_plugins(&installed_by_id, &private_query, frame, cx))
             .child(
                 v_flex()
                     .w_full()
@@ -313,8 +266,6 @@ impl ExtensionsView {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.plugins.market_hold.start(cx);
                                         this.load_market(window, cx);
-                                        // 「刷新」= 公开市场 + 专属目录一起重拉（云端刚授权的插件立刻出现）。
-                                        this.load_private(window, cx);
                                     })),
                             ),
                     )
@@ -324,35 +275,6 @@ impl ExtensionsView {
                     )),
             )
             .child(self.render_market(&search, &query, &installed_by_id, frame, cx))
-    }
-
-    /// 同步状态变过之后重新拉取待处理项里「等待授权」的插件；渲染中只做判定与派发。
-    fn ensure_sync_consent(&mut self, cx: &mut Context<Self>) {
-        let status = self.controller.sync_status();
-        if !self
-            .plugins
-            .sync_consent
-            .needs_load(status, self.controller.is_stale())
-        {
-            return;
-        }
-        let status = status.clone();
-        self.plugins.sync_consent.begin_load();
-        let future = self
-            .controller
-            .port()
-            .call(method::AGENT_SYNC_PENDING, serde_json::json!({}));
-        cx.spawn(async move |this, cx| {
-            let result = future.await;
-            let Ok(()) = this.update(cx, |this, cx| {
-                this.plugins.sync_consent.absorb(status, result);
-                cx.notify();
-            }) else {
-                // 扩展视图已释放，结束回调，不再更新状态。
-                return;
-            };
-        })
-        .detach();
     }
 
     fn ensure_market_search(
@@ -830,6 +752,68 @@ impl ExtensionsView {
             )
     }
 
+    /// 市场工具栏：搜索框 + 排序下拉。
+    fn render_market_toolbar(
+        &self,
+        search: &Entity<InputState>,
+        frame: Frame<'_>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let Frame {
+            translator, tokens, ..
+        } = frame;
+        let sort = self.plugins.market.sort;
+        let view = cx.entity();
+        let labels = MarketSort::ALL.map(|option| {
+            (
+                option,
+                SharedString::from(translator.text(option.label_key()).to_owned()),
+            )
+        });
+        let picker = Button::new("market-sort")
+            .outline()
+            .label(format!(
+                "{}: {}",
+                translator.text("marketSortLabel"),
+                translator.text(sort.label_key())
+            ))
+            .dropdown_caret(true)
+            .control(cx)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                labels.iter().fold(menu, |menu, (option, label)| {
+                    let view = view.clone();
+                    let option = *option;
+                    menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .checked(option == sort)
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.plugins.market.sort = option;
+                                    this.plugins.market.limit = MARKET_PAGE_SIZE;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                })
+            });
+        h_flex()
+            .w_full()
+            .gap(tokens.spacing.sm)
+            .items_center()
+            .child(
+                Input::new(search)
+                    .control(cx)
+                    .flex_1()
+                    .prefix(
+                        Icon::new(FluxIcon::Search)
+                            .size(frame.extended.icon.md)
+                            .text_color(tokens.colors.muted_foreground),
+                    )
+                    .cleanable(true),
+            )
+            .child(picker)
+    }
+
     fn render_market(
         &self,
         search: &Entity<InputState>,
@@ -865,27 +849,12 @@ impl ExtensionsView {
                 frame,
             ));
         }
-        root = root
-            .child(self.render_market_toolbar(search, frame, cx))
-            .children(self.favorites_load_failed_hint(frame));
-        let favorites = &market.favorites;
-        let favorites_only = market.favorites_only && favorites.signed_in && !favorites.load_failed;
-        let filtered = arrange_market(
-            filter_market(&market.catalog, query),
-            market.sort,
-            &favorites.counts,
-            &favorites.mine,
-            favorites_only,
-        );
+        root = root.child(self.render_market_toolbar(search, frame, cx));
+        let filtered = arrange_market(filter_market(&market.catalog, query), market.sort);
         if filtered.is_empty() {
-            let (icon, key) = if favorites_only {
-                (FluxIcon::Star, "marketFavoritesEmpty")
-            } else {
-                (FluxIcon::Search, "marketSearchNoResult")
-            };
             return root.child(ui::empty_state(
-                icon,
-                translator.text(key).to_owned(),
+                FluxIcon::Search,
+                translator.text("marketSearchNoResult").to_owned(),
                 None,
                 frame,
             ));
@@ -924,8 +893,7 @@ impl ExtensionsView {
             })
     }
 
-    /// 公开市场与专属插件区共用的目录行；私有条目（`channel == "private"`）加「专属」角标与
-    /// 授权到期，且没有收藏星标（收藏只属于公开市场）。
+    /// 公开市场目录行。
     pub(super) fn render_market_row(
         &self,
         index: usize,
@@ -960,54 +928,32 @@ impl ExtensionsView {
         let install_label = translator.text(install_key).to_owned();
         let actionable = matches!(action, MarketAction::Install | MarketAction::Update);
         let target = entry.clone();
-        let private = is_private_entry(entry);
-        let expiry = private
-            .then(|| expiry_date(entry.expires_at.as_deref()))
-            .flatten()
-            .map(|date| translator.text_with("privatePluginExpires", &[("date", &date)]));
         list_row(frame)
-            .child(
-                row_text(
-                    row_title(name, &entry.version, frame)
-                        .children(private.then(|| {
-                            ui::tone_pill(
-                                translator.text("privatePluginBadge").to_owned(),
-                                tokens.colors.primary,
-                                frame,
-                            )
-                        }))
-                        .children(
-                            yanked.map(|label| {
-                                ui::tone_pill(label, tokens.colors.destructive, frame)
-                            }),
-                        )
-                        .children(ui::risk_pill(
-                            ("market-risk", index),
-                            risk_of(&entry.permissions),
-                            frame,
-                        )),
-                    row_source(
-                        ("market-homepage", index),
-                        &entry.author,
-                        &entry.homepage,
+            .child(row_text(
+                row_title(name, &entry.version, frame)
+                    .children(
+                        yanked.map(|label| ui::tone_pill(label, tokens.colors.destructive, frame)),
+                    )
+                    .children(ui::risk_pill(
+                        ("market-risk", index),
+                        risk_of(&entry.permissions),
                         frame,
-                    ),
-                    row_description(("market-desc", index), &entry.description, frame),
+                    )),
+                row_source(
+                    ("market-homepage", index),
+                    &entry.author,
+                    &entry.homepage,
                     frame,
-                )
-                .when_some(expiry, |this, text| this.child(ui::meta_text(text, frame))),
-            )
+                ),
+                row_description(("market-desc", index), &entry.description, frame),
+                frame,
+            ))
             .child(
                 h_flex()
                     .flex_none()
                     .pl(tokens.spacing.md)
                     .gap(tokens.spacing.xs)
                     .items_center()
-                    .children(
-                        (!private).then(|| {
-                            self.render_favorite_button(index, &entry.plugin_id, frame, cx)
-                        }),
-                    )
                     .child(
                         Button::new(("market-detail", index))
                             .ghost()
@@ -1064,7 +1010,6 @@ impl ExtensionsView {
         market.loading = true;
         market.error = None;
         market.retry_on_reconnect = false;
-        self.load_favorites(window, cx);
         let future = self.controller.market_list();
         cx.spawn_in(window, async move |this, cx| {
             let result = future.await;
@@ -1201,9 +1146,8 @@ impl ExtensionsView {
         .detach();
     }
 
-    /// 市场安装 / 更新入口：daemon / agent 会重新拉取目录并安装当时最新条目，因此先按条目所属
-    /// 渠道（公开市场 / 专属插件）拉取最新目录，按最新条目确认权限（新装确认全部权限，
-    /// 更新只确认新增权限）；无需确认时直接执行。
+    /// 市场安装 / 更新入口：daemon 会重新拉取目录并安装当时最新条目，因此先按最新条目确认权限
+    /// （新装确认全部权限，更新只确认新增权限）；无需确认时直接执行。
     fn request_market_install(
         &mut self,
         entry: MarketEntryDto,
@@ -1214,82 +1158,46 @@ impl ExtensionsView {
             return;
         }
         cx.notify();
-        let target = MarketTarget {
-            channel: MarketChannel::of(&entry),
-            plugin_id: entry.plugin_id,
-        };
-        self.recheck_market_install(target, None, window, cx);
-    }
-
-    /// 把重新拉取的目录写回对应渠道的页面状态，返回目标插件的最新可装条目。
-    /// 专属目录的写回带发起时的登录态计数：期间登录态变化则丢弃，此时也找不到条目。
-    fn absorb_catalog(
-        &mut self,
-        fetched: FetchedCatalog,
-        plugin_id: &str,
-        private_epoch: u64,
-    ) -> Option<MarketEntryDto> {
-        match fetched {
-            FetchedCatalog::Public(entries) => {
-                let catalog = latest_per_plugin(&entries);
-                let latest = catalog.iter().find(|e| e.plugin_id == plugin_id).cloned();
-                let market = &mut self.plugins.market;
-                market.catalog = catalog;
-                market.entries = entries;
-                market.error = None;
-                latest
-            }
-            FetchedCatalog::Private(dto) => {
-                let private = &mut self.plugins.private;
-                private.absorb(private_epoch, dto);
-                private
-                    .catalog()
-                    .iter()
-                    .find(|e| e.plugin_id == plugin_id)
-                    .cloned()
-            }
-        }
+        self.recheck_market_install(entry.plugin_id, None, window, cx);
     }
 
     /// 重新拉取目录后继续安装流程。`confirmed` = 用户已确认过的（版本，权限，主机）：
     /// 仍覆盖最新条目才直接安装，否则按最新条目重新确认。`pending` 由调用方置位。
     fn recheck_market_install(
         &mut self,
-        target: MarketTarget,
+        plugin_id: String,
         confirmed: Option<(String, Vec<String>, Vec<String>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let channel = target.channel;
-        let private_epoch = self.plugins.private.epoch();
-        let future = match channel {
-            MarketChannel::Public => self.controller.market_list(),
-            MarketChannel::Private => self.controller.private_plugins(),
-        };
+        let future = self.controller.market_list();
         cx.spawn_in(window, async move |this, cx| {
-            let result = future.await.and_then(|value| match channel {
-                MarketChannel::Public => parse_market_entries(value).map(FetchedCatalog::Public),
-                MarketChannel::Private => parse_private_list(value).map(FetchedCatalog::Private),
-            });
+            let result = future.await.and_then(parse_market_entries);
 
             let Ok(()) = this.update_in(cx, |this, window, cx| {
-                let plugin_id = target.plugin_id.as_str();
-                let op = if this.controller.plugin(plugin_id).is_some() {
+                let id = plugin_id.as_str();
+                let op = if this.controller.plugin(id).is_some() {
                     PluginOp::Update
                 } else {
                     PluginOp::Install
                 };
-                let fetched = match result {
-                    Ok(fetched) => fetched,
+                let entries = match result {
+                    Ok(entries) => entries,
                     Err(error) => {
-                        this.plugins.market.pending.remove(plugin_id);
+                        this.plugins.market.pending.remove(id);
                         this.finish_plugin_op(op, Err(error), window, cx);
                         cx.notify();
                         return;
                     }
                 };
-                let Some(latest) = this.absorb_catalog(fetched, plugin_id, private_epoch) else {
-                    this.plugins.market.pending.remove(plugin_id);
+                let catalog = latest_per_plugin(&entries);
+                let latest = catalog.iter().find(|entry| entry.plugin_id == id).cloned();
+                let market = &mut this.plugins.market;
+                market.catalog = catalog;
+                market.entries = entries;
+                market.error = None;
+                let Some(latest) = latest else {
+                    this.plugins.market.pending.remove(id);
                     let error = fluxdown_protocol::RpcErrorData::new(
                         fluxdown_protocol::ApplicationErrorCode::NotFound,
                         false,
@@ -1299,7 +1207,7 @@ impl ExtensionsView {
                     cx.notify();
                     return;
                 };
-                let installed = this.controller.plugin(plugin_id);
+                let installed = this.controller.plugin(id);
                 let permissions = permissions_to_confirm(&latest, installed);
                 let hosts = hosts_to_confirm(&latest, installed);
                 let holds = match &confirmed {
@@ -1310,12 +1218,7 @@ impl ExtensionsView {
                         &latest,
                         installed,
                     ),
-                    // 私有安装将替换本机同名的非私有插件时，即使没有新增权限也要弹确认（带替换警示）。
-                    None => {
-                        permissions.is_empty()
-                            && hosts.is_empty()
-                            && !replaces_local_plugin(&latest, installed)
-                    }
+                    None => permissions.is_empty() && hosts.is_empty(),
                 };
                 if holds {
                     let version = latest.version.clone();
@@ -1325,9 +1228,9 @@ impl ExtensionsView {
                         }
                         None => (permissions, hosts),
                     };
-                    this.start_market_install(target, version, op, confirmed_sets, window, cx);
+                    this.start_market_install(plugin_id, version, op, confirmed_sets, window, cx);
                 } else {
-                    this.plugins.market.pending.remove(plugin_id);
+                    this.plugins.market.pending.remove(id);
                     this.confirm_market_permissions(latest, op, permissions, hosts, window, cx);
                     cx.notify();
                 }
@@ -1370,16 +1273,9 @@ impl ExtensionsView {
         };
         let request = ConsentRequest {
             title: translator.text_with(title_key, &[("name", &name)]).into(),
-            intro: {
-                let mut intro = translator
-                    .text_with(body_key, &[("version", &entry.version)])
-                    .to_owned();
-                if replaces_local_plugin(&entry, self.controller.plugin(&entry.plugin_id)) {
-                    intro.push_str("\n\n");
-                    intro.push_str(translator.text("privatePluginReplaceWarning"));
-                }
-                intro.into()
-            },
+            intro: translator
+                .text_with(body_key, &[("version", &entry.version)])
+                .into(),
             ok_label: translator.text(ok_key).to_owned().into(),
             risk: risk_of(&entry.permissions).to_owned(),
             permissions: permissions.clone(),
@@ -1387,19 +1283,16 @@ impl ExtensionsView {
             page_scripts: Vec::new(),
         };
         let view = cx.entity().downgrade();
-        let target = MarketTarget {
-            channel: MarketChannel::of(&entry),
-            plugin_id: entry.plugin_id,
-        };
+        let plugin_id = entry.plugin_id;
         let version = entry.version;
         let on_confirm = Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
             // 页面已释放时未提交安装，不能报告确认成功。
             view.update(cx, |this, cx| {
-                // 确认后重新核对目录：daemon / agent 安装的是当时最新条目。
-                this.plugins.market.pending.insert(target.plugin_id.clone());
+                // 确认后重新核对目录：daemon 安装的是当时最新条目。
+                this.plugins.market.pending.insert(plugin_id.clone());
                 cx.notify();
                 this.recheck_market_install(
-                    target.clone(),
+                    plugin_id.clone(),
                     Some((version.clone(), permissions.clone(), hosts.clone())),
                     window,
                     cx,
@@ -1416,46 +1309,41 @@ impl ExtensionsView {
         );
     }
 
-    /// 调用方已把 `target.plugin_id` 放入 `pending`；安装结束（成功或失败）时移除。
+    /// 调用方已把 `plugin_id` 放入 `pending`；安装结束（成功或失败）时移除。
     /// `confirmed` = 用户安装前确认的（权限，主机），安装成功后用于判定能否直接授权。
-    /// 公开市场走 `daemon.plugin.marketInstall`，专属插件走 `agent.privatePlugin.install`。
     fn start_market_install(
         &mut self,
-        target: MarketTarget,
+        plugin_id: String,
         version: String,
         op: PluginOp,
         confirmed: (Vec<String>, Vec<String>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.plugins.market.pending.insert(target.plugin_id.clone());
+        self.plugins.market.pending.insert(plugin_id.clone());
         self.plugins
             .market_confirmed
-            .insert(target.plugin_id.clone(), confirmed);
+            .insert(plugin_id.clone(), confirmed);
         cx.notify();
-        let plugin_id = target.plugin_id.clone();
-        let future = match target.channel {
-            MarketChannel::Public => self.controller.market_install(plugin_id, version),
-            MarketChannel::Private => self.controller.private_install(plugin_id, version),
-        };
+        let future = self.controller.market_install(plugin_id.clone(), version);
         cx.spawn_in(window, async move |this, cx| {
             let result = future.await;
 
             let Ok(()) = this.update_in(cx, |this, window, cx| {
-                // 目录在确认之后发布了新版本：提示后刷新同渠道目录并按最新条目重新确认权限。
+                // 目录在确认之后发布了新版本：提示后刷新目录并按最新条目重新确认权限。
                 if let Err(error) = &result
                     && error.reason == Some(fluxdown_protocol::ErrorReason::MarketVersionChanged)
                 {
-                    this.plugins.market_confirmed.remove(&target.plugin_id);
+                    this.plugins.market_confirmed.remove(&plugin_id);
                     this.finish_plugin_op(op, result, window, cx);
-                    this.recheck_market_install(target, None, window, cx);
+                    this.recheck_market_install(plugin_id, None, window, cx);
                     cx.notify();
                     return;
                 }
-                this.plugins.market.pending.remove(&target.plugin_id);
+                this.plugins.market.pending.remove(&plugin_id);
                 this.finish_plugin_op(op, result, window, cx);
                 // 失败时清理残留；成功时 `finish_plugin_op` 已取走。
-                this.plugins.market_confirmed.remove(&target.plugin_id);
+                this.plugins.market_confirmed.remove(&plugin_id);
                 cx.notify();
             }) else {
                 // 对话框或窗口已释放，停止回写异步结果。
@@ -1970,7 +1858,6 @@ impl ExtensionsView {
         };
         let mut detail = PluginDetail::from_plugin(plugin);
         detail.stale = self.controller.is_stale();
-        detail.sync_enabled = self.controller.sync_status().enabled;
         let translator = self.translator.read(cx).clone();
         let choices = plugin_choices(self.controller.plugins());
         let audit_translator = self.translator.clone();
@@ -2102,19 +1989,6 @@ fn plugin_choices(plugins: &[PluginDto]) -> Vec<(String, String)> {
         .iter()
         .map(|plugin| (plugin.identity.clone(), plugin.name.clone()))
         .collect()
-}
-
-/// 市场安装链路的目标：插件 id + 目录渠道（决定重新拉哪份目录、调用哪个安装方法）。
-#[derive(Clone)]
-struct MarketTarget {
-    plugin_id: String,
-    channel: MarketChannel,
-}
-
-/// 安装前重新拉取到的目录（按渠道区分形状）。
-enum FetchedCatalog {
-    Public(Vec<MarketEntryDto>),
-    Private(PrivatePluginListDto),
 }
 
 fn parse_market_entries(

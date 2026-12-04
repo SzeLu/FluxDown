@@ -3,7 +3,6 @@
 
 import type { JsonValue } from './common';
 import type { ErrorReason } from './error';
-import type { MarketEntryDto } from './plugin';
 import type { CreateGroupRequest } from './queue';
 import type { CreateTaskRequest } from './task';
 
@@ -266,36 +265,6 @@ export interface CloudReferralValidateResult {
   valid: boolean;
   discountMinor: number;
   reason: string | null;
-}
-
-/** 插件市场收藏概览：`counts` 仅含收藏数大于 0 的插件；未登录时 `mine` 为空。 */
-export interface PluginFavoritesDto {
-  counts: Record<string, number>;
-  mine: string[];
-  signedIn: boolean;
-}
-
-export interface PluginFavoriteSetRequest {
-  pluginId: string;
-  favorited: boolean;
-}
-
-/** 私有插件目录：未登录 `signedIn=false` 且 `entries` 为空；条目 `channel === 'private'`，`mirrors` 恒空。 */
-export interface PrivatePluginListDto {
-  signedIn: boolean;
-  entries: MarketEntryDto[];
-}
-
-/** `version` = 用户确认权限时看到的版本；云端当前可装版本不一致时以 `marketVersionChanged` 拒绝。 */
-export interface PrivatePluginInstallRequest {
-  pluginId: string;
-  version: string;
-}
-
-export interface PluginFavoriteResultDto {
-  pluginId: string;
-  favorited: boolean;
-  count: number;
 }
 
 // ── 跨设备任务 ──

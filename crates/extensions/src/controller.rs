@@ -4,8 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use fluxdown_protocol::{
     AgentEvent, AgentSnapshot, ApplicationErrorCode, ComponentKind, ComponentStatusDto,
-    DaemonConfigSnapshot, DaemonEvent, PluginDto, RpcErrorData, ServiceEvent, SyncStatusDto,
-    WsServerMsg, method,
+    DaemonConfigSnapshot, DaemonEvent, PluginDto, RpcErrorData, ServiceEvent, WsServerMsg, method,
 };
 
 use crate::{ExtensionsPort, PortFuture};
@@ -114,8 +113,6 @@ pub struct ExtensionsController {
     config_revision: u64,
     manual_paths: [String; 2],
     component_mirror: String,
-    /// 云同步状态：同步来的插件等待授权的提示随它的变化重新拉取。
-    sync: SyncStatusDto,
     stale: bool,
 }
 
@@ -128,7 +125,6 @@ impl ExtensionsController {
             config_revision: 0,
             manual_paths: [String::new(), String::new()],
             component_mirror: String::new(),
-            sync: SyncStatusDto::default(),
             stale: true,
         }
     }
@@ -137,7 +133,6 @@ impl ExtensionsController {
         self.plugins.clone_from(&snapshot.daemon.plugins);
         self.components.clone_from(&snapshot.daemon.components);
         self.apply_config(&snapshot.daemon.config);
-        self.sync.clone_from(&snapshot.sync);
         self.stale = !snapshot.daemon_connected;
     }
 
@@ -150,7 +145,6 @@ impl ExtensionsController {
             ServiceEvent::Agent(
                 AgentEvent::DaemonSnapshotReplaced(_)
                     | AgentEvent::DaemonConnectionChanged(_)
-                    | AgentEvent::SyncChanged(_)
                     | AgentEvent::Daemon(
                         DaemonEvent::PluginsChanged(_)
                             | DaemonEvent::ComponentsChanged(_)
@@ -190,7 +184,6 @@ impl ExtensionsController {
                 self.stale = false;
             }
             AgentEvent::DaemonConnectionChanged(connected) => self.stale = !connected,
-            AgentEvent::SyncChanged(sync) => self.sync.clone_from(sync),
             AgentEvent::Daemon(DaemonEvent::PluginsChanged(plugins)) => {
                 self.plugins.clone_from(plugins);
             }
@@ -290,10 +283,6 @@ impl ExtensionsController {
         &self.plugins
     }
 
-    pub(crate) fn sync_status(&self) -> &SyncStatusDto {
-        &self.sync
-    }
-
     pub fn plugin(&self, identity: &str) -> Option<&PluginDto> {
         self.plugins
             .iter()
@@ -386,23 +375,6 @@ impl ExtensionsController {
         self.call(method::DAEMON_PLUGIN_MARKET_LIST, serde_json::json!({}))
     }
 
-    /// 收藏数据：公开计数 + （已登录时）我的收藏。
-    pub fn plugin_favorites(&self) -> PortFuture<serde_json::Value> {
-        self.call(method::AGENT_PLUGIN_FAVORITE_LIST, serde_json::json!({}))
-    }
-
-    /// 收藏 / 取消收藏（幂等）；需要登录。
-    pub fn set_plugin_favorite(
-        &self,
-        plugin_id: String,
-        favorited: bool,
-    ) -> PortFuture<serde_json::Value> {
-        self.call(
-            method::AGENT_PLUGIN_FAVORITE_SET,
-            serde_json::json!({ "pluginId": plugin_id, "favorited": favorited }),
-        )
-    }
-
     /// 站点默认插件列表（按站点升序）。
     pub fn site_defaults(&self) -> PortFuture<serde_json::Value> {
         self.call(method::DAEMON_PLUGIN_SITE_DEFAULTS, serde_json::json!({}))
@@ -432,23 +404,6 @@ impl ExtensionsController {
     ) -> PortFuture<serde_json::Value> {
         self.call(
             method::DAEMON_PLUGIN_MARKET_INSTALL,
-            serde_json::json!({ "pluginId": plugin_id, "version": version }),
-        )
-    }
-
-    /// 私有商店目录：未登录 agent 不发云请求，返回 `signedIn: false`。
-    pub fn private_plugins(&self) -> PortFuture<serde_json::Value> {
-        self.call(method::AGENT_PRIVATE_PLUGIN_LIST, serde_json::json!({}))
-    }
-
-    /// 从私有商店安装 / 更新；`version` = 用户确认权限时看到的版本，云端可装版本已变化时 agent 拒绝。
-    pub fn private_install(
-        &self,
-        plugin_id: String,
-        version: String,
-    ) -> PortFuture<serde_json::Value> {
-        self.call(
-            method::AGENT_PRIVATE_PLUGIN_INSTALL,
             serde_json::json!({ "pluginId": plugin_id, "version": version }),
         )
     }

@@ -1,12 +1,11 @@
 // 市场安装共用流程：权限确认对话框（consent）→ 调用方给定的安装调用 → 安装后授权（onInstalled）。
-// 公开市场（`daemon.plugin.marketInstall`）与专属插件（`agent.privatePlugin.install`）只在 `run` 与
-// 「版本已变」时刷新哪个目录上不同；确认文案与权限差集规则（`permissionsToConfirm` / `hostsToConfirm`）同一份。
+// 确认文案与权限差集规则（`permissionsToConfirm` / `hostsToConfirm`）与 GPUI 同一份。
 
 import { useState } from 'react'
 import { useT } from '../../../../i18n'
 import { RpcError } from '../../../../lib/rpc'
 import type { InstalledPlugin, MarketEntryDto, PluginDto } from '../../../../lib/rpc'
-import { hostsToConfirm, permissionsToConfirm, replacesLocalPlugin, riskOf } from './logic'
+import { hostsToConfirm, permissionsToConfirm, riskOf } from './logic'
 import type { ConsentSet } from './logic'
 import { PluginConsentDialog } from './PluginConsentDialog'
 import type { ConsentView } from './PluginConsentDialog'
@@ -31,9 +30,7 @@ export function useMarketInstall({ run, onInstalled, onInstallFailed, reloadCata
     const permissions = permissionsToConfirm(entry, installed)
     const networkHosts = hostsToConfirm(entry, installed)
     const confirmed: ConsentSet = { permissions, networkHosts }
-    // 私有安装将替换本机同 id 的非私有插件时，即使没有新增权限也要弹确认（带替换警示）。
-    const replaces = replacesLocalPlugin(entry, installed)
-    if (permissions.length > 0 || networkHosts.length > 0 || replaces) {
+    if (permissions.length > 0 || networkHosts.length > 0) {
       const updating = installed !== undefined
       const name = entry.name === '' ? pluginId : entry.name
       const ok = await new Promise<boolean>((resolve) => {
@@ -41,9 +38,7 @@ export function useMarketInstall({ run, onInstalled, onInstallFailed, reloadCata
           resolve,
           view: {
             title: t(updating ? 'pluginPermConfirmUpdateTitle' : 'pluginPermConfirmInstallTitle', { name }),
-            intro:
-              t(updating ? 'pluginPermConfirmUpdateBody' : 'pluginPermConfirmInstallBody', { version: entry.version }) +
-              (replaces ? `\n\n${t('privatePluginReplaceWarning')}` : ''),
+            intro: t(updating ? 'pluginPermConfirmUpdateBody' : 'pluginPermConfirmInstallBody', { version: entry.version }),
             permissions,
             networkHosts,
             risk: riskOf(entry.permissions),
