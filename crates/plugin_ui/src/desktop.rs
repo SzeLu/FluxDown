@@ -279,7 +279,7 @@ export function close(): boolean;
 /** 切到 FluxDown 主界面的某个页面并把主窗口带到前台：`\"downloads\" | \"rss\" | \"webhooks\"` 为内置页，`{ view }` 为本插件 `location` 为 `activity` 的视图 id。目标形状非法或页面不存在时同步抛错。 */
 export function navigate(target: \"downloads\" | \"rss\" | \"webhooks\" | { view: string }): void;";
 
-/// 与原生移动端通用通道同规则（`native/mobile` `HostSession.call`）。
+/// 宿主方法白名单：仅允许 `daemon.*` 与 `agent.*`。
 pub(crate) fn is_allowed_method(method: &str) -> bool {
     method.starts_with("daemon.") || method.starts_with("agent.")
 }

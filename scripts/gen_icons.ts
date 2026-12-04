@@ -26,12 +26,6 @@
  *     app_icon_bolt_512.png（「闪电」的 Apple HIG 版：圆角方块占 824/1024，GPUI 运行期 Dock 图标）
  *     app_icon_{classic,frost,sunset}_512.png（其余内置备选图标的 Apple HIG 版，同上）
  *
- *   mobile/Android/app/src/main/res/
- *     mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher.png
- *
- *   mobile/FluxDown/FluxDown/Assets.xcassets/LaunchMark.imageset/
- *     LaunchMark@{2x,3x}.png（原生 iOS 启动画面：logo 白色箭头，112pt）
- *
  *   fluxDown/public/icon/
  *     {16,32,48,128}.png  {16,32,48,128}-disabled.png
  *     fluxdown_logo.png (128×128)  fluxdown_logo.svg (副本)
@@ -489,62 +483,7 @@ async function main() {
   }
 
   // ──────────────────────────────────────────
-  // 4. 原生 iOS 启动画面标记
-  // ──────────────────────────────────────────
-  // 原生 iOS 启动画面标记（Info.plist UILaunchScreen.UIImageName = LaunchMark，112pt）：
-  // 只有 logo 的箭头，改用方块底的品牌蓝着色（底色由 LaunchBackground 随系统明暗），保留 400 单位画框以便揭幕按同一几何接续。
-  // 改尺寸须同步 FluxDownApp 的 `.launchReveal(markSide:)`。
-  console.log("\n📁 mobile/FluxDown/FluxDown/Assets.xcassets/LaunchMark.imageset/");
-  {
-    const logo = readFileSync(SVG_SRC, "utf8");
-    const brand = /<rect\b[^>]*\bfill="([^"]+)"/.exec(logo)?.[1] ?? "#3B82F6";
-    const arrowOnly = Buffer.from(
-      logo
-        .replace(/<rect\b[^>]*\/>/, "")
-        .replace(/(<path\b[^>]*\bfill=")[^"]+"/, `$1${brand}"`),
-    );
-    const launchMark: Record<string, number> = {
-      "LaunchMark@2x.png": 224,
-      "LaunchMark@3x.png": 336,
-    };
-    for (const [filename, pixelSize] of Object.entries(launchMark)) {
-      const buf = await sharp(arrowOnly, { density: 300 })
-        .resize(pixelSize, pixelSize, {
-          kernel: sharp.kernel.lanczos3,
-          fit: "contain",
-          background: { r: 0, g: 0, b: 0, alpha: 0 },
-        })
-        .png({ compressionLevel: 9 })
-        .toBuffer();
-      await saveFile(
-        `mobile/FluxDown/FluxDown/Assets.xcassets/LaunchMark.imageset/${filename}`,
-        buf,
-      );
-    }
-    totalCount += Object.keys(launchMark).length;
-  }
-
-  // ──────────────────────────────────────────
-  // 5. Android mipmap — 5 个 DPI 变体
-  // ──────────────────────────────────────────
-  console.log("\n📁 mobile/Android/app/src/main/res/");
-  {
-    const androidIcons: Record<string, number> = {
-      "mipmap-mdpi": 48,
-      "mipmap-hdpi": 72,
-      "mipmap-xhdpi": 96,
-      "mipmap-xxhdpi": 144,
-      "mipmap-xxxhdpi": 192,
-    };
-    for (const [folder, size] of Object.entries(androidIcons)) {
-      const buf = await getCachedPng(size);
-      await saveFile(`mobile/Android/app/src/main/res/${folder}/ic_launcher.png`, buf);
-    }
-    totalCount += Object.keys(androidIcons).length;
-  }
-
-  // ──────────────────────────────────────────
-  // 6. 浏览器扩展图标 — 正常 + disabled + logo
+  // 4. 浏览器扩展图标 — 正常 + disabled + logo
   // ──────────────────────────────────────────
   console.log("\n📁 fluxDown/public/icon/");
   {
@@ -574,7 +513,7 @@ async function main() {
   }
 
   // ──────────────────────────────────────────
-  // 7. 官网（主站 website-v2）— favicon + logo
+  // 5. 官网（主站 website-v2）— favicon + logo
   // ──────────────────────────────────────────
   console.log("\n📁 website-v2/public/");
   {

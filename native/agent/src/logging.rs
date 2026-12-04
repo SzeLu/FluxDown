@@ -16,15 +16,14 @@ use tracing_subscriber::layer::SubscriberExt as _;
 use crate::runtime::AgentResult;
 
 /// 一等公民 crate：默认按用户级别输出；第三方（hyper / reqwest / tungstenite / axum）只保留 warn+。
-/// 嵌入模式也按用户级别收集引擎和移动端会话事件；写入端独立选择。
-const FIRST_PARTY_TARGETS: [&str; 7] = [
+/// 嵌入模式也按用户级别收集引擎会话事件；写入端独立选择。
+const FIRST_PARTY_TARGETS: [&str; 6] = [
     "fluxdown_agent",
     "fluxdown_daemon",
     "fluxdown_engine",
     "fluxdown_link",
     "fluxdown_api",
     "fluxdown_protocol",
-    "fluxdown_mobile",
 ];
 
 /// 初始化桌面模式日志；初始化失败时向现有订阅者与 stderr 报告，不替换已有订阅者。
@@ -489,7 +488,7 @@ mod tests {
     fn default_filter_keeps_third_party_quiet() {
         assert_eq!(
             default_directives(Level::Info),
-            "warn,fluxdown_agent=info,fluxdown_daemon=info,fluxdown_engine=info,fluxdown_link=info,fluxdown_api=info,fluxdown_protocol=info,fluxdown_mobile=info"
+            "warn,fluxdown_agent=info,fluxdown_daemon=info,fluxdown_engine=info,fluxdown_link=info,fluxdown_api=info,fluxdown_protocol=info"
         );
         assert_eq!(default_directives(Level::Error), "error");
     }

@@ -2,8 +2,7 @@
 //! （[`CategoryRouteDto`]），并为确认表单按捕获名预填命中的分类目录。
 //!
 //! 匹配语义与引擎 `category_route.rs` 逐条对齐（引擎在建任务与下载完成时按同一规则定落点），
-//! 两端共用夹具 `native/engine/src/fixtures/category_route_cases.json`；原生 Android
-//! `Categories.kt::CategoryRules.saveDirFor` 镜像同一语义。只看可见分类，按 `position`
+//! 两端共用夹具 `native/engine/src/fixtures/category_route_cases.json`。只看可见分类，按 `position`
 //! 顺序；先找首个配置了目录且命中的普通分类（非 all / other），否则当文件不命中任何普通
 //! 分类时取 `other` 的目录。文件名为空或不含 `.` 时用 URL 路径末段（解码后且含 `.`）参与
 //! 匹配。扩展名比较不区分大小写，正则不区分大小写，非法正则视为不命中；`url` 模式按
