@@ -3,6 +3,8 @@
 > 调研时间：2026-07-27。所有「最近活跃」均以 **最近一次已合并 PR** 为准（`gh search prs is:merged`），排版均照抄目标仓库当前 README 的相邻条目。
 >
 > **提交状态：2026-07-27 已提交 9 个 PR**（以 `zerx-lab` 身份，fork → 分支 → PR）。逐个 URL 见文末「提交记录」。
+>
+> **状态更新：仓库已移除移动客户端（Android / iOS）。** 下文涉及 Android 应用清单、APK 分发与 IzzyOnDroid 上架的内容均为历史投稿记录，已不再适用；请勿按这些章节重新投稿。文末「提交记录」保留作历史档案。
 
 ## 结论总表
 
@@ -25,8 +27,7 @@
 - 官网 `https://fluxdown.com`（README 全文使用此域名）。
 - ⚠️ **GitHub 仓库 Homepage 字段目前填的是 `https://www.fluxdown.com`，与 README 不一致**。提交前务必统一，否则审核者点开会看到两个不同官网 → 见「跨清单前置项」。
 - 浏览器扩展**已上架三家商店**（Chrome Web Store / Edge Add-ons / Firefox AMO），扩展类清单可用。
-- Android：已发 per-ABI + universal APK（`com.fluxdown.app`），**未上架 F-Droid / IzzyOnDroid / Google Play**。
-- Android 端已切换为原生 `mobile/Android` + `native/mobile`。旧 Flutter 工程的依赖核查不能证明当前原生依赖符合 android-foss「无专有成分」要求；投稿前须重新核查原生项目及其传递依赖。
+- 移动客户端（Android / iOS）已移除，不再提供移动端安装包；历史 Android 投稿记录见文末，均已失效。
 - Windows 包管理：已收录进 **ScoopInstaller/Extras**（`scoop install extras/fluxdown`，excavator 自动追新，自托管 bucket 已移除）；**无 winget、无 Homebrew Cask**。
 
 ---
@@ -84,6 +85,8 @@
 
 ## P0-2. offa/android-foss（10.7k star）
 
+> **已失效**：FluxDown 已移除移动客户端，不再有可投稿的 Android 应用。本节及以下投稿文本仅作历史记录保留。
+
 **关键结论：不需要先上 F-Droid。** CONTRIBUTING 的格式示例第一条就是「Project page only」——只给 GitHub 仓库链接、不带任何商店角标。现网就有先例：`Downloader & Manager` 章节里的 **Gopeed** 只有裸链接。
 
 - 提交入口：<https://github.com/offa/android-foss/compare>
@@ -97,7 +100,7 @@
 | FOSS 许可 | ✅ | AGPL-3.0 |
 | 源码可获取 | ✅ | 公开仓库 |
 | 保护隐私，无广告无间谍软件 | ✅ | README 明示 zero ads / zero telemetry |
-| 无专有成分 | ✅ | 已核查 `android/` 无 GMS / Firebase / Crashlytics |
+| 无专有成分 | ✅ | 历史核查：`android/` 无 GMS / Firebase / Crashlytics（该目录已随移动客户端移除） |
 | 稳定（至少可用） | ✅ | 已有多个 release |
 | 在积极开发维护 | ✅ | |
 | 有文档 / 项目网站 | ✅ | fluxdown.com |
@@ -121,6 +124,8 @@
 ---
 
 ## P0-3. pcqpcq/open-source-android-apps（10.4k star）
+
+> **已失效**：FluxDown 已移除移动客户端，不再有可投稿的 Android 应用。本节仅作历史记录保留。
 
 - 提交入口（最省事）：**Actions → Add New App → Run workflow**，填 category / app name / GitHub repo URL，脚本自动抓 star、语言、license 并插到字母序正确位置 → <https://github.com/pcqpcq/open-source-android-apps/actions/workflows/add-app.yml>
 - 手工 PR 入口：<https://github.com/pcqpcq/open-source-android-apps/compare>
@@ -337,7 +342,7 @@ DimitrisPa fork 的 README 顶部已自称 *"a continuation of the now archived 
 
 1. **【阻塞 · 必做】统一官网 URL。** GitHub 仓库 Homepage 字段是 `https://www.fluxdown.com`，README 通篇是 `https://fluxdown.com`。所有清单条目都要填官网，审核者一定会点开；两个域名不一致会直接引发「这项目到底哪个是官网」的质疑。**先决定唯一 canonical 域名，改掉仓库 Homepage 字段**，再按最终结果批量替换本文件里所有条目文本中的 `https://fluxdown.com`。
 2. **【阻塞 · 仅限 0PandaDEV/awesome-windows】纯人工撰写与提交**，不得留下任何 AI 痕迹。
-3. **【非阻塞 · 强烈建议】上架 IzzyOnDroid。** 门槛远低于 F-Droid（无需进 F-Droid 构建系统，GitHub Releases 出 APK 即可申请）。收益：offa/android-foss 条目可加官方角标，可信度显著提升；也为将来进 F-Droid 铺路。**F-Droid 本身不是任何一个清单的硬性前置条件**——android-foss 与 open-source-android-apps 都接受纯 GitHub Releases 的条目。
+3. **【已失效】上架 IzzyOnDroid。** 移动客户端已移除，不再有可上架的 APK；此条为历史遗留，无需执行。
 4. **【非阻塞 · 建议】Windows 包管理器上架。** Scoop 已进 `ScoopInstaller/Extras`；仍无 winget、无 Homebrew Cask。三个 Windows/macOS 清单**都不把包管理器列为准入条件**，所以这不阻塞提交；但 winget（`microsoft/winget-pkgs`）与 Homebrew Cask（`Homebrew/homebrew-cask`）本身就是巨型收录仓库，属独立的高价值曝光渠道，值得单开任务。
 5. **【非阻塞】** 所有清单均**无 star 门槛、无项目年龄门槛、无截图或演示站要求**。FluxDown 现有 1002 star 远超一般心理门槛，无需额外准备。
 
@@ -345,8 +350,8 @@ DimitrisPa fork 的 README 顶部已自称 *"a continuation of the now archived 
 
 一次性铺开容易被识别为集中刷曝光。建议：
 
-1. **第 1 周**：awesome-mac（P0-1，四语言一个 PR）+ android-foss（P0-2）。这两个是最大收益且规则最明确。
-2. **第 2 周**：open-source-android-apps（P0-3，走 Actions workflow）+ thechampagne/awesome-windows（P1-5）。
+1. **第 1 周**：awesome-mac（P0-1，四语言一个 PR）。android-foss（P0-2）为历史记录，已不再适用。
+2. **第 2 周**：thechampagne/awesome-windows（P1-5）。open-source-android-apps（P0-3）为历史记录，已不再适用。
 3. **第 3 周**：DimitrisPa Linux fork（P1-1）+ iCHAIT/awesome-macOS（P1-3，做好等 2~4 周的准备）。
 4. **随后**：0PandaDEV（P1-4，人工）、FabioLolix fork（P1-2）、best-chrome-extensions（P2-1）、awesome-soft（P2-2）。
 

@@ -2,8 +2,8 @@
 //!
 //! `UpdateService` 独占 `UpdateStatusDto`，经宿主发布（相同状态去重，下载进度节流）：
 //! 桌面 / headless agent 发 `AgentEvent::UpdateChanged` 并在本进程替换程序文件；
-//! 原生 Android（[`UpdateService::delegated`]）把状态与安装请求交给 [`UpdateDelegate`]，
-//! 由 App 经系统安装器完成安装。状态迁移：
+//! 委托模式（[`UpdateService::delegated`]）把状态与安装请求交给 [`UpdateDelegate`]，
+//! 由宿主经系统安装器完成安装。状态迁移：
 //!
 //! ```text
 //! Idle/UpToDate/Available/Failed --check--> Checking --> UpToDate | Available | Failed(Network)
@@ -77,7 +77,7 @@ pub struct UpdateParts {
     pub request_restart: Box<dyn Fn() + Send + Sync>,
 }
 
-/// 由宿主语言安装更新的宿主（原生 Android）。
+/// 由宿主语言安装更新的宿主。
 pub trait UpdateDelegate: Send + Sync + 'static {
     /// 状态变化（已去重、下载进度已节流）。在服务内部锁内调用：实现必须立即返回，
     /// 不得阻塞或回调 `UpdateService`。
@@ -243,7 +243,7 @@ impl UpdateService {
         })
     }
 
-    /// 宿主语言安装的应用（原生 Android）：检查 / 下载 / 校验与桌面同一状态机，
+    /// 宿主语言安装的应用：检查 / 下载 / 校验与桌面同一状态机，
     /// 安装交给 [`UpdateDelegate::install_package`]。不可解析的版本（开发构建）只能手动升级。
     #[must_use]
     pub fn delegated(parts: DelegatedParts) -> Self {

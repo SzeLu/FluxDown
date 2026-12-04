@@ -1,7 +1,6 @@
 //! 已完成记录清理的宽限：任务刚完成或刚停止做种后，记录至少再留一小段时间。
 //!
-//! 各端的完成通知都是快照差分（Android / iOS 的 `NotificationTracker`、agent
-//! `background_effects.rs` 的 `TaskTracker`）：完成帧之后几毫秒就到的
+//! 完成通知是快照差分（agent `background_effects.rs` 的 `TaskTracker`）：完成帧之后几毫秒就到的
 //! `TasksDeleted` 会把 status=3 的中间态合并掉，通知就不发。宽限内的 id 不进清理
 //! 候选；清理跳过它们时安排一次到期唤醒，经宿主的 `retention_purge` 通道回到 actor
 //! 再清。唤醒只跟在完成 / 停止做种之后，不是周期定时器（空闲静默）。

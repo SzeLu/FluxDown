@@ -15,7 +15,7 @@ Closes #
 <!--
   逐项列出新增 / 修改 / 删除的跨端契约，每项一行：签名 + 一句用途。
   覆盖：protocol DTO / RPC 方法 / 事件 / ErrorReason、HTTP 路由（native/api）、设置键与设备偏好键、
-  DB 列、UniFFI DTO（native/mobile）、插件 manifest / 宿主 JS API、扩展 ↔ NMH 消息、CLI 子命令与参数。
+  DB 列、插件 manifest / 宿主 JS API、扩展 ↔ NMH 消息、CLI 子命令与参数。
   List every cross-client contract item added / changed / removed, with signature and purpose.
 -->
 

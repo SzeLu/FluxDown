@@ -28,7 +28,7 @@ git tag -l 'v[0-9]*-rc*' --sort=-v:refname | head
 # 某个 release 已完整发布的组件（统一 release 以 SHA256SUMS-<组件>.txt 哨兵为准）
 gh release view "$V" --json assets -q '.assets[].name' | grep '^SHA256SUMS-'
 # 历史组件线（拆分时代，已不再新建）最新稳定一个
-for p in server-v cli-v mobile-v extension-v; do \
+for p in server-v cli-v extension-v; do \
   echo "$p -> $(git tag -l "${p}[0-9]*" --sort=-v:refname | grep -v -- '-rc' | head -1)"; done
 # 已发布 release（含 prerelease 标记，需 gh 已登录该私有仓库）
 gh release list --limit 20
@@ -40,12 +40,12 @@ gh release list --limit 20
 
 | 渠道 | tag | 打自分支 | GitHub prerelease | make_latest | 打包范围 |
 |---|---|---|---|---|---|
-| 稳定版 | `vX.Y.Z` | `stable` | false | true | 客户端 / web / 移动（Android + iOS 侧载 IPA）/ NAS / 扩展 全部 |
-| 预览版 | `vX.Y.Z-rc.N` | `main` | true | false | 客户端 / web / 移动（Android + iOS 侧载 IPA）/ NAS，**不含浏览器扩展** |
+| 稳定版 | `vX.Y.Z` | `stable` | false | true | 客户端 / web / NAS / 扩展 全部 |
+| 预览版 | `vX.Y.Z-rc.N` | `main` | true | false | 客户端 / web / NAS，**不含浏览器扩展** |
 
-- 同一次 `v*` push 按目录 diff 决定本次打包哪些组件（app / server / cli / mobile / ios / extension），产物全部上传到这一个 `vX.Y.Z` release；未改动的组件不重建，官网自动沿用它上一个完整版本。历史上的 `server-v*` / `cli-v*` / `mobile-v*` / `extension-v*` 组件 release 不再新建，官网仍兼容读取。
+- 同一次 `v*` push 按目录 diff 决定本次打包哪些组件（app / server / cli / extension），产物全部上传到这一个 `vX.Y.Z` release；未改动的组件不重建，官网自动沿用它上一个完整版本。历史上的 `server-v*` / `cli-v*` / `mobile-v*` / `extension-v*` 组件 release 不再新建，官网仍兼容读取。
 - **扩展发布后无法改版本号**，故 `-rc` tag 跳过 `build-extension`（`changes` 判定 extension=false）。
-- latest：`publish-release` 只在「稳定版 + 桌面端完整 + 最高稳定版本」时标记；Rust `FLUXDOWN_APP_VERSION` 与原生 Android `versionName` 保留完整 tag 版本。
+- latest：`publish-release` 只在「稳定版 + 桌面端完整 + 最高稳定版本」时标记；Rust `FLUXDOWN_APP_VERSION` 保留完整 tag 版本。
 - **分支模型**：`main` = 开发分支（超集 / 最新），`stable` = 稳定分支（子集）；`stable` 只经合并/cherry-pick `main` 前进。稳定发布前 `git log stable --not main` 必须为空。
 - **CI 分支守卫**（`changes` job 首步）：tag 提交必须在对应分支上——`vX.Y.Z` ∈ `origin/stable`、`vX.Y.Z-rc.N` ∈ `origin/main`，否则整条流水线立即失败（`git merge-base --is-ancestor` 判定）。
 
@@ -109,11 +109,11 @@ gh release view v0.6.4 --json isDraft,isPrerelease,url
 # 偶发失败（源码无需改动）：在该运行页点 “Re-run failed jobs”，或
 gh run rerun <run-id> --failed
 # 需改代码/打包脚本：修复先合入发布分支（稳定版 = stable，预览版 = main），再补发该组件
-gh workflow run release.yml --ref main -f tag="$V" -f component=mobile            # 源码 = tag 本身
-gh workflow run release.yml --ref main -f tag="$V" -f component=mobile -f source_ref=stable   # 源码含修复
+gh workflow run release.yml --ref main -f tag="$V" -f component=app               # 源码 = tag 本身
+gh workflow run release.yml --ref main -f tag="$V" -f component=app -f source_ref=stable   # 源码含修复
 ```
 
-- `component`：`app` / `extension` / `server` / `cli` / `mobile` / `ios`，或 `changed`（按该 tag 的变更检测补发全部应发组件）。
+- `component`：`app` / `extension` / `server` / `cli`，或 `changed`（按该 tag 的变更检测补发全部应发组件）。
 - `source_ref` 必须包含该 tag 且在发布分支上；版本号、预发布标记恒取 tag。产物以 `--clobber` 覆盖同名资产，旧清单里不再产出的资产会被删除。
 - 补发属于 CI 触发，等同发布动作：本次发版过程中的「Re-run failed jobs」/ 同 tag 补发属已授权范围；发版完成后的补发、或需要改代码的补发，仅在用户明确要求时执行。
 
@@ -121,6 +121,6 @@ gh workflow run release.yml --ref main -f tag="$V" -f component=mobile -f source
 
 - **官网下载 / `/releases/latest`**：永远只给稳定版（`/api/release` 缺省 = stable；下载页从不带 channel）。
 - **预览版**：仅 `/api/release?channel=frontier` 与客户端"更新渠道 = 预览版"可见；预览资产经 `/api/download/<name>?tag=<rc-tag>` 下载。
-- **客户端更新判定**：桌面/headless 由 `native/agent/src/update/` 承担，使用 protocol 更新状态；原生移动端见 `mobile/Android` 与 `mobile/FluxDown`。Android 正式包用 `ANDROID_NATIVE_*` 签名，不能覆盖旧 Flutter APK，发布说明必须保留换签名安装提示。
+- **客户端更新判定**：桌面/headless 由 `native/agent/src/update/` 承担，使用 protocol 更新状态。
 
 细节见根 `AGENTS.md`「git · 分支 · 发布」、`.omp/knowledge/ops.md`「发布与 CI」与 `.github/workflows/release.yml`。

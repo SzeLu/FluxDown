@@ -20,9 +20,6 @@
  * "off"。需要远程且凭据齐全时先自动补验；失败后 30 秒内不重复等待网络超时，
  * 仅本次退回桌面通道，保留所选远程模式以便连接恢复后自动继续投递。
  *
- * 「本机」通道在桌面是 NMH；Android 版浏览器没有 Native Messaging，本机通道改为 Intent 唤起
- * FluxDown Android App（background/android-handoff.ts），可用性探测恒为可达。
- *
  * === 设置读取策略：缓存 + storage.onChanged 失效 ===
  *
  * 与 background.ts 自身的设置缓存策略一致：缓存永不主动过期，只在
@@ -56,39 +53,26 @@ import {
 import type { RemoteServerConfig } from "./remote-server";
 import { ensureRemoteSettingsVerified } from "./settings";
 import type { FluxDownSettings, RemoteMode } from "./settings";
-import { isAndroidPlatform, peekAndroidPlatform } from "./platform";
-import {
-  ANDROID_UNSUPPORTED_MESSAGES,
-  androidSendBatchDownloadRequest,
-  androidSendDownloadRequest,
-} from "@/background/android-handoff";
 
 // ──────────────────────────────────────────────────────────────
-// 本机通道：桌面 = NMH；Android（浏览器没有 Native Messaging）= Intent 唤起 FluxDown App。
+// 本机通道 = NMH（桌面 App，Native Messaging）。
 // ──────────────────────────────────────────────────────────────
 
 async function localSend(request: DownloadRequest): Promise<ApiResponse> {
-  return (await isAndroidPlatform()) ? androidSendDownloadRequest(request) : nmh.nmhSendDownloadRequest(request);
+  return nmh.nmhSendDownloadRequest(request);
 }
 
 async function localSendBatch(items: BatchDownloadItem[]): Promise<ApiResponse> {
-  return (await isAndroidPlatform())
-    ? androidSendBatchDownloadRequest(items)
-    : nmh.nmhSendBatchDownloadRequest(items);
+  return nmh.nmhSendBatchDownloadRequest(items);
 }
 
-/** Android 的 Intent 通道无法探测 App 是否安装，视为始终可投递。 */
 async function localAvailable(withRetry: boolean): Promise<boolean> {
-  if (await isAndroidPlatform()) return true;
   return withRetry ? nmh.nmhCheckFluxDownAvailableWithRetry() : nmh.nmhCheckFluxDownAvailable();
 }
 
-/** fallback 模式下本机结果是否应改投远程：本机不可达，或 Android Intent 承载不了该请求。 */
+/** fallback 模式下本机结果是否应改投远程：仅当本机不可达。 */
 function shouldTryRemote(response: ApiResponse): boolean {
-  return (
-    isNmhUnreachable(response) ||
-    (!response.success && response.message !== undefined && ANDROID_UNSUPPORTED_MESSAGES.has(response.message))
-  );
+  return isNmhUnreachable(response);
 }
 
 // NMH 侧代表"不可达"（连接层/瞬态失败）而非 App 业务拒绝的 message 集合，
@@ -198,7 +182,7 @@ export async function sendDownloadRequest(
     return stamp(await remoteSendDownloadRequest(request, cfg.remote), "remote");
   }
 
-  // fallback：先本机，仅"不可达"/Android 承载不了或抛异常时改投远程。
+  // fallback：先本机，仅"不可达"或抛异常时改投远程。
   try {
     const result = await localSend(request);
     if (!shouldTryRemote(result)) {
@@ -380,8 +364,6 @@ export function warmupNativeHost(): void {
   const cached = peekCachedSettings();
   const cfg = cached ? toRoutingConfig(cached) : null;
   if (cfg && effectiveMode(cfg) === "always") return;
-  // Android 没有 Native Messaging，本机通道是 Intent，无需预热。
-  if (peekAndroidPlatform() === true) return;
 
   nmh.nmhWarmupNativeHost();
 

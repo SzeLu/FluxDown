@@ -251,12 +251,6 @@ impl DiagnosticsService {
     }
 
     fn agent_log_dir(&self) -> PathBuf {
-        #[cfg(target_os = "android")]
-        if self.embedded
-            && let Some(dir) = crate::logging::active_android_log_dir()
-        {
-            return dir.to_path_buf();
-        }
         crate::log_export::agent_log_dir(self.store.data_dir())
     }
 

@@ -48,7 +48,7 @@ interruptMode: never
 
 ## 插件作者反馈（`website-v2/src/pages/api/feedback.ts`、`website-v2/src/lib/plugin-feedback.ts`）
 
-→ GPUI `crates/extensions/src/components/plugin_feedback.rs` / `crates/app/src/agent_client.rs` ↔ Web `web/src/pages/settings/sections/extensions/PluginFeedbackDialog.tsx` ↔ Android `PluginFeedbackSheet.kt` / `PluginFeedbackApi.kt` ↔ iOS `PluginFeedbackSheet.swift` / `PluginFeedbackHTTP.swift`。同步预查询披露（打开时 GET 发送插件标识；GPUI 不使用应用内代理设置）、公开提交与 409 重新确认、不可用时的通用反馈回退、标题和描述限制以及默认不附带诊断。移动端连接远端主机时不得将手机平台作为插件宿主平台上报。主动提交的反馈不属于后台遥测；部署变量 `PLUGIN_FEEDBACK_APP_ID`、`PLUGIN_FEEDBACK_PRIVATE_KEY_BASE64` 见 `website-v2/README.md`。
+→ GPUI `crates/extensions/src/components/plugin_feedback.rs` / `crates/app/src/agent_client.rs` ↔ Web `web/src/pages/settings/sections/extensions/PluginFeedbackDialog.tsx`。同步预查询披露（打开时 GET 发送插件标识；GPUI 不使用应用内代理设置）、公开提交与 409 重新确认、不可用时的通用反馈回退、标题和描述限制以及默认不附带诊断。主动提交的反馈不属于后台遥测；部署变量 `PLUGIN_FEEDBACK_APP_ID`、`PLUGIN_FEEDBACK_PRIVATE_KEY_BASE64` 见 `website-v2/README.md`。
 
 ## 插件嗅探规则层（`native/engine/src/plugin/sniff_pack.rs`：id 改写、sequence 只增、`epoch` 随序号持久化并在数据库重置后改变、聚合体积 ≤ 512 KiB、规则文件按 mtime 缓存；agent `nmh.rs` 的 `sniff_rules.{plugin,pluginSequence,pluginEpoch,deferred}` / `capabilities.{pluginRulesSequence,pluginRulesEpoch}`，`have.pluginEpoch` 与 daemon 不同则无视 `have.plugin`，应答超 900 KiB 时后面的文档置 null 并列入 `deferred`；`PluginSniffRulesDto` 同步 `web/src/lib/rpc/protocol/plugin.ts`）
 

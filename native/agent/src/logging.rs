@@ -1,7 +1,7 @@
-//! 桌面（非 `--server`）与移动端嵌入模式的诊断日志：把 agent 的 `tracing` 事件与 panic 落盘到
+//! 诊断日志：把 agent 的 `tracing` 事件与 panic 落盘到
 //! `<agent_data_dir>/logs/agent.log`（有界轮转、去重限流，见 `fluxdown_logfile`）。
 //!
-//! GUI 子系统 / 移动 App 没有可读的 stderr，不装订阅者时所有事件都会丢失。
+//! GUI 子系统没有可读的 stderr，不装订阅者时所有事件都会丢失。
 
 use std::fmt::Write as _;
 use std::io;
@@ -16,15 +16,14 @@ use tracing_subscriber::layer::SubscriberExt as _;
 use crate::runtime::AgentResult;
 
 /// 一等公民 crate：默认按用户级别输出；第三方（hyper / reqwest / tungstenite / axum）只保留 warn+。
-/// 嵌入模式也按用户级别收集引擎和移动端会话事件；写入端独立选择。
-const FIRST_PARTY_TARGETS: [&str; 7] = [
+/// 嵌入模式也按用户级别收集引擎会话事件；写入端独立选择。
+const FIRST_PARTY_TARGETS: [&str; 6] = [
     "fluxdown_agent",
     "fluxdown_daemon",
     "fluxdown_engine",
     "fluxdown_link",
     "fluxdown_api",
     "fluxdown_protocol",
-    "fluxdown_mobile",
 ];
 
 /// 初始化桌面模式日志；初始化失败时向现有订阅者与 stderr 报告，不替换已有订阅者。
@@ -47,85 +46,10 @@ pub type EngineLogSink = fn(Level, &str) -> bool;
 pub fn init_embedded(
     agent_data_dir: &Path,
     engine_data_dir: &Path,
-    external_dir: Option<&Path>,
-    engine_sink: Option<EngineLogSink>,
+    _external_dir: Option<&Path>,
+    _engine_sink: Option<EngineLogSink>,
 ) {
-    #[cfg(target_os = "android")]
-    {
-        let _ = agent_data_dir;
-        init_android(engine_data_dir, external_dir, engine_sink);
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = (external_dir, engine_sink);
-        init_at(agent_data_dir, engine_data_dir);
-    }
-}
-
-/// Active in-process Android agent log directory, including runtime fallback.
-#[cfg(target_os = "android")]
-pub fn active_android_log_dir() -> Option<&'static Path> {
-    fluxdown_logfile::global()?.path().parent()
-}
-
-#[cfg(target_os = "android")]
-fn redact(text: &str) -> String {
-    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(fluxdown_logfile::ANDROID_DISK_URL_PATTERN)
-            .unwrap_or_else(|error| panic!("invalid Android URL redaction regex: {error}"))
-    });
-    crate::log_export::redact_text(&URL.replace_all(text, "[URL_REDACTED]"))
-}
-
-#[cfg(target_os = "android")]
-fn android_header() -> String {
-    format!(
-        "  version: {}\n  os/arch: android/{}",
-        fluxdown_protocol::APP_VERSION,
-        std::env::consts::ARCH,
-    )
-}
-
-#[cfg(target_os = "android")]
-fn init_at(_agent_data_dir: &Path, engine_data_dir: &Path) {
-    init_android(engine_data_dir, None, None);
-}
-
-#[cfg(target_os = "android")]
-fn init_android(
-    engine_data_dir: &Path,
-    external_dir: Option<&Path>,
-    engine_sink: Option<EngineLogSink>,
-) {
-    let private_dir = engine_data_dir.join("diagnostic-logs/agent");
-    if let Some(dir) = external_dir {
-        match fluxdown_logfile::init_global_redacted(
-            dir,
-            "agent",
-            android_header(),
-            redact,
-            Some(&private_dir),
-        ) {
-            Ok(log) => {
-                install_subscriber(log, engine_data_dir, engine_sink);
-                return;
-            }
-            Err(error) => eprintln!("could not initialize external agent log: {error}"),
-        }
-    }
-    match fluxdown_logfile::init_global_redacted(
-        &private_dir,
-        "agent",
-        android_header(),
-        redact,
-        None,
-    ) {
-        Ok(log) => install_subscriber(log, engine_data_dir, engine_sink),
-        Err(error) => eprintln!(
-            "could not initialize private agent log at {}: {error}",
-            private_dir.display()
-        ),
-    }
+    init_at(agent_data_dir, engine_data_dir);
 }
 
 pub(crate) const LEVEL_PREF: &str = "diagnostics.log_level";
@@ -148,7 +72,6 @@ fn configured_level(data_dir: &Path) -> Option<Level> {
     }
 }
 
-#[cfg(not(target_os = "android"))]
 fn init_at(agent_data_dir: &Path, engine_data_dir: &Path) {
     let dir = crate::log_export::agent_log_dir(agent_data_dir);
     let header = build_header(agent_data_dir, engine_data_dir);
@@ -304,7 +227,6 @@ fn default_directives(level: Level) -> String {
     directives
 }
 
-#[cfg(not(target_os = "android"))]
 fn build_header(agent_data_dir: &Path, engine_data_dir: &Path) -> String {
     let mut header = String::new();
     let mut line = |key: &str, value: String| {
@@ -489,7 +411,7 @@ mod tests {
     fn default_filter_keeps_third_party_quiet() {
         assert_eq!(
             default_directives(Level::Info),
-            "warn,fluxdown_agent=info,fluxdown_daemon=info,fluxdown_engine=info,fluxdown_link=info,fluxdown_api=info,fluxdown_protocol=info,fluxdown_mobile=info"
+            "warn,fluxdown_agent=info,fluxdown_daemon=info,fluxdown_engine=info,fluxdown_link=info,fluxdown_api=info,fluxdown_protocol=info"
         );
         assert_eq!(default_directives(Level::Error), "error");
     }

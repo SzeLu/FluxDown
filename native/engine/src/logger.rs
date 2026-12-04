@@ -165,10 +165,6 @@ impl AppLogger {
         flush: bool,
         level: Option<fluxdown_logfile::Level>,
     ) -> io::Result<()> {
-        #[cfg(target_os = "android")]
-        let sanitized = sanitize_android_log(message);
-        #[cfg(target_os = "android")]
-        let message = &sanitized;
         let now = Local::now();
         let date_tag = now.format("%Y-%m-%d").to_string();
         let ts = now.format("%H:%M:%S%.3f").to_string();
@@ -537,19 +533,6 @@ pub fn init_with_dir(data_dir: &Path) -> Result<(), LoggerInitError> {
     init_at(data_dir, data_dir.join("logs"), None)
 }
 
-/// Initialize Android logs at the host's external path, falling back to private storage.
-#[cfg(target_os = "android")]
-pub fn init_android(data_dir: &Path, preferred: Option<&Path>) -> Result<(), LoggerInitError> {
-    let private = data_dir.join("diagnostic-logs/engine");
-    if let Some(dir) = preferred {
-        match init_at(data_dir, dir.to_path_buf(), Some(private.clone())) {
-            Ok(()) => return Ok(()),
-            Err(error) => tracing::warn!(%error, "external engine log initialization failed"),
-        }
-    }
-    init_at(data_dir, private, None)
-}
-
 fn startup_filter(data_dir: &Path) -> (tracing_subscriber::EnvFilter, &'static str) {
     use tracing_subscriber::filter::LevelFilter;
 
@@ -771,19 +754,6 @@ pub fn write(message: &str) {
     }
 }
 
-/// Accept a formatted tracing event from the embedded Android subscriber.
-#[cfg(target_os = "android")]
-pub fn write_embedded_event(level: fluxdown_logfile::Level, message: &str) -> bool {
-    let Some(logger) = LOGGER.get() else {
-        return false;
-    };
-    let flush = level == fluxdown_logfile::Level::Error;
-    for line in message.lines().filter(|line| !line.is_empty()) {
-        logger.write_impl(line, flush, Some(level));
-    }
-    true
-}
-
 #[doc(hidden)]
 pub fn trace_info(arguments: fmt::Arguments<'_>) {
     tracing::info!("{arguments}");
@@ -887,12 +857,6 @@ pub fn log_dir() -> PathBuf {
         .unwrap_or_else(resolve_log_dir)
 }
 
-/// Android publisher must not read the legacy/default directory before initialization.
-#[cfg(target_os = "android")]
-pub fn active_android_log_dir() -> Option<&'static Path> {
-    LOGGER.get().map(|logger| logger.active_dir())
-}
-
 /// 列举日志目录下全部日志文件，按文件名升序（即日期 + 分卷序）。
 ///
 /// 只识别 `fluxdown_YYYY-MM-DD[.N].log` 命名的文件，忽略目录内其它内容。
@@ -939,15 +903,6 @@ pub fn sanitize_log_str(text: &str) -> String {
         }
     }
     content.into_owned()
-}
-
-#[cfg(any(target_os = "android", test))]
-fn sanitize_android_log(text: &str) -> String {
-    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(fluxdown_logfile::ANDROID_DISK_URL_PATTERN)
-            .unwrap_or_else(|error| panic!("invalid Android URL redaction regex: {error}"))
-    });
-    sanitize_log_str(&URL.replace_all(text, "[URL_REDACTED]"))
 }
 
 /// [`sanitize_log_str`] 的字节版本（非 UTF-8 按 lossy 处理），供导出日志复用。
@@ -1060,33 +1015,7 @@ mod tests {
 
     use thiserror::Error;
 
-    use super::{sanitize_android_log, sanitize_log_str};
-
-    #[test]
-    fn android_disk_log_drops_sensitive_urls() {
-        for url in [
-            "https://example.invalid/o'brien/media.m3u8?md5=AAAAAAAAAAAAAAAAAAAAAA&expires=1800000000",
-            "ftp://example.invalid/o'brien/private-ticket",
-            "wss://example.invalid:8080/private-room",
-            "magnet:?xt=urn:btih:private-hash&dn=private-name",
-            "ED2K://|file|Private File.iso|1024|0123456789abcdef0123456789abcdef|/",
-        ] {
-            assert_eq!(
-                sanitize_android_log(&format!("start {url}")),
-                "start [URL_REDACTED]"
-            );
-        }
-    }
-
-    #[test]
-    fn android_disk_log_drops_all_set_cookie_attributes() {
-        assert_eq!(
-            sanitize_android_log(
-                "Set-Cookie: session=secret; Path=/private; HttpOnly; Secure\nnext"
-            ),
-            "Set-Cookie: [REDACTED]\nnext"
-        );
-    }
+    use super::sanitize_log_str;
 
     #[test]
     fn sanitize_redacts_bot_token_and_secret_query_params() {

@@ -4,9 +4,9 @@ argument-hint: "[crate / 子项目 / 路径，留空 = 自 origin/main 分叉以
 ---
 验证当前 FluxDown 工作区的改动。范围：$ARGUMENTS（留空 = `git merge-base HEAD origin/main` 以来的已提交、暂存、未暂存与未跟踪改动）。
 
-在主会话里**逐条串行**执行（不要派子代理并行跑 cargo / gradle / xcodebuild），遇到第一个失败先修再继续：
+在主会话里**逐条串行**执行（不要派子代理并行跑 cargo），遇到第一个失败先修再继续：
 
-1. 定范围：`git status --short` 与 `git diff --stat $(git merge-base HEAD origin/main)`，列出改动落在哪些 crate（`native/*`、`crates/*`）与子项目（`web/`、`fluxDown/`、`packages/plugin-sdk/`、`website-v2/`、`mobile/Android`、`mobile/FluxDown`、`.omp/`、`.github/`）。
+1. 定范围：`git status --short` 与 `git diff --stat $(git merge-base HEAD origin/main)`，列出改动落在哪些 crate（`native/*`、`crates/*`）与子项目（`web/`、`fluxDown/`、`packages/plugin-sdk/`、`website-v2/`、`.omp/`、`.github/`）。
 2. Rust 有改动：
    - `cargo fmt --check`（失败就 `cargo fmt` 后重跑）。
    - `python3 scripts/lint-changed.py`：改动行 0 条「阻断」；每条「提示」逐一读，能证明下标 / 偏移在范围内才保留，否则改成 `get` / `checked_*` / `split_at_checked`。
@@ -20,9 +20,8 @@ argument-hint: "[crate / 子项目 / 路径，留空 = 自 origin/main 分叉以
    - `fluxDown/`：`bun test && npm run typecheck && npm run build`
    - `packages/plugin-sdk/`：`bun run gen:check && bun run typecheck && bun run test`
    - `website-v2/`：`bun run test`
-5. 原生移动端有改动：Android `./gradlew :core:testDebugUnitTest :bridge:testDebugUnitTest :app:assembleDebug`；iOS 改了 Rust 先 `scripts/build-core.sh`，再按 AGENTS.md §2 跑 FluxKit `xcodebuild test` 与 App `xcodebuild build` + `python3 scripts/check-i18n.py`。本机缺工具链就明确写「未跑：原因」。
-6. 配置有改动：
+5. 配置有改动：
    - `.github/workflows/ci.yml` 或新增跨目录引用 / crate / path 依赖：`python3 .github/scripts/check_ci_paths.py`。
-7. 提交前的全量静态门禁只跑一次：`cargo clippy --workspace --all-targets -- -D warnings`（改动只在单 crate 且第 2 步已过时可跳过并说明）。
+6. 提交前的全量静态门禁只跑一次：`cargo clippy --workspace --all-targets -- -D warnings`（改动只在单 crate 且第 2 步已过时可跳过并说明）。
 
 最后报告：每条命令 → 通过 / 失败（附错误摘录）/ 未跑（原因）；UI 改动注明「未做 GUI 验证」及建议的人工检查步骤。不要声称没跑过的检查通过。

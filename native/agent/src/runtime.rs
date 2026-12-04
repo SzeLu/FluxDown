@@ -1042,8 +1042,7 @@ async fn initialize_device_identity(
 
 /// 设备身份的共同收尾（桌面 / server / 嵌入式共用）：设备名、平台名、凭证与账号归属自检。
 ///
-/// `host_device_name` 是宿主给出的系统设备名（移动端经 UniFFI 传入；桌面 / server 为 `None`，
-/// 改为探测主机名）。设备名缺失、非法或仍是占位名 `FluxDown` 时才重新解析，用户改过的名字不动。
+/// `host_device_name` 是宿主给出的系统设备名（桌面 / server 通常为 `None`，改为探测主机名）。设备名缺失、非法或仍是占位名 `FluxDown` 时才重新解析，用户改过的名字不动。
 pub(crate) async fn finalize_device_identity(
     state: &mut AgentState,
     store: &StateStore,

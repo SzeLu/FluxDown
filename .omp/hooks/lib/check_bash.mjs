@@ -12,7 +12,6 @@ import { execFileSync } from "node:child_process";
 const RELEASE_TAG = /^(?:\+?)(?:refs\/tags\/)?v\d/;
 const PROTECTED = /^(?:\+)?(?:refs\/heads\/)?(?:main|stable)$/;
 const CARGO_HEAVY = /\bcargo\s+(?:\+\S+\s+)?(build|b|test|t|nextest|clippy|run|r|bench|doc)\b/;
-const MOBILE_BUILD = /(?:^|[\s/])(?:gradlew|xcodebuild|build-core\.sh|testflight\.sh|sideload\.sh|package\.sh)\b/;
 
 /** 引号内的词：带此前缀后永远不会被当作选项或 refspec 识别。 */
 const QUOTED = "\u0000";
@@ -211,12 +210,12 @@ export function checkBash(
 
 		if (caller.isSub && caller.name !== "build-verifier") {
 			const wholeWorkspace = cargo && (/\s--workspace\b/.test(cmd) || !/\s(?:-p|--package)[\s=]/.test(cmd));
-			if (wholeWorkspace || MOBILE_BUILD.test(cmd)) {
+			if (wholeWorkspace) {
 				return {
 					block: true,
 					reason:
 						"子代理只跑自己改动 crate 的精准命令（`cargo check|clippy|nextest run -p <crate>`）。" +
-						"全量 clippy、无 -p 的 cargo 构建/测试与 gradlew / xcodebuild / build-core.sh 由主会话或 build-verifier 统一跑一次；" +
+						"全量 clippy、无 -p 的 cargo 构建/测试由主会话或 build-verifier 统一跑一次；" +
 						"在报告里写明需要跑哪些命令。",
 				};
 			}

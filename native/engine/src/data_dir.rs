@@ -10,7 +10,6 @@
 //! | Windows         | 安装版     | `%LOCALAPPDATA%\FluxDown\`                      |
 //! | Linux           | —          | `$XDG_DATA_HOME/fluxdown/`                      |
 //! | macOS           | —          | `~/Library/Application Support/fluxdown/`        |
-//! | Android         | —          | `/data/data/<package>/files/fluxdown/`           |
 //!
 //! ### 便携模式检测（仅 Windows）
 //!
@@ -144,53 +143,10 @@ fn resolve_data_dir_inner() -> PathBuf {
         exe_dir()
     }
 
-    // Android: 应用内部存储 `/data/data/<package>/files/fluxdown`。
-    // 包名 = 进程名（`/proc/self/cmdline` 首个 NUL 之前的内容）。
-    // 该目录无需任何存储权限即可读写，原生 Android 宿主同样使用 `filesDir/fluxdown`。
-    #[cfg(target_os = "android")]
-    {
-        match android_package_name() {
-            Some(pkg) => PathBuf::from(format!("/data/data/{pkg}/files/fluxdown")),
-            None => exe_dir(),
-        }
-    }
-
-    // Catch-all for other platforms (e.g. iOS stubs) — should never
-    // be reached in practice.
-    #[cfg(not(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "windows",
-        target_os = "android"
-    )))]
+    // Catch-all for other platforms — should never be reached in practice.
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         exe_dir()
-    }
-}
-
-/// Android：从 `/proc/self/cmdline` 读取当前进程名（= 应用包名）。
-/// 进程名可能带 `:subprocess` 后缀，取冒号前部分。
-///
-/// 供原生移动端宿主拼接应用专属外部目录等 Android 路径使用。
-///
-/// # Examples
-///
-/// ```ignore
-/// // 仅在 Android 目标上可用
-/// if let Some(pkg) = fluxdown_engine::data_dir::android_package_name() {
-///     let dir = format!("/storage/emulated/0/Android/data/{pkg}/files/Download");
-/// }
-/// ```
-#[cfg(target_os = "android")]
-pub fn android_package_name() -> Option<String> {
-    let raw = std::fs::read("/proc/self/cmdline").ok()?;
-    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-    let name = std::str::from_utf8(&raw[..end]).ok()?;
-    let name = name.split(':').next().unwrap_or(name).trim();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name.to_string())
     }
 }
 

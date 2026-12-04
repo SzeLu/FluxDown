@@ -111,7 +111,7 @@ export function HandoffCard({ handoff: h, canChoosePageTarget, tabId }: {
       break;
   }
 
-  // 交给桌面解析依赖 NMH；Android 无桌面 App，也不探测完成前先隐藏
+  // 交给桌面解析依赖 NMH；探测完成前先隐藏
   if (!desktopApp && !canChoosePageTarget) return null;
 
   return (

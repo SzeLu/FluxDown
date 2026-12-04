@@ -1,6 +1,6 @@
 # FluxDown — AI 工作契约（核心）
 
-多协议下载管理器（IDM 的免费替代），官网 <https://fluxdown.com>（旧域名 `fluxdown.zerx.dev` 长期保留）。**一套 Rust 引擎 `fluxdown_engine` + 多宿主 + 多客户端**：PC = GPUI（`fluxdown-desktop → fluxdown-agent → fluxdownd → fluxdown_engine`）；移动端 = `mobile/Android`（Compose + Flux Lumen，零 Material）与 `mobile/FluxDown`（SwiftUI + Liquid Glass），经 UniFFI（`native/mobile`）共享核心；NAS / 服务器 = `fluxdown-agent --server` + `fluxdownd`（React Web SPA 经 agent `/rpc`）。另有 CLI、WXT 浏览器扩展、Tampermonkey 用户脚本、JS 插件系统与 MCP / REST / aria2 API。旧 Flutter 工程、hub 与 `native/server` 已移除（维护边界见 `.omp/RULES.md`）。
+多协议下载管理器（IDM 的免费替代），官网 <https://fluxdown.com>（旧域名 `fluxdown.zerx.dev` 长期保留）。**一套 Rust 引擎 `fluxdown_engine` + 多宿主 + 多客户端**：PC = GPUI（`fluxdown-desktop → fluxdown-agent → fluxdownd → fluxdown_engine`）；NAS / 服务器 = `fluxdown-agent --server` + `fluxdownd`（React Web SPA 经 agent `/rpc`）。另有 CLI、WXT 浏览器扩展、Tampermonkey 用户脚本、JS 插件系统与 MCP / REST / aria2 API。旧 Flutter 工程、hub、原生移动端与 `native/server` 均已移除（维护边界见 `.omp/RULES.md`）。
 
 ---
 
@@ -23,7 +23,7 @@
 |架构全图、顶层目录树、版本来源|`.omp/knowledge/README.md`|
 |状态码 / DB 表与字段语义、6 种协议、引擎子系统、插件系统、受管组件|`.omp/knowledge/engine.md`|
 |HTTP API 路由与鉴权、agent / cli / nmh / updater、headless env 与路由、本机端口、空闲静默|`.omp/knowledge/hosts-and-api.md`|
-|GPUI、原生 Android / iOS、主题兼容、云同步、扩展、用户脚本、Web SPA、官网|`.omp/knowledge/clients.md`|
+|GPUI、主题兼容、云同步、扩展、用户脚本、Web SPA、官网|`.omp/knowledge/clients.md`|
 |日志系统、发布 / 打包流水线、仓库维护自动化、域名与站点、设计文档实现状态|`.omp/knowledge/ops.md`|
 |**「要加 X 改哪里」全表 —— 动手前先查**|`.omp/knowledge/extension-points.md`|
 |按领域收拢的已验证踩坑 —— **改某领域前先读对应小节**，修复新坑同回合补一条（带坐标）|`.omp/knowledge/pitfalls.md`|
@@ -41,9 +41,8 @@
 |本机端点 / 启动失败记录|`native/protocol/src/local_service.rs`：`gateway-endpoint.json`、`daemon-endpoint.json`（各与对应 token 同目录）、`agent-startup-failure.json`|
 |慢方法调度|`fluxdown_protocol::method::SLOW_DAEMON_METHODS`：daemon 并发调度与 agent 独立通道共用，禁止另立清单|
 |日志文本脱敏|`fluxdown_logfile::SANITIZE_PATTERNS`（唯一正则源）；结构化快照脱敏另见 `native/daemon/src/log_redact.rs`|
-|移动 FFI|`native/mobile` 的 UniFFI 导出与 DTO；Kotlin / Swift 绑定由各原生工程脚本生成，不手改生成物|
 |headless env / 访问密钥策略|`native/agent/src/server_mode.rs`（`ServerConfig::from_lookup`、`validate_access_key`）|
-|i18n 基线|共享 `assets/i18n/{en,zh}.json`，GPUI / Web / Android / iOS 共同消费（`rule://i18n-baseline-zh-en`）|
+|i18n 基线|共享 `assets/i18n/{en,zh}.json`，GPUI / Web 共同消费（`rule://i18n-baseline-zh-en`）|
 |版本号|CI 按 `v*` tag 注入 `FLUXDOWN_APP_VERSION`，运行期基准 `fluxdown_protocol::APP_VERSION`（回退 `CARGO_PKG_VERSION`）|
 
 ---
@@ -66,7 +65,7 @@ python3 .github/scripts/check_ci_paths.py   # ci.yml 路径过滤覆盖自检
 # omp 会话内 `/verify [范围]` 按改动范围串行跑全部门禁并报告（.omp/commands/verify.md）
 
 # ── 测试（按 crate/过滤，禁止 --workspace）──
-cargo nextest run -p <crate> <filter> # engine / api / agent（server 模式 --features web-ui）/ cli / mobile / daemon / protocol
+cargo nextest run -p <crate> <filter> # engine / api / agent（server 模式 --features web-ui）/ cli / daemon / protocol
 cargo test -p fluxdown_engine --features plugins,components --test engine plugin_ffmpeg::   # 真实执行经 FLUXDOWN_TEST_FFMPEG / FLUXDOWN_TEST_YTDLP=<abs> 注入
 cargo check -p fluxdown_engine        # 不带 feature：验证关插件时主链路零变化
 PG_TEST_URL=postgres://postgres:pw@localhost/postgres cargo test -p fluxdown_engine -- --ignored pg_smoke
@@ -78,11 +77,6 @@ cd web && bun run dev                 # Web SPA :5173（代理到 :17800 的 age
 cd website-v2 && bun run dev          # 官网 :4321
 cd fluxDown && npm run dev            # 扩展（Chrome）；dev:firefox / build / zip
 
-# ── 原生移动端 ──
-cd mobile/Android && ./gradlew :core:testDebugUnitTest :bridge:testDebugUnitTest :app:assembleDebug   # JAVA_HOME = Android Studio 自带 JBR
-mobile/FluxDown/scripts/build-core.sh [--release] [--flavor store|full]   # 改 Rust 后必须重跑；store = --no-default-features 剔除 BT/eD2K
-cd mobile/FluxDown/FluxKit && xcodebuild test -scheme FluxKit-Package -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
-cd mobile/FluxDown && xcodebuild build -project FluxDown.xcodeproj -scheme FluxDown -destination 'generic/platform=iOS Simulator' && python3 scripts/check-i18n.py
 ```
 
 打包 / 签名 / 发版见 `.omp/knowledge/ops.md` 与 `release` skill；OpenAPI 重生成见 `rule://api-openapi-sync`；图标 `bun scripts/gen_icons.ts`。
@@ -97,7 +91,7 @@ cd mobile/FluxDown && xcodebuild build -project FluxDown.xcodeproj -scheme FluxD
 |`HostSelection`|`engine/src/selection.rs`|引擎→宿主|HLS 画质 / BT 文件 / 插件 variant / 「文件已存在」询问（tristate；新方法给默认实现，无交互宿主自动回退）|
 |`ApiHost`|`native/api/src/service.rs`|客户端→引擎|REST / aria2 / MCP 能力面；必需方法 + 可默认降级方法|
 
-- 生产链路：GPUI 与 headless 共用 agent + daemon；Android / iOS 经 `native/mobile` 复用进程内 daemon + agent 或远端 `/rpc`。`fluxdown_api` 只依赖 `&dyn ApiHost`（agent 侧 `AgentApiHost` 转发 daemon RPC）；CLI 默认 HTTP，`add --local` 内嵌引擎。
+- 生产链路：GPUI 与 headless 共用 agent + daemon。`fluxdown_api` 只依赖 `&dyn ApiHost`（agent 侧 `AgentApiHost` 转发 daemon RPC）；CLI 默认 HTTP，`add --local` 内嵌引擎。
 - 服务边界：daemon = 纯下载核心；agent = 账户 / 云同步 / 设备协同、官方 UI Gateway 与系统外壳（托盘、关闭 UI 后驻留）；两者共享 `native/protocol` 的 JSON-RPC 语义（细则 `rule://local-service-architecture`）。
 - 并发：current_thread tokio actor 串行化写；每个下载独立 task + CancellationToken；插件 resolve 永不阻塞 actor（off-actor spawn + 通道回流）。
 - 客户端捕获三条前端（扩展、用户脚本、桌面）汇入 agent 同一捕获队列。架构图见 `.omp/knowledge/README.md`。
@@ -111,9 +105,9 @@ cd mobile/FluxDown && xcodebuild build -project FluxDown.xcodeproj -scheme FluxD
 - `fluxdown_api`：只依赖 protocol DTO 与 `&dyn ApiHost`，零引擎依赖。
 - `fluxdown_protocol`：唯一传输无关 wire 层，只依赖序列化 / 纯类型。`fluxdown_engine_protocol`：引擎模型 ↔ protocol DTO 的无状态无损转换，API / agent / UI 不依赖它。
 - `fluxdown_daemon`：独占 engine / 下载 DB，拥有任务、队列、组、下载设置、RSS、插件、Webhook 与选择。`fluxdown_agent`：UI Gateway 与 FluxCloud owner（Token、设备身份、同步、远程任务、捕获、兼容 API），只经 protocol RPC 调 daemon。
-- `fluxdown_mobile`：移动端唯一 Rust 入口（UniFFI `FluxCore` / `HostSession`）；握手、游标、缓冲、重同步、重连退避都在这里，Kotlin / Swift 只应用已接受的信号；手写零 unsafe。`fluxdown_link`：局域网直连 L1 协议，零引擎 / DB / UI 依赖。`fluxdown_logfile`：desktop 与 agent 共用诊断日志，零第三方依赖。
+- `fluxdown_link`：局域网直连 L1 协议，零引擎 / DB / UI 依赖。`fluxdown_logfile`：desktop 与 agent 共用诊断日志，零第三方依赖。
 - `crates/*`（GPUI）：`app` 是唯一 composition root，capability 只依赖本地端口与 protocol DTO（`rule://gpui-crate-architecture`）。
-- **feature 门控**：`plugins` / `components` 默认关（desktop / server 开，mobile / CLI 关），关闭时下载主链路零行为变化（no-op `PluginManager`）。`bt` / `ed2k` 默认开；iOS 商店 flavor 以 `--no-default-features` 剔除 librqbit 与 eD2K，建此类任务返回明确拒绝。**商店包对本机与远端主机一律不含 P2P 与插件 / 组件功能**（入口、页面、选择处理、scheme / 文档类型编译期剔除；曾因「远端主机才出现的功能」被以 App Review 5.6 拒审），新增相关 iOS 界面同样门控（Swift `FULL_FLAVOR`）。
+- **feature 门控**：`plugins` / `components` 默认关（desktop / server 开，CLI 关），关闭时下载主链路零行为变化（no-op `PluginManager`）。`bt` / `ed2k` 默认开。共享 crate 不再有 Android / iOS 专属 `cfg` 分支；仅保留非桌面平台的通用兜底实现。
 
 **编译期陷阱**
 - GPUI = crates.io gpui-fast + gpui-kit 同一发布版（各包开 `gpui-fast` feature）、engine 的 `quickjs-jit` 与 gpui-shell 同版本、根 `[patch.crates-io]` 的 librqbit 系补丁 / `third_party/librqbit-dualstack-sockets` 与 `profile.release` 不设 `panic="abort"`：改 `Cargo.toml` / `Cargo.lock` / `third_party/` 前读 `rule://workspace-patches`。
@@ -135,7 +129,7 @@ cd mobile/FluxDown && xcodebuild build -project FluxDown.xcodeproj -scheme FluxD
 - 引擎学习 / 遥测类 config 键（`cdn_node_health`、`auto_route_health`、`cdn_pending_reports`、`domain_conn_caps`）UI 不读写。
 - **遥测只有两条匿名部署事件**（`app_installed` 一次 + `app_active` 每日，`analytics_enabled` 门控），绝不采集下载 / 任务信息，不新增其他遥测点。**例外一：BT 防吸血证据**（用户 2026-10-31 决定）——只报命中检测规则的对端证据（IP 组 IPv4 /32、IPv6 /64，信号类型，送达量 / 种子体积等计量，时间段，客户端特征），不含文件名 / 路径 / 种子名 / 其他任务；infohash 只在 FluxCloud 以服务端密钥加盐散列后存储；私有种子不报；独立开关、默认关、须 UI 显式同意，与 `analytics_enabled` 无关（口径见 `ops.md` 防吸血条，上线时同改官网隐私政策）。**例外二：CDN 加速网络**（用户 2026-11-30 决定）——`cdn_crowd_enabled` 默认开、设置可关、与 `analytics_enabled` 无关；只报直连 HTTPS 下载的 `(host, 节点 IP, connect_ms, 吞吐, ok, IP 来源标签)`，不含 URL path/query/文件名/账号；采样只在 `native/engine/src/cdn/`（`telemetry.rs` + `NodePool::record_sys_sample`），关闭即清空待上报数据；隐私政策 `#cdn-network`。**云端推送不是遥测**：本设备上报默认关、须 UI 显式同意、与 `analytics_enabled` 无关；默认只发文件名 / 大小 / 状态 / 错误 / 队列名，下载地址与保存目录各自单独开关（默认关）；`TaskNotice` 只由 agent 消费。**AI 助手对话不是遥测**（用户 2026-11-28 决定）：只在用户主动提问时，把问题 / 图片与助手为回答调用的本机只读工具结果（任务名、主目录换成 `~` 的路径、去凭据的地址、脱敏设置 / 日志）经 FluxCloud 发给模型服务商；不提问不发送，写入 / 连接用户指定地址或第三方的工具须 UI 确认；官网隐私政策披露（`clients.md` AI 助手条）。
 - **插件页面脚本只经浏览器 `userScripts` API 执行**：扩展任何位置禁止 `eval` / `new Function` / 远程或拼接的 `<script>`；每个插件首次启用须用户在选项页显式确认；扩展不保存脚本源码副本；`fluxdown` 桥能力窄且固定。
-- 以上各条的落点、阻碍项与背景见 `hosts-and-api.md`（端口 / 凭据 / 空闲静默）、`ops.md`（云端推送）、`engine.md`（egress / naming / 做种）、`clients.md`（userScripts / iOS flavor）、`pitfalls.md`。
+- 以上各条的落点、阻碍项与背景见 `hosts-and-api.md`（端口 / 凭据 / 空闲静默）、`ops.md`（云端推送）、`engine.md`（egress / naming / 做种）、`clients.md`（userScripts）、`pitfalls.md`。
 - 命名歧义：`tracker_subscription.rs` / `ed2k/server_subscription.rs` 是 tracker / `server.met` 订阅，与 `rss/` 无关；官网 `api/webhooks/github` 是 GitHub 接收器，与 `engine/src/webhook.rs` 无关。
 
 ---
@@ -146,9 +140,8 @@ cd mobile/FluxDown && xcodebuild build -project FluxDown.xcodeproj -scheme FluxD
 
 |规则|覆盖|
 |---|---|
-|`rule://mirror-wire-protocol`|帧判定 `judge_frame` / 合帧、队列增量、任务表分页载入、protocol DTO / 方法 / 事件 ↔ agent、GPUI、移动端、`web/src/lib/rpc`|
-|`rule://mirror-mobile-bridge`|UniFFI DTO / 通用分区 / 方法名 / 设置目录、reducer、内置分类基线 ↔ Android / iOS|
-|`rule://mirror-downloads`|下载页纯模型（新建解析 / aria2c / 菜单事实 / 远程命令 / 做种 / 排序 / 任务组 / 剧集名称 / 来源构成 / 设备 / 重扫节流 / 历史与限速记忆 / 任务信息导出）↔ Web / 移动端；扩展 → Android App 外部唤起载荷（Intent extra / 协议参数）|
+|`rule://mirror-wire-protocol`|帧判定 `judge_frame` / 合帧、队列增量、任务表分页载入、protocol DTO / 方法 / 事件 ↔ agent、GPUI、`web/src/lib/rpc`|
+|`rule://mirror-downloads`|下载页纯模型（新建解析 / aria2c / 菜单事实 / 远程命令 / 做种 / 排序 / 任务组 / 剧集名称 / 来源构成 / 设备 / 重扫节流 / 历史与限速记忆 / 任务信息导出）↔ Web|
 |`rule://mirror-category-route`|分类目录路由、新建下载分类选择器、一键分类目录名推导（四端）|
 |`rule://mirror-engine-logic`|RSS 过滤、Content-Disposition / 字符集、Webhook 事件与端点、线程数风险档、代理直连名单归一化（engine ↔ agent）、站点代理规则宽松解析与路由标签（engine ↔ 四端）、防吸血名字规则宽松解析（engine ↔ GPUI / Web / FluxCloud）|
 |`rule://mirror-theme-shell`|主题 token 注册表、文件图标包、chrome 布局|
@@ -177,7 +170,6 @@ cd mobile/FluxDown && xcodebuild build -project FluxDown.xcodeproj -scheme FluxD
 - 解析不可信输入（文件名 / 头部 / 种子元数据 / 协议帧）：字符串用 `get(a..b)` / `split_at_checked` / 先 `is_char_boundary`，下标用 `get`，长度转换用 `try_from`。
 
 **客户端**
-- 原生移动端：共享状态与 wire 由 `native/mobile` / protocol 承担，Kotlin / Swift 不复制游标、重连或云状态机；文案走共享 i18n。分层与平台约束见 `clients.md`。
 - 四端渲染路径 / 文件名 / URL / 设备名等用户数据时按真实形态自查边界（`rule://ui-data-edge-cases`）；无法目视的平台在交付说明里写检查样例。
 
 **通用门槛**

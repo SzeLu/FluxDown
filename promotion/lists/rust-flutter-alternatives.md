@@ -12,7 +12,7 @@
 | 官网 | https://fluxdown.com（README 第 19 行的 Website 链接） | `FluxDown/README.md:19` |
 | GitHub 仓库 homepage 字段 | `https://www.fluxdown.com` | `gh api` — 两个域名均实测 HTTP 200 |
 | crates.io | **无 crate**（`crates.io/api/v1/crates/fluxdown` → "crate `fluxdown` does not exist"） | 实测 |
-| 定位 | Rust + Tokio 引擎 / GPUI PC / Kotlin Compose Android / SwiftUI iOS 的多协议下载管理器，开源 IDM 替代 | 当前架构见根 `README.md` |
+| 定位 | Rust + Tokio 引擎 / GPUI 桌面端的多协议下载管理器，开源 IDM 替代 | 当前架构见根 `README.md` |
 | aria2 JSON-RPC 兼容 | **真实存在**：`native/api/src/aria2.rs:633-670` 的 `METHOD_NAMES` 共 36 项（33 个 `aria2.*` + `system.multicall/listMethods/listNotifications`），`native/api/src/jsonrpc.rs:139-159` 逐条分发，另有 WS 通知帧 | 已读源码核实，可安全宣称「aria2-compatible JSON-RPC」 |
 
 ---

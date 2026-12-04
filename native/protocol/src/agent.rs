@@ -1809,7 +1809,7 @@ fn default_category_visible() -> bool {
 }
 
 impl CustomCategoryDto {
-    /// 内置分类基线（原生 Android `Category.BUILTIN` / iOS `TaskCategory.builtin` 同序同扩展名镜像）。
+    /// 内置分类基线（同序同扩展名）。
     #[must_use]
     pub fn builtin_defaults() -> Vec<Self> {
         let make = |id: &str, icon: &str, exts: &[&str], position: i64| Self {

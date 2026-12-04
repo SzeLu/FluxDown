@@ -1,6 +1,6 @@
 //! 按本机有效物理内存分档的内存预算。
 //!
-//! 有效内存 = min(物理内存, cgroup 限额)：Linux / Android 读 `/proc/meminfo` 与
+//! 有效内存 = min(物理内存, cgroup 限额)：Linux 读 `/proc/meminfo` 与
 //! cgroup v2 `memory.max`（沿层级向上取最小）/ v1 `memory.limit_in_bytes`，覆盖
 //! Docker、systemd `MemoryMax=` 与 NAS 套件限额。其它平台探测不到时按标准档。
 //! 进程内首次使用时探测一次并记一条日志。
@@ -71,7 +71,7 @@ pub(crate) fn current() -> &'static MemoryBudget {
     &BUDGET
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 fn effective_memory() -> Option<u64> {
     let total = std::fs::read_to_string("/proc/meminfo")
         .ok()
@@ -82,12 +82,12 @@ fn effective_memory() -> Option<u64> {
     min_known(total, limit)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(target_os = "linux"))]
 fn effective_memory() -> Option<u64> {
     None
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", test))]
+#[cfg(any(target_os = "linux", test))]
 fn min_known(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -95,7 +95,7 @@ fn min_known(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", test))]
+#[cfg(any(target_os = "linux", test))]
 /// `/proc/meminfo` 的 `MemTotal:  <n> kB`。
 fn parse_meminfo_total(text: &str) -> Option<u64> {
     let line = text.lines().find(|line| line.starts_with("MemTotal:"))?;
@@ -103,7 +103,7 @@ fn parse_meminfo_total(text: &str) -> Option<u64> {
     kib.checked_mul(1024)
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", test))]
+#[cfg(any(target_os = "linux", test))]
 /// 限额文件内容：`max` / 空 / 不可解析视为无限额；v1 的「无限」是接近 `i64::MAX`
 /// 的页对齐值，按超过 1 EiB 视为无限额。
 fn parse_limit(text: &str) -> Option<u64> {
@@ -111,7 +111,7 @@ fn parse_limit(text: &str) -> Option<u64> {
     (value > 0 && value < (1 << 60)).then_some(value)
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", test))]
+#[cfg(any(target_os = "linux", test))]
 /// 从 `/proc/self/cgroup` 定位本进程所在 cgroup，取 v2 层级上（含祖先）最小的
 /// `memory.max`，没有 v2 时取 v1 memory 控制器的 `memory.limit_in_bytes`。
 fn cgroup_limit(proc_self_cgroup: &str, read: impl Fn(&str) -> Option<String>) -> Option<u64> {

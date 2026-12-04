@@ -29,11 +29,8 @@ pub(crate) struct LegacyIdentity {
     pub device_name: Option<String>,
 }
 
-/// 解析本机设备名：宿主给出的系统设备名（移动端：Android「设备名称」/ 机型、iOS `UIDevice.name`）
-/// 优先，否则探测真实主机名；都不可用时回落 `FluxDown`。返回值保证 1..=64 个字符。
-///
-/// 移动端沙盒里没有可读的主机名（iOS 无 `/proc` / `/etc/hostname`，Android 恒为 `localhost`），
-/// 只能由宿主经 UniFFI 传入。
+/// 解析本机设备名：宿主给出的系统设备名优先，否则探测真实主机名；都不可用时回落
+/// `FluxDown`。返回值保证 1..=64 个字符。
 pub(crate) async fn resolve_device_name(host_provided: Option<&str>) -> String {
     if let Some(name) = host_provided.and_then(sanitize_device_name) {
         return name;

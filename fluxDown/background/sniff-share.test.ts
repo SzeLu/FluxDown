@@ -4,29 +4,29 @@ import { gateSniffShare, interpretShareReply, parseIssues, parseShareResult, par
 const ALL = ["sniff_rule_share", "sniff_rule_shares", "sniff_rule_withdraw"];
 
 describe("gateSniffShare", () => {
-  test("远程模式与 Android 没有本机通道：desktop_required", () => {
+  test("远程模式没有本机通道：desktop_required", () => {
     const caps = { connected: true, actions: ALL };
-    expect(gateSniffShare({ action: "sniff_rule_share", android: false, remoteMode: "always", caps })?.code).toBe("desktop_required");
-    expect(gateSniffShare({ action: "sniff_rule_shares", android: true, remoteMode: "off", caps })?.code).toBe("desktop_required");
+    expect(gateSniffShare({ action: "sniff_rule_share", remoteMode: "always", caps })?.code).toBe("desktop_required");
+    expect(gateSniffShare({ action: "sniff_rule_shares", remoteMode: "always", caps })?.code).toBe("desktop_required");
   });
 
   test("桌面端已连接但没有该动作 = 版本过旧", () => {
     const caps = { connected: true, actions: ["download", "sniff_rule_shares"] };
-    expect(gateSniffShare({ action: "sniff_rule_share", android: false, remoteMode: "off", caps })?.code).toBe("host_outdated");
-    expect(gateSniffShare({ action: "sniff_rule_shares", android: false, remoteMode: "fallback", caps })).toBeNull();
+    expect(gateSniffShare({ action: "sniff_rule_share", remoteMode: "off", caps })?.code).toBe("host_outdated");
+    expect(gateSniffShare({ action: "sniff_rule_shares", remoteMode: "fallback", caps })).toBeNull();
   });
 
   test("已连接但动作清单为空 / 未知：放行，由桌面端的 unknown action 应答判定", () => {
     const caps = { connected: true, actions: [] };
-    expect(gateSniffShare({ action: "sniff_rule_share", android: false, remoteMode: "off", caps })).toBeNull();
-    expect(gateSniffShare({ action: "sniff_rule_withdraw", android: false, remoteMode: "off", caps })).toBeNull();
+    expect(gateSniffShare({ action: "sniff_rule_share", remoteMode: "off", caps })).toBeNull();
+    expect(gateSniffShare({ action: "sniff_rule_withdraw", remoteMode: "off", caps })).toBeNull();
   });
 
   test("未连接：分享允许拉起桌面端，列表 / 撤回不拉起所以直接不可达", () => {
     const caps = { connected: false, actions: [] };
-    expect(gateSniffShare({ action: "sniff_rule_share", android: false, remoteMode: "off", caps })).toBeNull();
-    expect(gateSniffShare({ action: "sniff_rule_shares", android: false, remoteMode: "off", caps })?.code).toBe("host_unavailable");
-    expect(gateSniffShare({ action: "sniff_rule_withdraw", android: false, remoteMode: "off", caps })?.code).toBe("host_unavailable");
+    expect(gateSniffShare({ action: "sniff_rule_share", remoteMode: "off", caps })).toBeNull();
+    expect(gateSniffShare({ action: "sniff_rule_shares", remoteMode: "off", caps })?.code).toBe("host_unavailable");
+    expect(gateSniffShare({ action: "sniff_rule_withdraw", remoteMode: "off", caps })?.code).toBe("host_unavailable");
   });
 });
 
