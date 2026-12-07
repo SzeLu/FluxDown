@@ -38,13 +38,15 @@ use crate::routes;
 use crate::service::{ApiError, ApiHost, LinkAuthReason, UNKNOWN_ENDPOINT_MESSAGE};
 use crate::takeover::parse_batch;
 use fluxdown_protocol::daemon::{
-    CreateGroupRequest, CreateGroupResponse, CreateTaskRequest, CreatedTask, DownloadRequest,
-    LinkAuth, LinkDeviceTaskRequest, LinkDevicesResponse, LinkDiscoveredResponse,
-    LinkDiscoveryRequest, LinkOkResponse, LinkPairApproveRequest, LinkPairBeginRequest,
-    LinkPairConfirmRequest, LinkPairFinishRequest, LinkPairFinishResponse, LinkPairHelloRequest,
-    LinkPairRevealRequest, LinkProbeRequest, ResolvePreviewRequest, RssItemActionRequest,
-    RssSourceDto, RssValidateRequest, SiteAuthCredentialDto, SiteAuthEntryDto, SiteAuthSaveRequest,
+    CreateGroupRequest, CreateTaskRequest, CreatedTask, DownloadRequest, LinkAuth,
+    LinkDeviceTaskRequest, LinkDevicesResponse, LinkDiscoveredResponse, LinkDiscoveryRequest,
+    LinkOkResponse, LinkPairApproveRequest, LinkPairBeginRequest, LinkPairConfirmRequest,
+    LinkPairFinishRequest, LinkPairFinishResponse, LinkPairHelloRequest, LinkPairRevealRequest,
+    LinkProbeRequest, ResolvePreviewRequest, RssItemActionRequest, RssSourceDto,
+    RssValidateRequest, SiteAuthSaveRequest,
 };
+#[cfg(feature = "openapi")]
+use fluxdown_protocol::daemon::{CreateGroupResponse, SiteAuthCredentialDto, SiteAuthEntryDto};
 
 /// 请求体大小上限：4 MB（足够容纳批量 URL 列表）。
 const MAX_BODY_SIZE: usize = 4 * 1024 * 1024;
@@ -804,9 +806,9 @@ fn sealed_link_response(sealed: Vec<u8>) -> Response {
 ///
 /// 返回应用名称、版本号与 `pong`；配置了 Web UI 语言时附带 `language`。
 /// 无需鉴权，可用于连接检测和登录前的语言设置。
-#[utoipa::path(get, path = "/ping", tag = "system",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/ping", tag = "system",
     responses((status = 200, description = "应用存活，返回 app/version/message；配置了 Web 语言时附带 language"))
-)]
+))]
 pub(crate) async fn ping(State(state): State<AppState>) -> Response {
     let mut body = json!({
         "success": true,
@@ -834,14 +836,14 @@ pub(crate) async fn ping(State(state): State<AppState>) -> Response {
 // ---------------------------------------------------------------------------
 
 /// 接收配对请求
-#[utoipa::path(post, path = "/api/v1/link/pair/hello", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/link/pair/hello", tag = "link",
     description = "配对握手第一步（发起方 → 响应方）。**无 token 鉴权**：由响应方 UI 展示的一次性配对码守卫，重复/过期码拒绝。请求只携带发起方临时公钥与随机数的承诺；响应方回出本次会话全新的临时公钥与随机数（不含 SAS）。`protocolVersion` 与响应方不一致（含旧版发起方）一律以版本不兼容拒绝。",
     request_body = LinkPairHelloRequest,
     responses(
         (status = 200, description = "响应方本次会话的临时公钥与随机数", body = fluxdown_protocol::daemon::LinkPairHelloResponse),
         (status = 400, description = "配对码错误/过期/已用、协议版本不兼容，或载荷非法", body = fluxdown_protocol::daemon::ResultMessage),
     )
-)]
+))]
 pub(crate) async fn api_link_pair_hello(
     State(state): State<AppState>,
     parts: axum::http::request::Parts,
@@ -879,14 +881,14 @@ pub(crate) async fn api_link_pair_hello(
 }
 
 /// 验证配对公钥
-#[utoipa::path(post, path = "/api/v1/link/pair/reveal", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/link/pair/reveal", tag = "link",
     description = "配对握手第二步（发起方 → 响应方）：揭示 `pair/hello` 里承诺过的临时公钥与随机数，响应方核对承诺后返回对完整握手转录的身份签名。**无 token 鉴权**：由 `pair/hello` 建立的 sessionId 与公钥承诺守卫，承诺不符即作废会话。",
     request_body = LinkPairRevealRequest,
     responses(
         (status = 200, description = "响应方对完整转录的签名", body = fluxdown_protocol::daemon::LinkPairRevealResponse),
         (status = 400, description = "会话不存在/已过期、承诺不符，或载荷非法", body = fluxdown_protocol::daemon::ResultMessage),
     )
-)]
+))]
 pub(crate) async fn api_link_pair_reveal(State(state): State<AppState>, body: Bytes) -> Response {
     let req: LinkPairRevealRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
@@ -905,14 +907,14 @@ pub(crate) async fn api_link_pair_reveal(State(state): State<AppState>, body: By
 }
 
 /// 接收配对确认
-#[utoipa::path(post, path = "/api/v1/link/pair/confirm", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/link/pair/confirm", tag = "link",
     description = "配对第三步：核对 SAS 后确认/拒绝（响应方内部会话，由 pair/hello 建立、pair/reveal 揭示后的 sessionId 守卫；未揭示的会话上 confirm=true 属协议违规）。**无 token 鉴权**。",
     request_body = LinkPairConfirmRequest,
     responses(
         (status = 200, description = "`{success,paired,reason}`"),
         (status = 400, description = "会话不存在/已过期，或载荷非法", body = fluxdown_protocol::daemon::ResultMessage),
     )
-)]
+))]
 pub(crate) async fn api_link_pair_confirm(State(state): State<AppState>, body: Bytes) -> Response {
     let req: LinkPairConfirmRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
@@ -953,7 +955,7 @@ where
 }
 
 /// 接收设备下载任务
-#[utoipa::path(post, path = "/api/v1/link/tasks", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/link/tasks", tag = "link",
     description = "数据面（v2）：已配对设备下发下载任务（一次性投递）。**无 management token**，鉴权靠 `X-FluxLink-Device`/`X-FluxLink-Ts`/`X-FluxLink-Nonce`/`X-FluxLink-Tag`/`X-FluxLink-Enc: v2` 头：Tag 是每对设备独立密钥对 `fluxlink-v2\\n{METHOD}\\n{path}\\n{ts}\\n{nonce}\\n{sender_fp}\\n{receiver_fp}\\n{hex(sha256(密文 body))}` 的 HMAC-SHA256（绑定收发双方指纹）。\n\n\
 请求体是对明文 JSON 任务描述做 ChaCha20-Poly1305 加密后的**二进制密文**（`Content-Type: application/octet-stream`，AAD 绑定方向、方法、路径、收发双方指纹与 nonce），非普通 JSON。**成功响应同样是封装后的二进制密文**（响应头 `X-FluxLink-Enc: v2`，AAD 绑定方向与请求 nonce，明文为 `{\"taskId\":…}`），发起方解封失败按鉴权失败处理。`Enc` 缺失或不是 `v2`（含旧的 `v1`）一律 401。",
     responses(
@@ -961,7 +963,7 @@ where
         (status = 400, description = "载荷非法（含解密失败）", body = fluxdown_protocol::daemon::ResultMessage),
         (status = 401, description = "鉴权失败。JSON `{\"reason\":\"notPaired\"|\"clockSkew\"|\"unauthorized\",\"serverTime\":秒}`，未认证、仅作诊断", body = fluxdown_protocol::daemon::ResultMessage),
     )
-)]
+))]
 pub(crate) async fn api_link_create_task(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -991,13 +993,13 @@ fn link_auth_from_headers(headers: &HeaderMap) -> Option<LinkAuth> {
 }
 
 /// 交换设备信息
-#[utoipa::path(post, path = "/api/v1/link/info", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/link/info", tag = "link",
     description = "数据面（v2）：已配对设备双向交换设备信息（名称 / 平台 / 版本 / 回连地址 ≤4 / 云设备 ID / 默认下载目录 / 路径风格）。**无 management token**，鉴权与封装规则同 `/api/v1/link/tasks`。请求体与成功响应体都是 AEAD 密文（`application/octet-stream`，响应头 `X-FluxLink-Enc: v2`）。",
     responses(
         (status = 200, description = "用链路密钥封装的本机信息（二进制）"),
         (status = 401, description = "鉴权失败。JSON `{\"reason\":\"notPaired\"|\"clockSkew\"|\"unauthorized\",\"serverTime\":秒}`，未认证、仅作诊断", body = fluxdown_protocol::daemon::ResultMessage),
     )
-)]
+))]
 pub(crate) async fn api_link_info(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1010,13 +1012,13 @@ pub(crate) async fn api_link_info(
 }
 
 /// 接收解除配对通知
-#[utoipa::path(post, path = "/api/v1/link/unpair", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/link/unpair", tag = "link",
     description = "数据面（v2）：已配对设备通知本机它已解除与本机的配对。**无 management token**，鉴权与封装规则同 `/api/v1/link/tasks`。收到后本机把该设备记录标记为已撤销（拒绝其入站请求、不再向它下发），幂等；请求与成功响应体都是 AEAD 密文（`application/octet-stream`，响应头 `X-FluxLink-Enc: v2`）。",
     responses(
         (status = 200, description = "用链路密钥封装的确认（二进制）"),
         (status = 401, description = "鉴权失败。JSON `{\"reason\":\"notPaired\"|\"clockSkew\"|\"unauthorized\",\"serverTime\":秒}`，未认证、仅作诊断", body = fluxdown_protocol::daemon::ResultMessage),
     )
-)]
+))]
 pub(crate) async fn api_link_unpair(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1060,14 +1062,14 @@ fn effective_link_source(
 }
 
 /// 生成配对码
-#[utoipa::path(post, path = "/api/v1/link/code", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/link/code", tag = "link",
     description = "生成一次性配对码，供发起方在 pair/hello 出示。**需 management token**。",
     responses(
         (status = 200, description = "配对码 + 有效期", body = fluxdown_protocol::daemon::LinkCodeResponse),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_link_generate_code(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1082,14 +1084,14 @@ pub(crate) async fn api_link_generate_code(
 }
 
 /// 停止设备广播
-#[utoipa::path(delete, path = "/api/v1/link/code", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(delete, path = "/api/v1/link/code", tag = "link",
     description = "停止 mDNS 广播（撤销「可被发现」状态）；配对码本身未过期仍可用，只是不再出现在局域网扫描里。**需 management token**。",
     responses(
         (status = 200, description = "已停止", body = fluxdown_protocol::daemon::LinkOkResponse),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_link_stop_advertising(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1109,7 +1111,7 @@ pub(crate) async fn api_link_stop_advertising(
 // ---------------------------------------------------------------------------
 
 /// 启停设备发现
-#[utoipa::path(post, path = "/api/v1/link/discovery", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/link/discovery", tag = "link",
     description = "本地设备发现开关：`start` 幂等且清空发现快照，`stop` 停止 mDNS 浏览。**需 management token**。",
     request_body = LinkDiscoveryRequest,
     responses(
@@ -1118,7 +1120,7 @@ pub(crate) async fn api_link_stop_advertising(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_link_discovery(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1155,14 +1157,14 @@ pub(crate) async fn api_link_discovery(
 }
 
 /// 获取发现的设备
-#[utoipa::path(get, path = "/api/v1/link/discovered", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/link/discovered", tag = "link",
     description = "当前发现快照（发起方侧 UI 轮询）。**需 management token**。",
     responses(
         (status = 200, description = "发现到的对端列表", body = fluxdown_protocol::daemon::LinkDiscoveredResponse),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_link_discovered(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1177,7 +1179,7 @@ pub(crate) async fn api_link_discovered(
 }
 
 /// 探测设备地址
-#[utoipa::path(post, path = "/api/v1/link/probe", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/link/probe", tag = "link",
     description = "手动地址探测（mDNS 失效兜底）；结果不入发现快照，直接返回给调用方。**需 management token**。",
     request_body = LinkProbeRequest,
     responses(
@@ -1187,7 +1189,7 @@ pub(crate) async fn api_link_discovered(
         (status = 503, description = "对端不可达", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_link_probe(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1213,7 +1215,7 @@ pub(crate) async fn api_link_probe(
 }
 
 /// 发起设备配对
-#[utoipa::path(post, path = "/api/v1/link/pair/begin", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/link/pair/begin", tag = "link",
     description = "发起配对：向 `host:port` 发送 hello（带配对码），返回待确认令牌 + SAS，供 UI 展示核对后调用 pair/finish。**需 management token**。",
     request_body = LinkPairBeginRequest,
     responses(
@@ -1223,7 +1225,7 @@ pub(crate) async fn api_link_probe(
         (status = 503, description = "对端不可达，或本机待确认配对已达上限", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_link_pair_begin(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1253,7 +1255,7 @@ pub(crate) async fn api_link_pair_begin(
 }
 
 /// 确认发起的配对
-#[utoipa::path(post, path = "/api/v1/link/pair/finish", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/link/pair/finish", tag = "link",
     description = "SAS 核对后确认/拒绝配对（管理面视角，区别于响应方内部 `pair/confirm`）。**需 management token**。",
     request_body = LinkPairFinishRequest,
     responses(
@@ -1262,7 +1264,7 @@ pub(crate) async fn api_link_pair_begin(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_link_pair_finish(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1292,7 +1294,7 @@ pub(crate) async fn api_link_pair_finish(
 }
 
 /// 审核收到的配对
-#[utoipa::path(post, path = "/api/v1/link/pair/approve", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/link/pair/approve", tag = "link",
     description = "批准/拒绝一次入站配对核验（响应本机收到的 `IncomingPairing` 通知；区别于发起方视角、核对 SAS 后调用的 pair/finish）。**需 management token**。",
     request_body = LinkPairApproveRequest,
     responses(
@@ -1301,7 +1303,7 @@ pub(crate) async fn api_link_pair_finish(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_link_pair_approve(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1331,14 +1333,14 @@ pub(crate) async fn api_link_pair_approve(
 }
 
 /// 获取已配对设备
-#[utoipa::path(get, path = "/api/v1/link/devices", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/link/devices", tag = "link",
     description = "已配对设备列表（含并发在线探测）。**需 management token**。",
     responses(
         (status = 200, description = "设备列表", body = fluxdown_protocol::daemon::LinkDevicesResponse),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_link_devices(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1353,7 +1355,7 @@ pub(crate) async fn api_link_devices(
 }
 
 /// 解除设备配对
-#[utoipa::path(delete, path = "/api/v1/link/devices/{fingerprint}", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(delete, path = "/api/v1/link/devices/{fingerprint}", tag = "link",
     description = "解除配对（删除设备记录及双方链路密钥）。**需 management token**。",
     params(("fingerprint" = String, Path, description = "设备指纹")),
     responses(
@@ -1362,7 +1364,7 @@ pub(crate) async fn api_link_devices(
         (status = 404, description = "设备不存在", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_link_remove_device(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1379,7 +1381,7 @@ pub(crate) async fn api_link_remove_device(
 }
 
 /// 向设备发送下载任务
-#[utoipa::path(post, path = "/api/v1/link/devices/{fingerprint}/tasks", tag = "link",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/link/devices/{fingerprint}/tasks", tag = "link",
     description = "下发下载任务给已配对设备（管理面，token 鉴权；区别于数据面链路 HMAC 鉴权的 `POST /api/v1/link/tasks`）。**需 management token**。",
     params(("fingerprint" = String, Path, description = "目标设备指纹")),
     request_body = LinkDeviceTaskRequest,
@@ -1389,7 +1391,7 @@ pub(crate) async fn api_link_remove_device(
         (status = 401, description = "token 无效，或目标设备不存在/未配对", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_link_device_tasks(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1432,7 +1434,7 @@ pub(crate) async fn api_link_device_tasks(
 ///
 /// 提交单个外部下载请求，进入下载确认流程。
 /// 支持未设置 `application/json` Content-Type 的脚本请求。
-#[utoipa::path(post, path = "/download", tag = "takeover",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/download", tag = "takeover",
     request_body = DownloadRequest,
     responses(
         (status = 200, description = "已受理，进入快速下载确认流程", body = fluxdown_protocol::daemon::ResultMessage),
@@ -1441,7 +1443,7 @@ pub(crate) async fn api_link_device_tasks(
         (status = 403, description = "缺少 X-FluxDown-Client 头", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn takeover_download(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1467,13 +1469,13 @@ pub(crate) async fn takeover_download(
 ///
 /// 支持 `{"urls":[...]}` 与 `{"items":[{...}]}` 两种请求格式，
 /// 多个请求合并为一次确认。鉴权方式与 `/download` 相同。
-#[utoipa::path(post, path = "/download/batch", tag = "takeover",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/download/batch", tag = "takeover",
     responses(
         (status = 200, description = "已受理", body = fluxdown_protocol::daemon::ResultMessage),
         (status = 400, description = "载荷非法", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn takeover_download_batch(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1515,10 +1517,10 @@ fn status_from(code: u16) -> StatusCode {
 ///
 /// 提供 aria2 兼容的 JSON-RPC 调用。HTTP 状态码始终为 200，
 /// 调用错误通过 JSON-RPC 响应的错误字段返回。
-#[utoipa::path(post, path = "/jsonrpc", tag = "aria2",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/jsonrpc", tag = "aria2",
     responses((status = 200, description = "JSON-RPC 响应（错误在 envelope 内表达）。支持方法：aria2.addUri / aria2.getVersion / aria2.getGlobalStat / system.multicall / system.listMethods；token 可经 X-FluxDown-Token 头或 params[0]=\"token:xxx\" 传递")),
     security(("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn jsonrpc(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1563,7 +1565,7 @@ pub(crate) async fn jsonrpc_ws(State(state): State<AppState>, ws: WebSocketUpgra
 ///
 /// **响应**：带 `id` 的请求返回 HTTP 200 与 JSON-RPC 响应
 /// （`Content-Type: application/json`）；不带 `id` 的通知返回 HTTP 202，无响应体。
-#[utoipa::path(post, path = "/mcp", tag = "mcp",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/mcp", tag = "mcp",
     responses(
         (status = 200, description = "JSON-RPC 响应（initialize / tools/list / tools/call / ping）"),
         (status = 202, description = "通知已接受（无响应体）"),
@@ -1571,7 +1573,7 @@ pub(crate) async fn jsonrpc_ws(State(state): State<AppState>, ws: WebSocketUpgra
         (status = 403, description = "服务端未配置 token", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn mcp(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1600,14 +1602,14 @@ fn guard(state: &AppState, headers: &HeaderMap) -> Result<(), Box<Response>> {
 /// 获取应用信息
 ///
 /// 返回应用名称与版本号。
-#[utoipa::path(get, path = "/api/v1/info", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/info", tag = "management",
     responses(
         (status = 200, description = "应用信息", body = fluxdown_protocol::daemon::ApiInfo),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
         (status = 403, description = "服务端未配置 token", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_info(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = guard(&state, &headers) {
         return *resp;
@@ -1619,7 +1621,8 @@ pub(crate) async fn api_info(State(state): State<AppState>, headers: HeaderMap) 
     .into_response()
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
 pub(crate) struct TaskListQuery {
     /// 按状态过滤：0=pending, 1=downloading, 2=paused, 3=completed, 4=error, 5=preparing
     status: Option<i32>,
@@ -1628,14 +1631,14 @@ pub(crate) struct TaskListQuery {
 /// 获取任务列表
 ///
 /// 列出全部下载任务，支持按状态筛选。
-#[utoipa::path(get, path = "/api/v1/tasks", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/tasks", tag = "management",
     params(TaskListQuery),
     responses(
         (status = 200, description = "任务列表", body = Vec<fluxdown_protocol::daemon::TaskDto>),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_list_tasks(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1658,7 +1661,7 @@ pub(crate) async fn api_list_tasks(
 /// 创建下载任务
 ///
 /// 直接创建下载任务，不显示确认对话框。成功后返回任务 ID。
-#[utoipa::path(post, path = "/api/v1/tasks", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/tasks", tag = "management",
     request_body = CreateTaskRequest,
     responses(
         (status = 200, description = "创建成功", body = fluxdown_protocol::daemon::CreatedTask),
@@ -1667,7 +1670,7 @@ pub(crate) async fn api_list_tasks(
         (status = 503, description = "应用关闭中", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_create_task(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1706,7 +1709,7 @@ pub(crate) async fn api_create_task(
 /// 获取任务详情
 ///
 /// 按任务 ID 查询单个下载任务。
-#[utoipa::path(get, path = "/api/v1/tasks/{id}", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/tasks/{id}", tag = "management",
     params(("id" = String, Path, description = "任务 ID（UUID）")),
     responses(
         (status = 200, description = "任务信息", body = fluxdown_protocol::daemon::TaskDto),
@@ -1714,7 +1717,7 @@ pub(crate) async fn api_create_task(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_get_task(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1730,7 +1733,8 @@ pub(crate) async fn api_get_task(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DeleteTaskQuery {
     /// true = 同时删除磁盘文件。默认 false（仅删记录）。
@@ -1741,7 +1745,7 @@ pub(crate) struct DeleteTaskQuery {
 /// 删除下载任务
 ///
 /// 删除任务记录，可选择同时删除已下载的文件。
-#[utoipa::path(delete, path = "/api/v1/tasks/{id}", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(delete, path = "/api/v1/tasks/{id}", tag = "management",
     params(("id" = String, Path, description = "任务 ID（UUID）"), DeleteTaskQuery),
     responses(
         (status = 200, description = "已删除", body = fluxdown_protocol::daemon::ResultMessage),
@@ -1749,7 +1753,7 @@ pub(crate) struct DeleteTaskQuery {
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_delete_task(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1763,7 +1767,7 @@ pub(crate) async fn api_delete_task(
 }
 
 /// 暂停下载任务
-#[utoipa::path(put, path = "/api/v1/tasks/{id}/pause", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(put, path = "/api/v1/tasks/{id}/pause", tag = "management",
     params(("id" = String, Path, description = "任务 ID（UUID）")),
     responses(
         (status = 200, description = "已暂停", body = fluxdown_protocol::daemon::ResultMessage),
@@ -1771,7 +1775,7 @@ pub(crate) async fn api_delete_task(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_pause_task(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1784,7 +1788,7 @@ pub(crate) async fn api_pause_task(
 }
 
 /// 恢复下载任务
-#[utoipa::path(put, path = "/api/v1/tasks/{id}/continue", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(put, path = "/api/v1/tasks/{id}/continue", tag = "management",
     params(("id" = String, Path, description = "任务 ID（UUID）")),
     responses(
         (status = 200, description = "已恢复", body = fluxdown_protocol::daemon::ResultMessage),
@@ -1792,7 +1796,7 @@ pub(crate) async fn api_pause_task(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_continue_task(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1805,7 +1809,7 @@ pub(crate) async fn api_continue_task(
 }
 
 /// 重命名任务文件
-#[utoipa::path(post, path = "/api/v1/tasks/{id}/rename", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/tasks/{id}/rename", tag = "management",
     params(("id" = String, Path, description = "任务 ID（UUID）")),
     request_body = fluxdown_protocol::daemon::RenameTaskRequest,
     responses(
@@ -1816,7 +1820,7 @@ pub(crate) async fn api_continue_task(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_rename_task(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1840,7 +1844,7 @@ pub(crate) async fn api_rename_task(
 }
 
 /// 更换下载地址
-#[utoipa::path(put, path = "/api/v1/tasks/{id}/url", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(put, path = "/api/v1/tasks/{id}/url", tag = "management",
     params(("id" = String, Path, description = "任务 ID（UUID）")),
     request_body = fluxdown_protocol::daemon::ChangeTaskUrlRequest,
     responses(
@@ -1851,7 +1855,7 @@ pub(crate) async fn api_rename_task(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_change_task_url(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1877,13 +1881,13 @@ pub(crate) async fn api_change_task_url(
 /// 暂停全部任务
 ///
 /// 暂停处于等待、下载或准备状态（`pending` / `downloading` / `preparing`）的任务。
-#[utoipa::path(put, path = "/api/v1/tasks/pause", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(put, path = "/api/v1/tasks/pause", tag = "management",
     responses(
         (status = 200, description = "已全部暂停", body = fluxdown_protocol::daemon::ResultMessage),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_pause_all(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = guard(&state, &headers) {
         return *resp;
@@ -1892,13 +1896,13 @@ pub(crate) async fn api_pause_all(State(state): State<AppState>, headers: Header
 }
 
 /// 恢复全部已暂停任务
-#[utoipa::path(put, path = "/api/v1/tasks/continue", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(put, path = "/api/v1/tasks/continue", tag = "management",
     responses(
         (status = 200, description = "已全部恢复", body = fluxdown_protocol::daemon::ResultMessage),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_continue_all(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1912,13 +1916,13 @@ pub(crate) async fn api_continue_all(
 /// 获取队列列表
 ///
 /// 列出全部命名队列。
-#[utoipa::path(get, path = "/api/v1/queues", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/queues", tag = "management",
     responses(
         (status = 200, description = "队列列表", body = Vec<fluxdown_protocol::daemon::QueueDto>),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_list_queues(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = guard(&state, &headers) {
         return *resp;
@@ -1932,13 +1936,13 @@ pub(crate) async fn api_list_queues(State(state): State<AppState>, headers: Head
 /// 获取站点凭据列表
 ///
 /// 仅返回已保存的站点和用户名，不包含密码。
-#[utoipa::path(get, path = "/api/v1/site-auth", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/site-auth", tag = "management",
     responses(
         (status = 200, description = "脱敏后的站点凭据列表", body = Vec<SiteAuthEntryDto>),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_list_site_auth(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1957,7 +1961,7 @@ pub(crate) async fn api_list_site_auth(
 /// 按站点读取凭据详情，不包含在通用配置快照中。
 /// **`pass` 字段为明文密码**，仅用于编辑表单回填，不应显示在列表或写入日志。
 /// 凭据列表接口不返回密码。
-#[utoipa::path(get, path = "/api/v1/site-auth/{site}", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/site-auth/{site}", tag = "management",
     params(("site" = String, Path, description = "host 或 host:port")),
     responses(
         (status = 200, description = "站点凭据详情；pass 为明文密码，仅用于编辑表单回填，不要在列表/日志中回显", body = SiteAuthCredentialDto),
@@ -1965,7 +1969,7 @@ pub(crate) async fn api_list_site_auth(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_get_site_auth(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1984,7 +1988,7 @@ pub(crate) async fn api_get_site_auth(
 /// 保存站点凭据
 ///
 /// 保存单个站点的 HTTP Basic 认证凭据。
-#[utoipa::path(put, path = "/api/v1/site-auth", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(put, path = "/api/v1/site-auth", tag = "management",
     request_body = SiteAuthSaveRequest,
     responses(
         (status = 200, description = "已保存", body = SiteAuthEntryDto),
@@ -1992,7 +1996,7 @@ pub(crate) async fn api_get_site_auth(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_save_site_auth(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2018,7 +2022,7 @@ pub(crate) async fn api_save_site_auth(
 }
 
 /// 删除站点凭据
-#[utoipa::path(delete, path = "/api/v1/site-auth/{site}", tag = "management",
+#[cfg_attr(feature = "openapi", utoipa::path(delete, path = "/api/v1/site-auth/{site}", tag = "management",
     params(("site" = String, Path, description = "host 或 host:port")),
     responses(
         (status = 200, description = "已删除", body = fluxdown_protocol::daemon::ResultMessage),
@@ -2026,7 +2030,7 @@ pub(crate) async fn api_save_site_auth(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_delete_site_auth(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2050,7 +2054,7 @@ pub(crate) async fn api_delete_site_auth(
 ///
 /// 解析链接并返回多文件清单，不创建下载任务，也不写入数据库。
 /// 解析可能通过插件调用网盘等外部服务，因此必须提供管理 API 访问令牌。
-#[utoipa::path(post, path = "/api/v1/resolve/preview", tag = "groups",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/resolve/preview", tag = "groups",
     request_body = ResolvePreviewRequest,
     responses(
         (status = 200, description = "预解析结果（items 为空且 error 为空 = 插件未返回清单）", body = fluxdown_protocol::daemon::ResolvePreviewResponse),
@@ -2058,7 +2062,7 @@ pub(crate) async fn api_delete_site_auth(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_resolve_preview(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2087,13 +2091,13 @@ pub(crate) async fn api_resolve_preview(
 }
 
 /// 获取任务组列表
-#[utoipa::path(get, path = "/api/v1/groups", tag = "groups",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/groups", tag = "groups",
     responses(
         (status = 200, description = "任务组列表", body = Vec<fluxdown_protocol::daemon::GroupDto>),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_list_groups(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = guard(&state, &headers) {
         return *resp;
@@ -2108,7 +2112,7 @@ pub(crate) async fn api_list_groups(State(state): State<AppState>, headers: Head
 ///
 /// 根据文件清单创建任务组及其子任务，成功后返回任务组 ID；只有一个条目时不建组，
 /// 直接建普通任务并返回 `taskId`（`groupId` 为空）。`items` 不能为空，否则返回 HTTP 400。
-#[utoipa::path(post, path = "/api/v1/groups", tag = "groups",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/groups", tag = "groups",
     request_body = CreateGroupRequest,
     responses(
         (status = 200, description = "创建成功", body = CreateGroupResponse),
@@ -2117,7 +2121,7 @@ pub(crate) async fn api_list_groups(State(state): State<AppState>, headers: Head
         (status = 503, description = "应用关闭中", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_create_group(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2145,7 +2149,8 @@ pub(crate) async fn api_create_group(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DeleteGroupQuery {
     /// true = 同时删除磁盘文件。默认 false（仅删记录）。
@@ -2156,7 +2161,7 @@ pub(crate) struct DeleteGroupQuery {
 /// 删除任务组
 ///
 /// 删除任务组及组内任务，可选择同时删除已下载的文件。
-#[utoipa::path(delete, path = "/api/v1/groups/{id}", tag = "groups",
+#[cfg_attr(feature = "openapi", utoipa::path(delete, path = "/api/v1/groups/{id}", tag = "groups",
     params(("id" = String, Path, description = "任务组 ID（UUID）"), DeleteGroupQuery),
     responses(
         (status = 200, description = "已删除", body = fluxdown_protocol::daemon::ResultMessage),
@@ -2164,7 +2169,7 @@ pub(crate) struct DeleteGroupQuery {
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_delete_group(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2180,7 +2185,7 @@ pub(crate) async fn api_delete_group(
 /// 暂停任务组
 ///
 /// 暂停组内全部任务。
-#[utoipa::path(put, path = "/api/v1/groups/{id}/pause", tag = "groups",
+#[cfg_attr(feature = "openapi", utoipa::path(put, path = "/api/v1/groups/{id}/pause", tag = "groups",
     params(("id" = String, Path, description = "任务组 ID（UUID）")),
     responses(
         (status = 200, description = "已暂停", body = fluxdown_protocol::daemon::ResultMessage),
@@ -2188,7 +2193,7 @@ pub(crate) async fn api_delete_group(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_group_pause(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2203,7 +2208,7 @@ pub(crate) async fn api_group_pause(
 /// 恢复任务组
 ///
 /// 恢复组内全部任务。
-#[utoipa::path(put, path = "/api/v1/groups/{id}/continue", tag = "groups",
+#[cfg_attr(feature = "openapi", utoipa::path(put, path = "/api/v1/groups/{id}/continue", tag = "groups",
     params(("id" = String, Path, description = "任务组 ID（UUID）")),
     responses(
         (status = 200, description = "已恢复", body = fluxdown_protocol::daemon::ResultMessage),
@@ -2211,7 +2216,7 @@ pub(crate) async fn api_group_pause(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_group_continue(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2228,13 +2233,13 @@ pub(crate) async fn api_group_continue(
 // ---------------------------------------------------------------------------
 
 /// 获取 RSS 订阅列表
-#[utoipa::path(get, path = "/api/v1/rss", tag = "rss",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/rss", tag = "rss",
     responses(
         (status = 200, description = "订阅列表", body = Vec<fluxdown_protocol::daemon::RssSourceDto>),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_list_rss_sources(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2251,7 +2256,7 @@ pub(crate) async fn api_list_rss_sources(
 /// 创建 RSS 订阅
 ///
 /// 创建订阅并返回订阅 ID。`url` 不能为空，否则返回 HTTP 400。
-#[utoipa::path(post, path = "/api/v1/rss", tag = "rss",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/rss", tag = "rss",
     request_body = RssSourceDto,
     responses(
         (status = 200, description = "创建成功，`{sourceId}`"),
@@ -2259,7 +2264,7 @@ pub(crate) async fn api_list_rss_sources(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_create_rss_source(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2290,7 +2295,7 @@ pub(crate) async fn api_create_rss_source(
 /// 更新 RSS 订阅
 ///
 /// 更新订阅配置。`lastFetchAt`、`failCount` 等运行状态字段不会被写入。
-#[utoipa::path(put, path = "/api/v1/rss/{id}", tag = "rss",
+#[cfg_attr(feature = "openapi", utoipa::path(put, path = "/api/v1/rss/{id}", tag = "rss",
     params(("id" = String, Path, description = "订阅 ID（UUID）")),
     request_body = RssSourceDto,
     responses(
@@ -2300,7 +2305,7 @@ pub(crate) async fn api_create_rss_source(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_update_rss_source(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2326,7 +2331,7 @@ pub(crate) async fn api_update_rss_source(
 /// 删除 RSS 订阅
 ///
 /// 删除订阅及其条目，保留已创建的下载任务。
-#[utoipa::path(delete, path = "/api/v1/rss/{id}", tag = "rss",
+#[cfg_attr(feature = "openapi", utoipa::path(delete, path = "/api/v1/rss/{id}", tag = "rss",
     params(("id" = String, Path, description = "订阅 ID（UUID）")),
     responses(
         (status = 200, description = "已删除", body = fluxdown_protocol::daemon::ResultMessage),
@@ -2334,7 +2339,7 @@ pub(crate) async fn api_update_rss_source(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_delete_rss_source(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2351,7 +2356,7 @@ pub(crate) async fn api_delete_rss_source(
 /// 异步获取订阅的最新内容。成功响应仅表示请求已受理，不代表刷新完成；
 /// 结果通过 `rssSourcesChanged` / `rssItemsChanged` 事件通知。
 /// 订阅正在刷新时仍返回成功；订阅不存在时返回 HTTP 404。
-#[utoipa::path(post, path = "/api/v1/rss/{id}/refresh", tag = "rss",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/rss/{id}/refresh", tag = "rss",
     params(("id" = String, Path, description = "订阅 ID（UUID）")),
     responses(
         (status = 200, description = "已受理（已派发抓取；该订阅已在抓取时同样视为成功）", body = fluxdown_protocol::daemon::ResultMessage),
@@ -2359,7 +2364,7 @@ pub(crate) async fn api_delete_rss_source(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_refresh_rss_source(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2374,7 +2379,7 @@ pub(crate) async fn api_refresh_rss_source(
 /// 获取订阅条目
 ///
 /// 返回指定订阅的条目，按时间从新到旧排列。
-#[utoipa::path(get, path = "/api/v1/rss/{id}/items", tag = "rss",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/rss/{id}/items", tag = "rss",
     params(("id" = String, Path, description = "订阅 ID（UUID）")),
     responses(
         (status = 200, description = "条目列表", body = Vec<fluxdown_protocol::daemon::RssItemDto>),
@@ -2382,7 +2387,7 @@ pub(crate) async fn api_refresh_rss_source(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_list_rss_items(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2401,7 +2406,7 @@ pub(crate) async fn api_list_rss_items(
 ///
 /// 支持下载、忽略和全部标记已读。条目标识 `guid` 可能包含完整 URL，
 /// 因此通过请求体传递，而非 URL 路径。
-#[utoipa::path(post, path = "/api/v1/rss/{id}/items/action", tag = "rss",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/rss/{id}/items/action", tag = "rss",
     params(("id" = String, Path, description = "订阅 ID（UUID）")),
     request_body = RssItemActionRequest,
     responses(
@@ -2411,7 +2416,7 @@ pub(crate) async fn api_list_rss_items(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_rss_item_action(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2438,7 +2443,7 @@ pub(crate) async fn api_rss_item_action(
 ///
 /// 获取并验证 RSS 内容，不创建订阅。
 /// 抓取失败时仍返回 HTTP 200，具体原因通过响应中的 `error` 字段提供。
-#[utoipa::path(post, path = "/api/v1/rss/validate", tag = "rss",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/rss/validate", tag = "rss",
     request_body = RssValidateRequest,
     responses(
         (status = 200, description = "验证结果（`error` 非空 = 抓取失败）", body = fluxdown_protocol::daemon::RssValidateResponse),
@@ -2446,7 +2451,7 @@ pub(crate) async fn api_rss_item_action(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_validate_rss_feed(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2482,13 +2487,13 @@ pub(crate) async fn api_validate_rss_feed(
 ///
 /// 总开关、BT 会话是否存活、今日统计、云名单状态（序号 / 过期 / 条目数 / 署名）、过滤文件订阅
 /// 状态与各层未过期条目数。
-#[utoipa::path(get, path = "/api/v1/bt/guard/state", tag = "bt",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/bt/guard/state", tag = "bt",
     responses(
         (status = 200, description = "防吸血状态", body = fluxdown_protocol::daemon::BtGuardStateDto),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_bt_guard_state(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2502,9 +2507,10 @@ pub(crate) async fn api_bt_guard_state(
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
 #[serde(rename_all = "camelCase")]
-#[into_params(parameter_in = Query)]
+#[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
 pub(crate) struct BtGuardEntriesQuery {
     /// 按层过滤：`allow` / `manual` / `auto` / `cloud` / `file`。
     layer: Option<String>,
@@ -2557,7 +2563,7 @@ fn guard_page_limit(limit: Option<u32>) -> Option<u32> {
 ///
 /// 分页返回各层（白名单 / 手动 / 自动 / 云名单 / 订阅文件）未过期条目，可按层、触发规则与
 /// 关键词（cidr / reason 子串）过滤。
-#[utoipa::path(get, path = "/api/v1/bt/guard/entries", tag = "bt",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/bt/guard/entries", tag = "bt",
     params(BtGuardEntriesQuery),
     responses(
         (status = 200, description = "条目分页", body = fluxdown_protocol::daemon::BtGuardEntriesListDto),
@@ -2565,7 +2571,7 @@ fn guard_page_limit(limit: Option<u32>) -> Option<u32> {
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_bt_guard_entries_list(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2617,7 +2623,7 @@ pub(crate) async fn api_bt_guard_entries_list(
 ///
 /// `action` 为 `allow` 时进白名单层（永远优先于其他层），其余（`ban` / `choke` / `throttle`）
 /// 进手动层。`cidr` 可为单个 IP 或网段；`durationSecs` 缺省表示永久。返回创建的条目。
-#[utoipa::path(post, path = "/api/v1/bt/guard/entries", tag = "bt",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/bt/guard/entries", tag = "bt",
     request_body = fluxdown_protocol::daemon::BtGuardEntriesAddParams,
     responses(
         (status = 200, description = "已添加", body = fluxdown_protocol::daemon::BtGuardEntryDto),
@@ -2625,7 +2631,7 @@ pub(crate) async fn api_bt_guard_entries_list(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_bt_guard_entries_add(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2668,7 +2674,7 @@ pub(crate) async fn api_bt_guard_entries_add(
 ///
 /// 任意非云名单层的条目都可移除（含自动封禁，即「解封」）。云名单层条目不可删除（400），
 /// 应改为添加 `allow` 条目覆盖。
-#[utoipa::path(delete, path = "/api/v1/bt/guard/entries/{id}", tag = "bt",
+#[cfg_attr(feature = "openapi", utoipa::path(delete, path = "/api/v1/bt/guard/entries/{id}", tag = "bt",
     params(("id" = i64, Path, description = "条目 ID")),
     responses(
         (status = 200, description = "已移除", body = fluxdown_protocol::daemon::ResultMessage),
@@ -2677,7 +2683,7 @@ pub(crate) async fn api_bt_guard_entries_add(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_bt_guard_entry_remove(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2692,9 +2698,10 @@ pub(crate) async fn api_bt_guard_entry_remove(
     ack(state.host.bt_guard_entry_remove(entry_id).await)
 }
 
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
 #[serde(rename_all = "camelCase")]
-#[into_params(parameter_in = Query)]
+#[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
 pub(crate) struct BtGuardEventsQuery {
     /// 起始偏移，默认 0。
     offset: Option<u32>,
@@ -2712,7 +2719,7 @@ pub(crate) struct BtGuardEventsQuery {
 /// 获取防吸血事件日志
 ///
 /// 按时间降序分页返回命中 / 处置 / 解封 / 探测等事件（保留最近 5000 条）。
-#[utoipa::path(get, path = "/api/v1/bt/guard/events", tag = "bt",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/bt/guard/events", tag = "bt",
     params(BtGuardEventsQuery),
     responses(
         (status = 200, description = "事件分页", body = fluxdown_protocol::daemon::BtGuardEventsListDto),
@@ -2720,7 +2727,7 @@ pub(crate) struct BtGuardEventsQuery {
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_bt_guard_events_list(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2760,13 +2767,13 @@ pub(crate) async fn api_bt_guard_events_list(
 // ---------------------------------------------------------------------------
 
 /// 获取已安装插件
-#[utoipa::path(get, path = "/api/v1/plugins", tag = "plugins",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/plugins", tag = "plugins",
     responses(
         (status = 200, description = "插件列表", body = Vec<fluxdown_protocol::daemon::PluginDto>),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_list_plugins(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2783,14 +2790,14 @@ pub(crate) async fn api_list_plugins(
 /// 安装插件包
 ///
 /// 从 ZIP 文件安装插件。请求体不得超过全局大小限制（4 MB）。
-#[utoipa::path(post, path = "/api/v1/plugins/install", tag = "plugins",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/plugins/install", tag = "plugins",
     responses(
         (status = 200, description = "安装成功", body = fluxdown_protocol::daemon::InstalledPlugin),
         (status = 400, description = "zip 非法或超限", body = fluxdown_protocol::daemon::ResultMessage),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_install_plugin(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2808,7 +2815,7 @@ pub(crate) async fn api_install_plugin(
 /// 从本地目录加载插件
 ///
 /// 用于插件开发。直接引用指定目录，不复制文件。
-#[utoipa::path(post, path = "/api/v1/plugins/install-dev", tag = "plugins",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/plugins/install-dev", tag = "plugins",
     request_body = fluxdown_protocol::daemon::InstallPluginDevRequest,
     responses(
         (status = 200, description = "安装成功", body = fluxdown_protocol::daemon::InstalledPlugin),
@@ -2816,7 +2823,7 @@ pub(crate) async fn api_install_plugin(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_install_plugin_dev(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2843,7 +2850,7 @@ pub(crate) async fn api_install_plugin_dev(
 }
 
 /// 启用或禁用插件
-#[utoipa::path(put, path = "/api/v1/plugins/{identity}/enabled", tag = "plugins",
+#[cfg_attr(feature = "openapi", utoipa::path(put, path = "/api/v1/plugins/{identity}/enabled", tag = "plugins",
     params(("identity" = String, Path, description = "插件 identity")),
     request_body = fluxdown_protocol::daemon::SetPluginEnabledRequest,
     responses(
@@ -2851,7 +2858,7 @@ pub(crate) async fn api_install_plugin_dev(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_set_plugin_enabled(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2878,7 +2885,7 @@ pub(crate) async fn api_set_plugin_enabled(
 /// 更新插件设置
 ///
 /// 请求体为 `{key: value}` 字符串映射。批量更新采用原子操作：全部成功或全部不生效。
-#[utoipa::path(put, path = "/api/v1/plugins/{identity}/settings", tag = "plugins",
+#[cfg_attr(feature = "openapi", utoipa::path(put, path = "/api/v1/plugins/{identity}/settings", tag = "plugins",
     params(("identity" = String, Path, description = "插件 identity")),
     responses(
         (status = 200, description = "已保存", body = fluxdown_protocol::daemon::ResultMessage),
@@ -2886,7 +2893,7 @@ pub(crate) async fn api_set_plugin_enabled(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_update_plugin_settings(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2912,7 +2919,7 @@ pub(crate) async fn api_update_plugin_settings(
 /// 执行插件登录
 ///
 /// 支持二维码或账号登录。响应仅包含交互状态，认证凭据由引擎保存。
-#[utoipa::path(post, path = "/api/v1/plugins/{identity}/auth", tag = "plugins",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/plugins/{identity}/auth", tag = "plugins",
     params(("identity" = String, Path, description = "插件 identity")),
     request_body = fluxdown_protocol::daemon::PluginAuthRequest,
     responses(
@@ -2921,7 +2928,7 @@ pub(crate) async fn api_update_plugin_settings(
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_plugin_auth(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2950,14 +2957,14 @@ pub(crate) async fn api_plugin_auth(
 }
 
 /// 卸载插件
-#[utoipa::path(delete, path = "/api/v1/plugins/{identity}", tag = "plugins",
+#[cfg_attr(feature = "openapi", utoipa::path(delete, path = "/api/v1/plugins/{identity}", tag = "plugins",
     params(("identity" = String, Path, description = "插件 identity")),
     responses(
         (status = 200, description = "已卸载", body = fluxdown_protocol::daemon::ResultMessage),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_uninstall_plugin(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2972,14 +2979,14 @@ pub(crate) async fn api_uninstall_plugin(
 /// 使用原始链接重试
 ///
 /// 忽略当前任务的插件重试流程，改用原始下载链接重新执行。
-#[utoipa::path(post, path = "/api/v1/tasks/{id}/ignore-plugin-retry", tag = "plugins",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/tasks/{id}/ignore-plugin-retry", tag = "plugins",
     params(("id" = String, Path, description = "任务 ID")),
     responses(
         (status = 200, description = "已按原始链接重跑", body = fluxdown_protocol::daemon::ResultMessage),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_ignore_plugin_retry(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2994,13 +3001,13 @@ pub(crate) async fn api_ignore_plugin_retry(
 /// 获取插件市场索引
 ///
 /// 获取去中心化插件市场的索引条目。
-#[utoipa::path(get, path = "/api/v1/market", tag = "plugins",
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/v1/market", tag = "plugins",
     responses(
         (status = 200, description = "市场索引条目", body = Vec<fluxdown_protocol::daemon::MarketEntryDto>),
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_market_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = guard(&state, &headers) {
         return *resp;
@@ -3014,7 +3021,7 @@ pub(crate) async fn api_market_list(State(state): State<AppState>, headers: Head
 /// 安装市场插件
 ///
 /// 从插件市场安装指定插件的最新版本。
-#[utoipa::path(post, path = "/api/v1/market/install", tag = "plugins",
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/v1/market/install", tag = "plugins",
     request_body = fluxdown_protocol::daemon::MarketInstallRequest,
     responses(
         (status = 200, description = "安装成功", body = fluxdown_protocol::daemon::InstalledPlugin),
@@ -3022,7 +3029,7 @@ pub(crate) async fn api_market_list(State(state): State<AppState>, headers: Head
         (status = 401, description = "token 无效", body = fluxdown_protocol::daemon::ResultMessage),
     ),
     security(("bearerAuth" = []), ("tokenHeader" = []))
-)]
+))]
 pub(crate) async fn api_market_install(
     State(state): State<AppState>,
     headers: HeaderMap,

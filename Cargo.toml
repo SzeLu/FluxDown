@@ -107,3 +107,24 @@ codegen-units = 1
 strip = true
 # 注意：不设 panic = "abort" —— engine 的 download_manager 依赖 catch_unwind
 # 恢复 task panic（见 AGENTS.md），abort 会让 panic 直接终止进程。
+
+# ── 低资源 / 本地迭代构建（不用于正式分发）────────────────────────────────
+# 正式产物继续用上面的 `release`（fat LTO + CGU=1）。本 profile 用 thin LTO +
+# 并行 codegen，链接与优化阶段快数倍，运行期通常只差几个百分点；适合在
+# 低配 Linux / NAS 上编 server、agent、CLI：`cargo build --profile release-fast -p ...`。
+[profile.release-fast]
+inherits = "release"
+opt-level = 2
+lto = "thin"
+codegen-units = 16
+
+# debug 依赖退回 O0（只有 BT 数据面的 librqbit 保留 O1），适合 agent / daemon / server
+# 的本地迭代；GPUI 桌面端仍用 dev（O0 依赖会放大 macOS __eh_frame，见上方 dev 注释）。
+[profile.dev-fast]
+inherits = "dev"
+
+[profile.dev-fast.package."*"]
+opt-level = 0
+
+[profile.dev-fast.package.librqbit]
+opt-level = 1

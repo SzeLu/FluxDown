@@ -7,6 +7,7 @@
 #
 # 构建上下文 = 仓库根目录（依赖根 .dockerignore 收窄上下文）：
 #   docker build -f docker/server.Dockerfile -t fluxdown-server .
+#   低资源机器：加 --build-arg CARGO_PROFILE=release-fast（产物仍可用，编译快很多）
 #   docker buildx build --platform linux/amd64,linux/arm64 -f docker/server.Dockerfile .
 # 版本号 = 构建参数 FLUXDOWN_APP_VERSION（发布流水线传 tag 版本；不传则回落 crate 版本）。
 #
@@ -89,11 +90,14 @@ RUN --mount=type=cache,id=fluxdown-cargo-registry-$TARGETARCH,target=/usr/local/
 # ── Stage 2c: Rust 服务器（编译 fluxdown_agent(web-ui) + fluxdown_daemon，按 TARGETARCH 交叉编译）──
 FROM server-src AS server
 ARG TARGETARCH
+# 本地 / 低资源构建可传 `--build-arg CARGO_PROFILE=release-fast`（thin LTO + 并行 codegen）；
+# 正式镜像保持默认 release（fat LTO + CGU=1）。
+ARG CARGO_PROFILE=release
 RUN --mount=type=cache,id=fluxdown-cargo-registry-$TARGETARCH,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=fluxdown-cargo-target-$TARGETARCH,target=/src/target,sharing=locked \
-    cargo build --release --locked -p fluxdown_agent --features web-ui --target "$(cat /rust-target)" \
-    && cargo build --release --locked -p fluxdown_daemon --target "$(cat /rust-target)" \
-    && cp "target/$(cat /rust-target)/release/fluxdown-agent" "target/$(cat /rust-target)/release/fluxdownd" /usr/local/bin/
+    cargo build --profile "$CARGO_PROFILE" --locked -p fluxdown_agent --features web-ui --target "$(cat /rust-target)" \
+    && cargo build --profile "$CARGO_PROFILE" --locked -p fluxdown_daemon --target "$(cat /rust-target)" \
+    && cp "target/$(cat /rust-target)/$CARGO_PROFILE/fluxdown-agent" "target/$(cat /rust-target)/$CARGO_PROFILE/fluxdownd" /usr/local/bin/
 
 # ── Stage 3: 运行时（目标架构 debian-slim + ca-certificates，rustls 读系统根证书）──
 # xz-utils：托管 ffmpeg 组件在 Linux 上是 .tar.xz，components/ffmpeg.rs 走系统 `tar -xJf` 解压（#649）

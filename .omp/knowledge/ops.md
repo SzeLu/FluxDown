@@ -36,7 +36,21 @@
 1. `git fetch upstream`，先看 `git log --oneline HEAD..upstream/main` 与 `git diff --stat HEAD...upstream/main`，按目录判断是否触及账户相关面。
 2. 合并到本地 `main`（`git merge upstream/main`）；**账户相关改动一律不回并**：云账号 / 登录注册 / 配置同步 / 云设备与远程任务 / AI 助手 / 云端推送 / 套餐与推介 / 私有插件商店与收藏 / 客户端主题市场 / 会员下载令牌 / CDN 样本上报 / 防吸血证据上报。
 3. 冲突处理：本 fork 已删除的文件保持删除（`git rm`）；共享文件只取上游的非账户 hunk，涉及被删除 DTO / RPC / 事件 / 设置键 / i18n 键 / OpenAPI schema 的上游新增，直接丢弃并以本 fork 为准。
-4. 合并后重跑：`cargo fmt --check`、workspace clippy、按 crate 测试、`cd web && bun run build && bun test`、`gen_openapi` 无漂移；确认 `git grep` 不再出现已移除的账户符号。
+4. 合并后重跑：`cargo fmt --check`、workspace clippy、按 crate 测试、`cd web && bun run build && bun test`、`gen_openapi --features openapi` 无漂移并同步 `native/api/openapi.json` / 官网；确认 `git grep` 不再出现已移除的账户符号。
+
+### 低资源 Linux 构建
+
+本机实测（Apple Silicon，仅作相对参考）：`fluxdown_agent` 冷 debug 构建约 38s wall / 237s CPU（移除默认 utoipa 编译前为 50s / 283s）；`fluxdown_api` 单独约 23s / 110s；`fluxdown_protocol` 开 `openapi` 比不开多约 2.7 倍 CPU。低配 Linux 上按以下顺序优化：
+
+1. **别用正式 `release` 做日常构建**：`release` 是 fat LTO + `codegen-units=1`，为分发体积 / 性能服务，编译极慢。用 `cargo server-build`（即 `--profile release-fast`：O2 + thin LTO + CGU=16），或 Docker `--build-arg CARGO_PROFILE=release-fast`；正式镜像继续默认 `release`。
+2. **只编需要的包**：server 只要 `-p fluxdown_agent -p fluxdown_daemon`，不要整 workspace；GPUI 桌面端（`crates/app` + gpui 依赖图）在 server 机器上完全不参与。
+3. **本地 debug 用 `cargo server-dev`**（`dev-fast`：依赖 O0、librqbit O1）；GPUI 桌面端仍用 `dev`（O0 依赖会放大 macOS `__eh_frame`）。
+4. **链接器**：Linux 安装 `mold`（或 `lld`），在 `~/.cargo/config.toml` 配 `linker = "clang"` + `-C link-arg=-fuse-ld=mold`；对大二进制链接时间收益明显。机器级配置不入仓。
+5. **复用缓存**：多机 / 反复 clean 时用 `sccache`（`RUSTC_WRAPPER=sccache`）；Docker 已有 registry/target cache mount。
+6. **限制并行度**：内存紧张时 `CARGO_BUILD_JOBS=2`（或核数的一半），避免 swap / OOM 反而更慢；`cargo build --timings` 看热点 crate。
+7. **Web 内嵌体积**：`web/dist` 约 10 MiB，`web-ui` 会把它们嵌进 agent 二进制。单文件分发才需要；NAS / 已有前端目录的部署可去掉 `--features web-ui` 并用 `FLUXDOWN_WEBROOT` 磁盘托管。
+8. **OpenAPI 默认不编译 utoipa**：`fluxdown_api` 默认内嵌 `native/api/openapi.json`，不再展开 69 个 `#[utoipa::path]` 与协议 DTO 的 `ToSchema`；只有重生成规范时加 `--features openapi`。这是 agent 热构建的主要收益之一。
+9. **agent 不因构建速度拆分**：agent 约 6.9 万行，但冷构建主要由依赖（axum / reqwest / rustls / tokio 等）决定；拆 crate 不减少依赖编译，还会增加边界与特性组合成本。若拆分，按领域（gateway / update / capture / shell）为可维护性做，另立任务。
 
 **主干 CI**（`.github/workflows/ci.yml`）：`main` push 与所有 pull request 触发（`workflow_dispatch` = 忽略路径过滤的全量运行，发版前在发布分支上跑），`paths-filter` 分别判定 Rust / Web SPA / 官网 v2 / 扩展 / 插件 SDK，取消同分支或同 PR 的旧运行。Rust 门禁为 `cargo fmt --check` 与 `cargo clippy --workspace --all-targets -- -D warnings`（含测试等全部 targets），外加插件桌面类型漂移检查 `cargo run -p fluxdown_ui_plugin_ui --example gen_plugin_typings -- --check packages/plugin-sdk/types/desktop.d.ts`；`clippy.toml` 只放行测试中的 unwrap / expect，其余 lint 与生产一致。nextest 按 engine / engine-plugins（`--features plugins,components`，quickjs-jit 运行时与常驻宿主）/ core / agent / GPUI 分组、显式 `-p`，不跑 workspace 测试。Web SPA 做 lint + test + build（跨实现夹具 `plugin_view_apply.json` / `plugin_view_tones.json` / `consent_cases.json` 变化也触发），官网 v2 当前做 test，扩展分别构建 Chrome 与 Firefox；插件 SDK（`packages/plugin-sdk`，独立 bun 工程）做 `gen:check`（view / theme 类型与 `plugin_view_schema.json`、主题 `registry.json` 不漂移）+ typecheck + test（复用 `native/engine/src/plugin/fixtures/manifest_cases.json`）+ build。**发布对齐**（把只有发布才走的路径提前到合入时）：rust-lint 另跑 `.github/scripts/verify_librqbit.py`（librqbit 来源，与 release 共用）与 release `build-linux` 原样的 `cargo check -p fluxdown_ui_app -p fluxdown_agent -p fluxdown_daemon -p fluxdown_nmh --features fluxdown_agent/desktop --bins`（依赖特性合并只在这条组合出现）；`docker-context` job 构建 `docker/server.Dockerfile` 的 `server-check` 阶段（与 `server` 共用 `server-src` 的 COPY 清单，Web 前端 + `cargo check`，单架构），`.dockerignore` / COPY 漏东西在合入时暴露。它不发布资产；release 的 `verify-engine` 只剩 CI 不覆盖的 librqbit MSE fork 单测。
 

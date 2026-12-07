@@ -72,6 +72,7 @@ PG_TEST_URL=postgres://postgres:pw@localhost/postgres cargo test -p fluxdown_eng
 # ── 运行 ──
 cargo build -p fluxdown_daemon && cargo run -p fluxdown_agent --features web-ui -- --server   # headless（fluxdownd 须与 agent 同目录）
 cargo run -p fluxdown_cli -- add <url> --local   # 内嵌引擎独立下载
+cargo server-build                  # 低资源：agent+daemon，release-fast（O2 + thin LTO + CGU16）
 cd web && bun run dev                 # Web SPA :5173（代理到 :17800 的 agent --server）
 cd website-v2 && bun run dev          # 官网 :4321
 cd fluxDown && npm run dev            # 扩展（Chrome）；dev:firefox / build / zip

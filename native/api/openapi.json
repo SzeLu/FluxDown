@@ -1,0 +1,7058 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "FluxDown API",
+    "description": "FluxDown HTTP API，用于提交下载、管理任务和连接自动化客户端。本机默认地址为 `http://127.0.0.1:17800`，端口可在「设置 → API 服务」中修改。\n\n## 接入方式\n\n- **脚本接管（takeover）**：接收浏览器脚本提交的下载请求，进入下载确认流程；需提供 `X-FluxDown-Client` 请求头。\n- **aria2**：提供兼容的 JSON-RPC 接口，可连接 AriaNg 等 aria2 客户端。\n- **MCP**：供 AI 客户端查询和调用下载工具。\n- **管理 API（management）**：直接创建和管理下载任务，无需界面确认；支持队列查询与站点凭据管理。\n- **任务组、插件与 RSS**：管理多文件下载、插件和自动订阅下载。\n- **BT 防吸血（bt）**：查看防吸血状态与事件日志，管理封禁、限速与白名单条目。\n- **设备互联（link）**：发现、配对设备，并向已配对设备发送下载任务。\n\n## 访问认证\n\n管理 API、MCP、任务组、插件和 RSS 接口必须提供访问令牌：使用 `Authorization: Bearer <token>` 或 `X-FluxDown-Token: <token>` 请求头。设备互联的配对和设备通信接口使用独立认证机制，具体要求见各接口说明。",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    },
+    "version": "0.1.0"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:17800",
+      "description": "本机 API 服务（默认端口）"
+    }
+  ],
+  "paths": {
+    "/api/v1/bt/guard/entries": {
+      "get": {
+        "tags": [
+          "bt"
+        ],
+        "summary": "列出防吸血过滤条目",
+        "description": "分页返回各层（白名单 / 手动 / 自动 / 云名单 / 订阅文件）未过期条目，可按层、触发规则与\n关键词（cidr / reason 子串）过滤。",
+        "operationId": "api_bt_guard_entries_list",
+        "parameters": [
+          {
+            "name": "layer",
+            "in": "query",
+            "description": "按层过滤：`allow` / `manual` / `auto` / `cloud` / `file`。",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rule",
+            "in": "query",
+            "description": "按触发规则过滤：`excessive` / `rerequest` / `rewind` / `lag` / `fingerprint` / `cloud`。",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "description": "对 cidr / reason 的子串搜索。",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "containsIp",
+            "in": "query",
+            "description": "只返回 CIDR 覆盖该 IP 的条目（含云名单 / 订阅层的宽网段）；非法 IP → 400。",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "起始偏移，默认 0。",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "页大小，1..=500，默认 100。",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "条目分页",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BtGuardEntriesListDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "过滤参数或页大小非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "bt"
+        ],
+        "summary": "手动添加防吸血条目",
+        "description": "`action` 为 `allow` 时进白名单层（永远优先于其他层），其余（`ban` / `choke` / `throttle`）\n进手动层。`cidr` 可为单个 IP 或网段；`durationSecs` 缺省表示永久。返回创建的条目。",
+        "operationId": "api_bt_guard_entries_add",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BtGuardEntriesAddParams"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "已添加",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BtGuardEntryDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "载荷非法（cidr 为空或非法、action 未知、durationSecs 非正）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/bt/guard/entries/{id}": {
+      "delete": {
+        "tags": [
+          "bt"
+        ],
+        "summary": "移除防吸血条目",
+        "description": "任意非云名单层的条目都可移除（含自动封禁，即「解封」）。云名单层条目不可删除（400），\n应改为添加 `allow` 条目覆盖。",
+        "operationId": "api_bt_guard_entry_remove",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "条目 ID",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已移除",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ID 非法，或条目属于云名单层",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "条目不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/bt/guard/events": {
+      "get": {
+        "tags": [
+          "bt"
+        ],
+        "summary": "获取防吸血事件日志",
+        "description": "按时间降序分页返回命中 / 处置 / 解封 / 探测等事件（保留最近 5000 条）。",
+        "operationId": "api_bt_guard_events_list",
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "起始偏移，默认 0。",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "页大小，1..=500，默认 100。",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "rule",
+            "in": "query",
+            "description": "按规则过滤：`excessive` / `rerequest` / `rewind` / `lag` / `fingerprint` / `cloud`。",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "按事件类型过滤：`observed` / `enforced` / `probe` / `probe_cleared` / `entry_added` /\n`entry_removed` / `cloud_applied` / `cloud_rejected` / `filter_applied`。",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ipGroup",
+            "in": "query",
+            "description": "只返回该对端组的事件：IP（`1.2.3.4`、`2001:db8::1`）或组文本（`2001:db8::/64`）。",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "事件分页",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BtGuardEventsListDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "过滤参数或页大小非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/bt/guard/state": {
+      "get": {
+        "tags": [
+          "bt"
+        ],
+        "summary": "获取防吸血状态",
+        "description": "总开关、BT 会话是否存活、今日统计、云名单状态（序号 / 过期 / 条目数 / 署名）、过滤文件订阅\n状态与各层未过期条目数。",
+        "operationId": "api_bt_guard_state",
+        "responses": {
+          "200": {
+            "description": "防吸血状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BtGuardStateDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/groups": {
+      "get": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "获取任务组列表",
+        "operationId": "api_list_groups",
+        "responses": {
+          "200": {
+            "description": "任务组列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GroupDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "创建任务组",
+        "description": "根据文件清单创建任务组及其子任务，成功后返回任务组 ID；只有一个条目时不建组，\n直接建普通任务并返回 `taskId`（`groupId` 为空）。`items` 不能为空，否则返回 HTTP 400。",
+        "operationId": "api_create_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "创建成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateGroupResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "载荷非法或 items 为空",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "应用关闭中",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/groups/{id}": {
+      "delete": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "删除任务组",
+        "description": "删除任务组及组内任务，可选择同时删除已下载的文件。",
+        "operationId": "api_delete_group",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "任务组 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "deleteFiles",
+            "in": "path",
+            "description": "true = 同时删除磁盘文件。默认 false（仅删记录）。",
+            "required": true,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已删除",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务组不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/groups/{id}/continue": {
+      "put": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "恢复任务组",
+        "description": "恢复组内全部任务。",
+        "operationId": "api_group_continue",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "任务组 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已恢复",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务组不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/groups/{id}/pause": {
+      "put": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "暂停任务组",
+        "description": "暂停组内全部任务。",
+        "operationId": "api_group_pause",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "任务组 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已暂停",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务组不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/info": {
+      "get": {
+        "tags": [
+          "management"
+        ],
+        "summary": "获取应用信息",
+        "description": "返回应用名称与版本号。",
+        "operationId": "api_info",
+        "responses": {
+          "200": {
+            "description": "应用信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "服务端未配置 token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/link/code": {
+      "post": {
+        "tags": [
+          "link"
+        ],
+        "summary": "生成配对码",
+        "description": "生成一次性配对码，供发起方在 pair/hello 出示。**需 management token**。",
+        "operationId": "api_link_generate_code",
+        "responses": {
+          "200": {
+            "description": "配对码 + 有效期",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkCodeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "link"
+        ],
+        "summary": "停止设备广播",
+        "description": "停止 mDNS 广播（撤销「可被发现」状态）；配对码本身未过期仍可用，只是不再出现在局域网扫描里。**需 management token**。",
+        "operationId": "api_link_stop_advertising",
+        "responses": {
+          "200": {
+            "description": "已停止",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkOkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/link/devices": {
+      "get": {
+        "tags": [
+          "link"
+        ],
+        "summary": "获取已配对设备",
+        "description": "已配对设备列表（含并发在线探测）。**需 management token**。",
+        "operationId": "api_link_devices",
+        "responses": {
+          "200": {
+            "description": "设备列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkDevicesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/link/devices/{fingerprint}": {
+      "delete": {
+        "tags": [
+          "link"
+        ],
+        "summary": "解除设备配对",
+        "description": "解除配对（删除设备记录及双方链路密钥）。**需 management token**。",
+        "operationId": "api_link_remove_device",
+        "parameters": [
+          {
+            "name": "fingerprint",
+            "in": "path",
+            "description": "设备指纹",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已解除",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkOkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "设备不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/link/devices/{fingerprint}/tasks": {
+      "post": {
+        "tags": [
+          "link"
+        ],
+        "summary": "向设备发送下载任务",
+        "description": "下发下载任务给已配对设备（管理面，token 鉴权；区别于数据面链路 HMAC 鉴权的 `POST /api/v1/link/tasks`）。**需 management token**。",
+        "operationId": "api_link_device_tasks",
+        "parameters": [
+          {
+            "name": "fingerprint",
+            "in": "path",
+            "description": "目标设备指纹",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkDeviceTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "创建成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedTask"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "载荷非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效，或目标设备不存在/未配对",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/link/discovered": {
+      "get": {
+        "tags": [
+          "link"
+        ],
+        "summary": "获取发现的设备",
+        "description": "当前发现快照（发起方侧 UI 轮询）。**需 management token**。",
+        "operationId": "api_link_discovered",
+        "responses": {
+          "200": {
+            "description": "发现到的对端列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkDiscoveredResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/link/discovery": {
+      "post": {
+        "tags": [
+          "link"
+        ],
+        "summary": "启停设备发现",
+        "description": "本地设备发现开关：`start` 幂等且清空发现快照，`stop` 停止 mDNS 浏览。**需 management token**。",
+        "operationId": "api_link_discovery",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkDiscoveryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "已切换",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkOkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "action 非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/link/info": {
+      "post": {
+        "tags": [
+          "link"
+        ],
+        "summary": "交换设备信息",
+        "description": "数据面（v2）：已配对设备双向交换设备信息（名称 / 平台 / 版本 / 回连地址 ≤4 / 云设备 ID / 默认下载目录 / 路径风格）。**无 management token**，鉴权与封装规则同 `/api/v1/link/tasks`。请求体与成功响应体都是 AEAD 密文（`application/octet-stream`，响应头 `X-FluxLink-Enc: v2`）。",
+        "operationId": "api_link_info",
+        "responses": {
+          "200": {
+            "description": "用链路密钥封装的本机信息（二进制）"
+          },
+          "401": {
+            "description": "鉴权失败。JSON `{\"reason\":\"notPaired\"|\"clockSkew\"|\"unauthorized\",\"serverTime\":秒}`，未认证、仅作诊断",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/link/pair/approve": {
+      "post": {
+        "tags": [
+          "link"
+        ],
+        "summary": "审核收到的配对",
+        "description": "批准/拒绝一次入站配对核验（响应本机收到的 `IncomingPairing` 通知；区别于发起方视角、核对 SAS 后调用的 pair/finish）。**需 management token**。",
+        "operationId": "api_link_pair_approve",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkPairApproveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "已处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkOkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "会话不存在/已过期，或载荷非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/link/pair/begin": {
+      "post": {
+        "tags": [
+          "link"
+        ],
+        "summary": "发起设备配对",
+        "description": "发起配对：向 `host:port` 发送 hello（带配对码），返回待确认令牌 + SAS，供 UI 展示核对后调用 pair/finish。**需 management token**。",
+        "operationId": "api_link_pair_begin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkPairBeginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "待确认令牌 + SAS + 对端信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkPairBeginResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "配对码错误，或载荷非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "对端不可达，或本机待确认配对已达上限",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/link/pair/confirm": {
+      "post": {
+        "tags": [
+          "link"
+        ],
+        "summary": "接收配对确认",
+        "description": "配对第三步：核对 SAS 后确认/拒绝（响应方内部会话，由 pair/hello 建立、pair/reveal 揭示后的 sessionId 守卫；未揭示的会话上 confirm=true 属协议违规）。**无 token 鉴权**。",
+        "operationId": "api_link_pair_confirm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkPairConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "`{success,paired,reason}`"
+          },
+          "400": {
+            "description": "会话不存在/已过期，或载荷非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/link/pair/finish": {
+      "post": {
+        "tags": [
+          "link"
+        ],
+        "summary": "确认发起的配对",
+        "description": "SAS 核对后确认/拒绝配对（管理面视角，区别于响应方内部 `pair/confirm`）。**需 management token**。",
+        "operationId": "api_link_pair_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkPairFinishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "`paired=false` 表示对端拒绝，此时 device 省略",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkPairFinishResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "令牌不存在/已过期，或载荷非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/link/pair/hello": {
+      "post": {
+        "tags": [
+          "link"
+        ],
+        "summary": "接收配对请求",
+        "description": "配对握手第一步（发起方 → 响应方）。**无 token 鉴权**：由响应方 UI 展示的一次性配对码守卫，重复/过期码拒绝。请求只携带发起方临时公钥与随机数的承诺；响应方回出本次会话全新的临时公钥与随机数（不含 SAS）。`protocolVersion` 与响应方不一致（含旧版发起方）一律以版本不兼容拒绝。",
+        "operationId": "api_link_pair_hello",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkPairHelloRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "响应方本次会话的临时公钥与随机数",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkPairHelloResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "配对码错误/过期/已用、协议版本不兼容，或载荷非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/link/pair/reveal": {
+      "post": {
+        "tags": [
+          "link"
+        ],
+        "summary": "验证配对公钥",
+        "description": "配对握手第二步（发起方 → 响应方）：揭示 `pair/hello` 里承诺过的临时公钥与随机数，响应方核对承诺后返回对完整握手转录的身份签名。**无 token 鉴权**：由 `pair/hello` 建立的 sessionId 与公钥承诺守卫，承诺不符即作废会话。",
+        "operationId": "api_link_pair_reveal",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkPairRevealRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "响应方对完整转录的签名",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkPairRevealResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "会话不存在/已过期、承诺不符，或载荷非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/link/probe": {
+      "post": {
+        "tags": [
+          "link"
+        ],
+        "summary": "探测设备地址",
+        "description": "手动地址探测（mDNS 失效兜底）；结果不入发现快照，直接返回给调用方。**需 management token**。",
+        "operationId": "api_link_probe",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkProbeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "探测到的对端信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkDiscoveredPeer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "载荷非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "对端不可达",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/link/tasks": {
+      "post": {
+        "tags": [
+          "link"
+        ],
+        "summary": "接收设备下载任务",
+        "description": "数据面（v2）：已配对设备下发下载任务（一次性投递）。**无 management token**，鉴权靠 `X-FluxLink-Device`/`X-FluxLink-Ts`/`X-FluxLink-Nonce`/`X-FluxLink-Tag`/`X-FluxLink-Enc: v2` 头：Tag 是每对设备独立密钥对 `fluxlink-v2\\n{METHOD}\\n{path}\\n{ts}\\n{nonce}\\n{sender_fp}\\n{receiver_fp}\\n{hex(sha256(密文 body))}` 的 HMAC-SHA256（绑定收发双方指纹）。\n\n请求体是对明文 JSON 任务描述做 ChaCha20-Poly1305 加密后的**二进制密文**（`Content-Type: application/octet-stream`，AAD 绑定方向、方法、路径、收发双方指纹与 nonce），非普通 JSON。**成功响应同样是封装后的二进制密文**（响应头 `X-FluxLink-Enc: v2`，AAD 绑定方向与请求 nonce，明文为 `{\"taskId\":…}`），发起方解封失败按鉴权失败处理。`Enc` 缺失或不是 `v2`（含旧的 `v1`）一律 401。",
+        "operationId": "api_link_create_task",
+        "responses": {
+          "200": {
+            "description": "创建成功：封装后的 `{\"taskId\":…}`（二进制）"
+          },
+          "400": {
+            "description": "载荷非法（含解密失败）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "鉴权失败。JSON `{\"reason\":\"notPaired\"|\"clockSkew\"|\"unauthorized\",\"serverTime\":秒}`，未认证、仅作诊断",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/link/unpair": {
+      "post": {
+        "tags": [
+          "link"
+        ],
+        "summary": "接收解除配对通知",
+        "description": "数据面（v2）：已配对设备通知本机它已解除与本机的配对。**无 management token**，鉴权与封装规则同 `/api/v1/link/tasks`。收到后本机把该设备记录标记为已撤销（拒绝其入站请求、不再向它下发），幂等；请求与成功响应体都是 AEAD 密文（`application/octet-stream`，响应头 `X-FluxLink-Enc: v2`）。",
+        "operationId": "api_link_unpair",
+        "responses": {
+          "200": {
+            "description": "用链路密钥封装的确认（二进制）"
+          },
+          "401": {
+            "description": "鉴权失败。JSON `{\"reason\":\"notPaired\"|\"clockSkew\"|\"unauthorized\",\"serverTime\":秒}`，未认证、仅作诊断",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/market": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "获取插件市场索引",
+        "description": "获取去中心化插件市场的索引条目。",
+        "operationId": "api_market_list",
+        "responses": {
+          "200": {
+            "description": "市场索引条目",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MarketEntryDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/market/install": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "安装市场插件",
+        "description": "从插件市场安装指定插件的最新版本。",
+        "operationId": "api_market_install",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketInstallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "安装成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstalledPlugin"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "下载/校验/安装失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/plugins": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "获取已安装插件",
+        "operationId": "api_list_plugins",
+        "responses": {
+          "200": {
+            "description": "插件列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PluginDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/plugins/install": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "安装插件包",
+        "description": "从 ZIP 文件安装插件。请求体不得超过全局大小限制（4 MB）。",
+        "operationId": "api_install_plugin",
+        "responses": {
+          "200": {
+            "description": "安装成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstalledPlugin"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "zip 非法或超限",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/plugins/install-dev": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "从本地目录加载插件",
+        "description": "用于插件开发。直接引用指定目录，不复制文件。",
+        "operationId": "api_install_plugin_dev",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstallPluginDevRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "安装成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstalledPlugin"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "路径非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/plugins/{identity}": {
+      "delete": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "卸载插件",
+        "operationId": "api_uninstall_plugin",
+        "parameters": [
+          {
+            "name": "identity",
+            "in": "path",
+            "description": "插件 identity",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已卸载",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/plugins/{identity}/auth": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "执行插件登录",
+        "description": "支持二维码或账号登录。响应仅包含交互状态，认证凭据由引擎保存。",
+        "operationId": "api_plugin_auth",
+        "parameters": [
+          {
+            "name": "identity",
+            "in": "path",
+            "description": "插件 identity",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PluginAuthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "登录交互状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginAuthResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "插件登录失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/plugins/{identity}/enabled": {
+      "put": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "启用或禁用插件",
+        "operationId": "api_set_plugin_enabled",
+        "parameters": [
+          {
+            "name": "identity",
+            "in": "path",
+            "description": "插件 identity",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPluginEnabledRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "已更新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/plugins/{identity}/settings": {
+      "put": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "更新插件设置",
+        "description": "请求体为 `{key: value}` 字符串映射。批量更新采用原子操作：全部成功或全部不生效。",
+        "operationId": "api_update_plugin_settings",
+        "parameters": [
+          {
+            "name": "identity",
+            "in": "path",
+            "description": "插件 identity",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已保存",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "设置校验失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/queues": {
+      "get": {
+        "tags": [
+          "management"
+        ],
+        "summary": "获取队列列表",
+        "description": "列出全部命名队列。",
+        "operationId": "api_list_queues",
+        "responses": {
+          "200": {
+            "description": "队列列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QueueDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/resolve/preview": {
+      "post": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "预览下载文件",
+        "description": "解析链接并返回多文件清单，不创建下载任务，也不写入数据库。\n解析可能通过插件调用网盘等外部服务，因此必须提供管理 API 访问令牌。",
+        "operationId": "api_resolve_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolvePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "预解析结果（items 为空且 error 为空 = 插件未返回清单）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolvePreviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "载荷非法或缺少 url",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rss": {
+      "get": {
+        "tags": [
+          "rss"
+        ],
+        "summary": "获取 RSS 订阅列表",
+        "operationId": "api_list_rss_sources",
+        "responses": {
+          "200": {
+            "description": "订阅列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RssSourceDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "rss"
+        ],
+        "summary": "创建 RSS 订阅",
+        "description": "创建订阅并返回订阅 ID。`url` 不能为空，否则返回 HTTP 400。",
+        "operationId": "api_create_rss_source",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RssSourceDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "创建成功，`{sourceId}`"
+          },
+          "400": {
+            "description": "载荷非法或缺少 url",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rss/validate": {
+      "post": {
+        "tags": [
+          "rss"
+        ],
+        "summary": "验证订阅地址",
+        "description": "获取并验证 RSS 内容，不创建订阅。\n抓取失败时仍返回 HTTP 200，具体原因通过响应中的 `error` 字段提供。",
+        "operationId": "api_validate_rss_feed",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RssValidateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "验证结果（`error` 非空 = 抓取失败）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RssValidateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "载荷非法或缺少 url",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rss/{id}": {
+      "put": {
+        "tags": [
+          "rss"
+        ],
+        "summary": "更新 RSS 订阅",
+        "description": "更新订阅配置。`lastFetchAt`、`failCount` 等运行状态字段不会被写入。",
+        "operationId": "api_update_rss_source",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "订阅 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RssSourceDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "已更新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "载荷非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "订阅不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "rss"
+        ],
+        "summary": "删除 RSS 订阅",
+        "description": "删除订阅及其条目，保留已创建的下载任务。",
+        "operationId": "api_delete_rss_source",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "订阅 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已删除",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "订阅不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rss/{id}/items": {
+      "get": {
+        "tags": [
+          "rss"
+        ],
+        "summary": "获取订阅条目",
+        "description": "返回指定订阅的条目，按时间从新到旧排列。",
+        "operationId": "api_list_rss_items",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "订阅 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "条目列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RssItemDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "订阅不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rss/{id}/items/action": {
+      "post": {
+        "tags": [
+          "rss"
+        ],
+        "summary": "操作订阅条目",
+        "description": "支持下载、忽略和全部标记已读。条目标识 `guid` 可能包含完整 URL，\n因此通过请求体传递，而非 URL 路径。",
+        "operationId": "api_rss_item_action",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "订阅 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RssItemActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "已执行",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "载荷非法或 action 未知",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "订阅或条目不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rss/{id}/refresh": {
+      "post": {
+        "tags": [
+          "rss"
+        ],
+        "summary": "刷新 RSS 订阅",
+        "description": "异步获取订阅的最新内容。成功响应仅表示请求已受理，不代表刷新完成；\n结果通过 `rssSourcesChanged` / `rssItemsChanged` 事件通知。\n订阅正在刷新时仍返回成功；订阅不存在时返回 HTTP 404。",
+        "operationId": "api_refresh_rss_source",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "订阅 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已受理（已派发抓取；该订阅已在抓取时同样视为成功）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "订阅不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/site-auth": {
+      "get": {
+        "tags": [
+          "management"
+        ],
+        "summary": "获取站点凭据列表",
+        "description": "仅返回已保存的站点和用户名，不包含密码。",
+        "operationId": "api_list_site_auth",
+        "responses": {
+          "200": {
+            "description": "脱敏后的站点凭据列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SiteAuthEntryDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "management"
+        ],
+        "summary": "保存站点凭据",
+        "description": "保存单个站点的 HTTP Basic 认证凭据。",
+        "operationId": "api_save_site_auth",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteAuthSaveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "已保存",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteAuthEntryDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "载荷非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/site-auth/{site}": {
+      "get": {
+        "tags": [
+          "management"
+        ],
+        "summary": "获取站点凭据",
+        "description": "按站点读取凭据详情，不包含在通用配置快照中。\n**`pass` 字段为明文密码**，仅用于编辑表单回填，不应显示在列表或写入日志。\n凭据列表接口不返回密码。",
+        "operationId": "api_get_site_auth",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "description": "host 或 host:port",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "站点凭据详情；pass 为明文密码，仅用于编辑表单回填，不要在列表/日志中回显",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteAuthCredentialDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "站点凭据不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "management"
+        ],
+        "summary": "删除站点凭据",
+        "operationId": "api_delete_site_auth",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "path",
+            "description": "host 或 host:port",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已删除",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "站点凭据不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks": {
+      "get": {
+        "tags": [
+          "management"
+        ],
+        "summary": "获取任务列表",
+        "description": "列出全部下载任务，支持按状态筛选。",
+        "operationId": "api_list_tasks",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "path",
+            "description": "按状态过滤：0=pending, 1=downloading, 2=paused, 3=completed, 4=error, 5=preparing",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TaskDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "management"
+        ],
+        "summary": "创建下载任务",
+        "description": "直接创建下载任务，不显示确认对话框。成功后返回任务 ID。",
+        "operationId": "api_create_task",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "创建成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedTask"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "载荷非法或缺少 url",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "应用关闭中",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/continue": {
+      "put": {
+        "tags": [
+          "management"
+        ],
+        "summary": "恢复全部已暂停任务",
+        "operationId": "api_continue_all",
+        "responses": {
+          "200": {
+            "description": "已全部恢复",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/pause": {
+      "put": {
+        "tags": [
+          "management"
+        ],
+        "summary": "暂停全部任务",
+        "description": "暂停处于等待、下载或准备状态（`pending` / `downloading` / `preparing`）的任务。",
+        "operationId": "api_pause_all",
+        "responses": {
+          "200": {
+            "description": "已全部暂停",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/{id}": {
+      "get": {
+        "tags": [
+          "management"
+        ],
+        "summary": "获取任务详情",
+        "description": "按任务 ID 查询单个下载任务。",
+        "operationId": "api_get_task",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "任务 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "management"
+        ],
+        "summary": "删除下载任务",
+        "description": "删除任务记录，可选择同时删除已下载的文件。",
+        "operationId": "api_delete_task",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "任务 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "deleteFiles",
+            "in": "path",
+            "description": "true = 同时删除磁盘文件。默认 false（仅删记录）。",
+            "required": true,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已删除",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/{id}/continue": {
+      "put": {
+        "tags": [
+          "management"
+        ],
+        "summary": "恢复下载任务",
+        "operationId": "api_continue_task",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "任务 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已恢复",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/{id}/ignore-plugin-retry": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "使用原始链接重试",
+        "description": "忽略当前任务的插件重试流程，改用原始下载链接重新执行。",
+        "operationId": "api_ignore_plugin_retry",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "任务 ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已按原始链接重跑",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/{id}/pause": {
+      "put": {
+        "tags": [
+          "management"
+        ],
+        "summary": "暂停下载任务",
+        "operationId": "api_pause_task",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "任务 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已暂停",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/{id}/rename": {
+      "post": {
+        "tags": [
+          "management"
+        ],
+        "summary": "重命名任务文件",
+        "operationId": "api_rename_task",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "任务 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "已重命名",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "文件名非法（message 为错误码 `invalid-name`）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "业务拒绝（message 为错误码 `task-active` / `bt-unsupported` / `target-exists`）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/{id}/url": {
+      "put": {
+        "tags": [
+          "management"
+        ],
+        "summary": "更换下载地址",
+        "operationId": "api_change_task_url",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "任务 ID（UUID）",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeTaskUrlRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "已更换",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "地址非法（message 为错误码 `invalid-url` 或 thunder 解码错误原文）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "业务拒绝（message 为错误码 `task-active` / `task-completed` / `bt-unsupported` / `protocol-unsupported` / `protocol-mismatch`）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/download": {
+      "post": {
+        "tags": [
+          "takeover"
+        ],
+        "summary": "提交下载请求",
+        "description": "提交单个外部下载请求，进入下载确认流程。\n支持未设置 `application/json` Content-Type 的脚本请求。",
+        "operationId": "takeover_download",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "已受理，进入快速下载确认流程",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "载荷非法或缺少 url",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "缺少 X-FluxDown-Client 头",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/download/batch": {
+      "post": {
+        "tags": [
+          "takeover"
+        ],
+        "summary": "批量提交下载请求",
+        "description": "支持 `{\"urls\":[...]}` 与 `{\"items\":[{...}]}` 两种请求格式，\n多个请求合并为一次确认。鉴权方式与 `/download` 相同。",
+        "operationId": "takeover_download_batch",
+        "responses": {
+          "200": {
+            "description": "已受理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "载荷非法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/jsonrpc": {
+      "post": {
+        "tags": [
+          "aria2"
+        ],
+        "summary": "调用 aria2 接口",
+        "description": "提供 aria2 兼容的 JSON-RPC 调用。HTTP 状态码始终为 200，\n调用错误通过 JSON-RPC 响应的错误字段返回。",
+        "operationId": "jsonrpc",
+        "responses": {
+          "200": {
+            "description": "JSON-RPC 响应（错误在 envelope 内表达）。支持方法：aria2.addUri / aria2.getVersion / aria2.getGlobalStat / system.multicall / system.listMethods；token 可经 X-FluxDown-Token 头或 params[0]=\"token:xxx\" 传递"
+          }
+        },
+        "security": [
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/mcp": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "调用 MCP 接口",
+        "description": "通过 MCP（Model Context Protocol）供 AI 客户端查询和调用下载工具。\n\n**鉴权**：必须提供访问令牌，使用 `Authorization: Bearer <token>`\n或 `X-FluxDown-Token` 请求头，与管理 API 使用相同的鉴权规则。\n\n**响应**：带 `id` 的请求返回 HTTP 200 与 JSON-RPC 响应\n（`Content-Type: application/json`）；不带 `id` 的通知返回 HTTP 202，无响应体。",
+        "operationId": "mcp",
+        "responses": {
+          "200": {
+            "description": "JSON-RPC 响应（initialize / tools/list / tools/call / ping）"
+          },
+          "202": {
+            "description": "通知已接受（无响应体）"
+          },
+          "401": {
+            "description": "token 无效",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "服务端未配置 token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultMessage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "tokenHeader": []
+          }
+        ]
+      }
+    },
+    "/ping": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "检查服务状态",
+        "description": "返回应用名称、版本号与 `pong`；配置了 Web UI 语言时附带 `language`。\n无需鉴权，可用于连接检测和登录前的语言设置。",
+        "operationId": "ping",
+        "responses": {
+          "200": {
+            "description": "应用存活，返回 app/version/message；配置了 Web 语言时附带 language"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiInfo": {
+        "type": "object",
+        "description": "应用信息（`GET /api/v1/info` 响应）。",
+        "required": [
+          "name",
+          "version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "ArchiveMetadataDto": {
+        "type": "object",
+        "description": "插件提供的根媒体提示。只作为分类提示，不含凭据、URL 或路径。",
+        "properties": {
+          "collectionId": {
+            "type": "string",
+            "default": ""
+          },
+          "collectionTitle": {
+            "type": "string",
+            "default": ""
+          },
+          "creatorId": {
+            "type": "string",
+            "default": ""
+          },
+          "creatorName": {
+            "type": "string",
+            "default": ""
+          },
+          "mediaKind": {
+            "type": "string",
+            "default": ""
+          },
+          "platform": {
+            "type": "string",
+            "default": ""
+          },
+          "seriesId": {
+            "type": "string",
+            "default": ""
+          },
+          "seriesTitle": {
+            "type": "string",
+            "default": ""
+          }
+        }
+      },
+      "BtGuardClientRuleDto": {
+        "type": "object",
+        "description": "一条客户端名字规则（云名单下发的只读展示形态；本机规则存 `bt_guard_client_rules`，元素同形）。",
+        "required": [
+          "id",
+          "field",
+          "op",
+          "value",
+          "action",
+          "when",
+          "banMinutes"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`allow` | `throttle` | `choke` | `ban`。"
+          },
+          "banMinutes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "仅 `ban` 使用。",
+            "minimum": 0
+          },
+          "field": {
+            "type": "string",
+            "description": "`peerIdPrefix` | `clientName`。"
+          },
+          "id": {
+            "type": "string"
+          },
+          "op": {
+            "type": "string",
+            "description": "`prefix` | `contains`。"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "when": {
+            "type": "string",
+            "description": "`seeding` | `downloading` | `always`。"
+          }
+        }
+      },
+      "BtGuardCloudStatusDto": {
+        "type": "object",
+        "description": "云名单状态。",
+        "required": [
+          "sequence",
+          "updatedAt",
+          "expiresAt",
+          "entries",
+          "clientRules",
+          "stale"
+        ],
+        "properties": {
+          "attribution": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "文档要求展示的署名行（CC BY 4.0 等）。"
+          },
+          "clientRules": {
+            "type": "integer",
+            "format": "int32",
+            "description": "客户端指纹规则数。",
+            "minimum": 0
+          },
+          "entries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "云层 IP 条目数。",
+            "minimum": 0
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "文档过期时间（unix 秒）；0 = 无。"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rejectedReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "最近一份被拒绝文档的原因；成功应用后清空。"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "description": "当前已应用文档序号；0 = 无。",
+            "minimum": 0
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "文档已过期，云层停用。"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "文档应用时间（unix 秒）；0 = 无。"
+          }
+        }
+      },
+      "BtGuardCountsDto": {
+        "type": "object",
+        "description": "各层未过期条目数。",
+        "required": [
+          "allow",
+          "manual",
+          "auto",
+          "cloud",
+          "file"
+        ],
+        "properties": {
+          "allow": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "auto": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cloud": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "file": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "manual": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "BtGuardEntriesAddParams": {
+        "type": "object",
+        "description": "`daemon.bt.guard.entries.add` 参数。`action == allow` 进白名单层，其余进手动层。",
+        "required": [
+          "cidr",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "见 [`BT_GUARD_ENTRY_ACTIONS`]。"
+          },
+          "cidr": {
+            "type": "string"
+          },
+          "durationSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "有效期秒数；缺省 = 永久。"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "BtGuardEntriesListDto": {
+        "type": "object",
+        "description": "`daemon.bt.guard.entries.list` 结果。",
+        "required": [
+          "total",
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BtGuardEntryDto"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "满足过滤条件的总数（不受分页影响）。",
+            "minimum": 0
+          }
+        }
+      },
+      "BtGuardEntryDto": {
+        "type": "object",
+        "description": "一条过滤条目。",
+        "required": [
+          "id",
+          "layer",
+          "cidr",
+          "action",
+          "createdAt"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "见 [`BT_GUARD_ENTRY_ACTIONS`]。"
+          },
+          "cidr": {
+            "type": "string",
+            "description": "`1.2.3.4` / `1.2.3.0/24` / `2001:db8::/64`。"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "evidence": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "证据摘要（JSON）。"
+          },
+          "expiresAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "到期 unix 秒；缺省 = 永久。"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "layer": {
+            "type": "string",
+            "description": "见 [`BT_GUARD_LAYERS`]。"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "remainingSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "距到期的剩余秒数（服务端按当前时间折算，≥ 0）；永久缺省。"
+          },
+          "rule": {
+            "type": "string",
+            "description": "触发规则 id（见 [`BT_GUARD_RULES`]）；手动条目为 `manual`、订阅文件条目为 `file`；其余可为空。"
+          },
+          "source": {
+            "type": "string",
+            "description": "来源（`auto` / `user` / 订阅 URL / `cloud:community` 等）。"
+          }
+        }
+      },
+      "BtGuardEventDto": {
+        "type": "object",
+        "description": "事件日志一行。",
+        "required": [
+          "id",
+          "at",
+          "kind",
+          "ipGroup"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "infoHash": {
+            "type": "string",
+            "description": "种子 infohash（40 hex）；无关种子的事件为空。"
+          },
+          "ipGroup": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "事件类型：`observed` / `enforced` / `probe` / `probe_cleared` / `entry_added` /\n`entry_removed` / `cloud_applied` / `cloud_rejected` / `filter_applied`。"
+          },
+          "mode": {
+            "type": "string",
+            "description": "规则当时的模式（`observe` / `enforce`）。"
+          },
+          "rule": {
+            "type": "string"
+          }
+        }
+      },
+      "BtGuardEventsListDto": {
+        "type": "object",
+        "description": "`daemon.bt.guard.events.list` 结果（按时间降序）。",
+        "required": [
+          "total",
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BtGuardEventDto"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BtGuardFilterSourceDto": {
+        "type": "object",
+        "description": "过滤文件订阅状态。",
+        "required": [
+          "url",
+          "ok",
+          "entries",
+          "updatedAt"
+        ],
+        "properties": {
+          "entries": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "最近一次成功时间（unix 秒）；0 = 从未成功。"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "BtGuardStateDto": {
+        "type": "object",
+        "description": "`daemon.bt.guard.state` 结果。",
+        "required": [
+          "enabled",
+          "sessionActive",
+          "stats",
+          "cloud",
+          "filterSources",
+          "counts"
+        ],
+        "properties": {
+          "cloud": {
+            "$ref": "#/components/schemas/BtGuardCloudStatusDto"
+          },
+          "cloudRules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BtGuardClientRuleDto"
+            },
+            "description": "云名单下发的名字规则（按匹配顺序；云名单失效时仍列出但不生效）。"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/BtGuardCountsDto"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "`bt_guard_enabled`。"
+          },
+          "filterSources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BtGuardFilterSourceDto"
+            }
+          },
+          "sessionActive": {
+            "type": "boolean",
+            "description": "BT 会话存活（防吸血仅在会话内生效）。"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/BtGuardStatsDto"
+          }
+        }
+      },
+      "BtGuardStatsDto": {
+        "type": "object",
+        "description": "今日（本地日）统计。",
+        "required": [
+          "todayObserved",
+          "todayEnforced",
+          "todayBlockedConnections",
+          "todayRefusedBytes"
+        ],
+        "properties": {
+          "todayBlockedConnections": {
+            "type": "integer",
+            "format": "int64",
+            "description": "因封禁被拒绝的连接数。",
+            "minimum": 0
+          },
+          "todayEnforced": {
+            "type": "integer",
+            "format": "int64",
+            "description": "已执行处置数。",
+            "minimum": 0
+          },
+          "todayObserved": {
+            "type": "integer",
+            "format": "int64",
+            "description": "仅观察命中数。",
+            "minimum": 0
+          },
+          "todayRefusedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "choke / throttle 丢弃或受限的上传请求字节之和。",
+            "minimum": 0
+          }
+        }
+      },
+      "CategoryRouteDto": {
+        "type": "object",
+        "description": "分类保存目录路由：外部捕获未指定保存目录时，agent 把 `custom_categories` 中与落点\n有关的规则随 `daemon.task.create` 交给 daemon；引擎建任务时按初始名定初始目录，\n下载完成、最终文件名确定后（插件改名、按响应推断的名字、HLS 转封装后的 `.mp4`）\n再按同一规则复核并把产物移入命中分类的目录。任务组成员与 BT / eD2K 任务不参与。\n\n匹配语义（唯一事实源为 agent `category_dir.rs` 与引擎 `category_route.rs`，两端共用\n夹具 `native/engine/src/fixtures/category_route_cases.json`）：网址规则固定优先于\n扩展名 / 正则分类（不看列表位置），网址规则之间按列表顺序取首个配置了目录且命中的；\n未被网址规则认领的任务再按文件名规则取首个配置了目录且命中的普通分类；都不命中时\n取「其他」的目录。",
+        "properties": {
+          "archiveCategories": {
+            "type": "object",
+            "description": "Visible builtin category identifiers mapped to configured save directories at submission.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "otherDir": {
+            "type": "string",
+            "description": "「其他」分类的目录；空 = 不兜底。"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CategoryRuleDto"
+            },
+            "description": "可见普通分类（按 `position`），只保留会影响落点的条目。"
+          }
+        }
+      },
+      "CategoryRuleDto": {
+        "type": "object",
+        "description": "[`CategoryRouteDto`] 的单条普通分类规则。",
+        "properties": {
+          "extensions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "matchMode": {
+            "type": "string",
+            "description": "`extension` | `regex` | `url`。"
+          },
+          "regexPattern": {
+            "type": "string"
+          },
+          "saveDir": {
+            "type": "string",
+            "description": "空 = 该分类不改变落点，只用于阻止「其他」兜底。"
+          },
+          "urlPattern": {
+            "type": "string",
+            "description": "`url` 模式的通配符模式；语义与 [`CustomCategoryDto::url_pattern`] 一致。"
+          }
+        }
+      },
+      "ChangeTaskUrlRequest": {
+        "type": "object",
+        "description": "更换任务下载源地址请求体。",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "新下载地址（http(s)/ftp，或待解封装的 `thunder://` 链接）。"
+          }
+        }
+      },
+      "CreateGroupRequest": {
+        "type": "object",
+        "description": "创建多文件任务组请求（`POST /api/v1/groups`）。`items` 不可为空\n（空数组 → 400）。\n\n# Examples\n",
+        "properties": {
+          "archiveMetadata": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ArchiveMetadataDto",
+                "description": "Root metadata shared by all selected members, never per item."
+              }
+            ]
+          },
+          "categoryRoute": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CategoryRouteDto",
+                "description": "Classification routing, omitted for callers using an explicit save directory."
+              }
+            ]
+          },
+          "cookies": {
+            "type": "string"
+          },
+          "extraHeaders": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "groupName": {
+            "type": "string",
+            "description": "组名（仅用于显示，不参与目录）；全体成员共享公共目录时宿主改用该目录名。"
+          },
+          "ignoreTlsErrors": {
+            "type": "boolean",
+            "description": "忽略 HTTPS 证书错误。缺省 false（严格验证）。"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GroupItemRequest"
+            },
+            "description": "组成员清单（不可为空，见本类型文档）。"
+          },
+          "proxyUrl": {
+            "type": "string",
+            "description": "单任务代理 URL（空 = 使用全局代理）。"
+          },
+          "queueId": {
+            "type": "string",
+            "description": "命名队列 ID（空 = 默认队列）。"
+          },
+          "referrer": {
+            "type": "string"
+          },
+          "resolverPluginId": {
+            "type": "string",
+            "description": "预解析命中的插件（[`ResolvePreviewResponse::plugin_id`] 原样回传）。非空 = 成员任务\n固定绑定该插件，建组时它已不可用（禁用 / 卸载 / 无 resolver）则成员以「解析插件不可用」\nfail-closed 落库；空 = 旧客户端，引擎按预解析同一规则（仅 `multi` resolver）重新选择。"
+          },
+          "saveDir": {
+            "type": "string",
+            "description": "基础保存目录；组根 = 本目录 + 全体成员相对路径的公共目录，成员按去掉公共目录后的\n相对路径落在组根下（磁盘布局与 `rel_path` 一致）。空 = 使用全局默认保存目录。"
+          },
+          "segments": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0 = 由 segment_advisor 按文件大小动态决定。"
+          },
+          "sourceUrl": {
+            "type": "string",
+            "description": "原始分享/清单链接（组行 `source_url`，展示/复制用）。"
+          },
+          "startPaused": {
+            "type": "boolean",
+            "description": "稍后下载：true = 建组后不启动，待「启动队列」或用户手动恢复。"
+          },
+          "userAgent": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateGroupResponse": {
+        "type": "object",
+        "description": "创建任务组响应（`POST /api/v1/groups`）。只有一个条目时不建组，直接建普通任务：\n此时 `groupId` 为空、`taskId` 为新任务 ID；建组时 `taskId` 为空。",
+        "properties": {
+          "groupId": {
+            "type": "string",
+            "default": ""
+          },
+          "taskId": {
+            "type": "string",
+            "default": ""
+          }
+        }
+      },
+      "CreateTaskRequest": {
+        "type": "object",
+        "description": "创建任务请求（`POST /api/v1/tasks`）。\n\n与外部下载请求 [`DownloadRequest`] 不同：本请求**直接创建任务**，\n不经过快速下载确认弹框（管理 API 的调用方是受信任的自动化客户端）。\n\n# Examples\n",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "audioUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "音频轨 URL（「视频轨+音频轨」离散下载对语义）。\n非空 = 引擎分别下载两路后 mux 合并；空/缺省 = 普通单 URL 下载。"
+          },
+          "body": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RequestBody",
+                "description": "浏览器原始请求体（仅非 GET 时有意义）。"
+              }
+            ]
+          },
+          "checksum": {
+            "type": "string",
+            "description": "Checksum spec，格式 `algo=hexhash`（空 = 跳过校验）。"
+          },
+          "cookies": {
+            "type": "string"
+          },
+          "fileName": {
+            "type": "string",
+            "description": "空 = 从 URL / Content-Disposition 推断。"
+          },
+          "headers": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "附加 HTTP 请求头。",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "httpPassword": {
+            "type": "string",
+            "description": "HTTP Basic 认证密码（仅 `httpUser` 非空时有意义，允许为空串）。"
+          },
+          "httpUser": {
+            "type": "string",
+            "description": "HTTP Basic 认证用户名。非空时引擎生成 `Authorization: Basic` 头\n注入请求（覆盖 `headers` 中的同名头）。空 = 未提供，若该站点有\n已保存凭据则自动套用。"
+          },
+          "ignoreTlsErrors": {
+            "type": "boolean",
+            "description": "忽略 HTTPS 证书错误。缺省 false（严格验证）。"
+          },
+          "method": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "浏览器原始 HTTP method（`\"GET\"`/`\"POST\"`/…）。缺省 = GET。\nform-POST 触发的下载必须携带，否则引擎用 GET 重发会拿到错误内容。"
+          },
+          "proxyUrl": {
+            "type": "string",
+            "description": "单任务代理 URL（空 = 使用全局代理）。"
+          },
+          "queueId": {
+            "type": "string",
+            "description": "命名队列 ID（空 = 默认队列）。"
+          },
+          "referrer": {
+            "type": "string"
+          },
+          "saveDir": {
+            "type": "string",
+            "description": "空 = 使用全局默认保存目录。"
+          },
+          "saveSiteAuth": {
+            "type": "boolean",
+            "description": "为此网站保存凭据：true 且 `httpUser` 非空时按站点（host[:port]）\n持久化，供后续同站点任务自动套用。"
+          },
+          "segments": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0 = 由 segment_advisor 按文件大小动态决定。"
+          },
+          "startPaused": {
+            "type": "boolean",
+            "description": "稍后下载：true = 建任务后不启动（paused 落库），待「启动队列」\n按序恢复或用户手动恢复。缺省 false = 立即开始。"
+          },
+          "torrentB64": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "BT 种子文件字节（base64 编码，aria2 `addTorrent` 兼容入口）。\n非空时按种子任务创建，`url` 允许为空占位。"
+          },
+          "url": {
+            "type": "string"
+          },
+          "userAgent": {
+            "type": "string",
+            "description": "空 = 使用全局 User-Agent。"
+          }
+        }
+      },
+      "CreatedTask": {
+        "type": "object",
+        "description": "创建任务响应（`POST /api/v1/tasks`）。",
+        "required": [
+          "taskId"
+        ],
+        "properties": {
+          "taskId": {
+            "type": "string"
+          }
+        }
+      },
+      "DownloadRequest": {
+        "type": "object",
+        "description": "外部下载请求载荷（浏览器扩展 / 油猴脚本 / aria2 兼容层）。\n\n由宿主的「外部下载」通道消费：缓存请求事务 → 弹出快速下载确认框 →\n用户确认后创建任务。与管理 API 的 [`CreateTaskRequest`]（直接建任务、\n无确认框）语义不同。\n\n# Examples\n",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "audioUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "音频轨 URL（可选，通用「视频轨+音频轨」离散下载对语义，按 MIME\nvideo/* vs audio/* 分轨判定，非站点专用协议字段）。\n非空 = 这是一对轨道，引擎分别下载两路后用 ffmpeg mux 合并；\n空/缺省 = 普通单 URL 下载。"
+          },
+          "body": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RequestBody",
+                "description": "浏览器原始请求体（仅在非 GET 时有意义）。"
+              }
+            ]
+          },
+          "cookies": {
+            "type": "string"
+          },
+          "fileSize": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "文件大小提示（字节）。\n  - `>0` = 已知大小，跳过 probe\n  - `-1` = 大小未知但确认是下载资源（webRequest 嗅探），跳过 probe\n  - `0` / `None` = 正常 probe"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "headers": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "浏览器请求中捕获的额外 HTTP 头（如 Authorization）。\n由下载引擎在发起请求时附加到请求头中。",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "method": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "浏览器原始请求方法（\"GET\" / \"POST\" / ...）。\n缺省 = \"GET\"。POST/PUT/PATCH 类请求由 `body` 携带请求体。"
+          },
+          "mimeType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "referrer": {
+            "type": "string"
+          },
+          "saveDir": {
+            "type": "string",
+            "description": "保存目录（aria2 `dir` 选项 / 接管请求 `saveDir` 字段）。\n空 = 由宿主按分类匹配 / 默认目录决定。"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "GroupDto": {
+        "type": "object",
+        "description": "任务组信息（`GET /api/v1/groups` 响应元素）。\n\n# Examples\n",
+        "required": [
+          "groupId",
+          "name",
+          "sourceUrl",
+          "saveDir",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "description": "Unix 秒级时间戳（字符串）。"
+          },
+          "groupId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "saveDir": {
+            "type": "string",
+            "description": "组根目录（= 基础保存目录 + 成员公共目录；子任务落盘 = 本值 + 去掉公共目录后的相对路径）。"
+          },
+          "sourceUrl": {
+            "type": "string",
+            "description": "原始分享/清单链接（展示/复制用）。"
+          }
+        }
+      },
+      "GroupItemRequest": {
+        "type": "object",
+        "description": "[`CreateGroupRequest::items`] 的单个组成员条目（客户端在预览响应上\n勾选后的清单条目/规格投影）。",
+        "required": [
+          "resolverItem",
+          "fileName"
+        ],
+        "properties": {
+          "fileName": {
+            "type": "string"
+          },
+          "relPath": {
+            "type": "string",
+            "description": "相对组根目录的子路径（空 = 组根）。"
+          },
+          "resolverItem": {
+            "type": "string",
+            "description": "二段解析标识，按 `<itemId>` 或 `<itemId>@<variantId>` 拼接（见\n[`PreviewItemDto::id`]/[`PreviewVariantDto::id`]）。"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "已知大小（字节，0 = 未知）。"
+          }
+        }
+      },
+      "InstallPluginDevRequest": {
+        "type": "object",
+        "description": "安装 dev 插件请求体。",
+        "required": [
+          "dirPath"
+        ],
+        "properties": {
+          "dirPath": {
+            "type": "string"
+          }
+        }
+      },
+      "InstalledPlugin": {
+        "type": "object",
+        "description": "安装成功返回体。\n\n`missing_components` 列出插件声明权限所需、但尚未安装的基础组件\n（如 `\"ffmpeg\"`/`\"ytdlp\"`，依赖表见引擎 `plugin::dependencies`）——\n提醒式而非阻断式：安装本身已成功，客户端应提示用户前往组件设置安装依赖。",
+        "required": [
+          "identity"
+        ],
+        "properties": {
+          "identity": {
+            "type": "string"
+          },
+          "missingComponents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "LinkCodeResponse": {
+        "type": "object",
+        "description": "生成配对码的响应（`POST /api/v1/link/code`）。",
+        "required": [
+          "code",
+          "ttlSeconds"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "6 位一次性配对码。"
+          },
+          "ttlSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "有效秒数。"
+          }
+        }
+      },
+      "LinkDeviceInfo": {
+        "type": "object",
+        "description": "一台**已配对**设备的对外视图（`GET /api/v1/link/devices` 元素）。严禁透出\n`link_secret`/`identity_pub` 等敏感字段（对应引擎 `link::PeerRecord`）。",
+        "required": [
+          "fingerprint",
+          "name",
+          "online",
+          "pairedAt",
+          "lastSeenAt"
+        ],
+        "properties": {
+          "appVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "对端自报的客户端版本（经已认证链路获取）。"
+          },
+          "cloudDeviceId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "对端已登录云账号时经已认证链路自报的云设备 id。客户端仅当本机云设备名册里存在同 id\n设备时把两者合并为同一台设备展示；直连设备本身永不注册到云端、不占云端设备名额。"
+          },
+          "controllable": {
+            "type": "boolean",
+            "description": "本机可经 `/rpc` 控制该设备（本机以 `requestControl` 向它发起并完成了配对）。"
+          },
+          "customName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "本机给该设备设置的备注名（`agent.link.rename`，仅本机可见）；`name` 已是生效名\n（备注名优先，否则对端自报名）。"
+          },
+          "defaultSaveDir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "对端自报的默认下载目录（经已认证链路获取；旧版对端为 `None`）。"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "grantsControl": {
+            "type": "boolean",
+            "description": "该设备被本机授权可经 `/rpc` 完全控制本机（本机用户批准了其 `requestControl` 配对）。"
+          },
+          "lastSeenAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean",
+            "description": "并发探测得到的在线状态（见 `ApiHost::link_devices` 实现）。"
+          },
+          "pairedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pathStyle": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PathStyle",
+                "description": "对端自报的路径风格（旧版对端为 `None`，可按 `platform` 推断）。"
+              }
+            ]
+          },
+          "platform": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revoked": {
+            "type": "boolean",
+            "description": "对端已解除与本机的配对（对端经已认证链路通知）：不可再下发，只能删除或重新配对。"
+          }
+        }
+      },
+      "LinkDeviceTaskRequest": {
+        "type": "object",
+        "description": "已配对设备下发下载任务请求体（管理面，token 鉴权；区别于数据面链路 HMAC\n鉴权的 [`LinkTaskRequest`]，字段语义一致）。",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "fileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "saveDir": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "LinkDevicesResponse": {
+        "type": "object",
+        "description": "已配对设备列表响应（`GET /api/v1/link/devices`）。",
+        "required": [
+          "devices"
+        ],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkDeviceInfo"
+            }
+          }
+        }
+      },
+      "LinkDiscoveredPeer": {
+        "type": "object",
+        "description": "一台被发现、尚未配对的设备（`GET /api/v1/link/discovered` 元素 /\n`POST /api/v1/link/probe` 响应）。对应引擎 `link::DiscoveredPeer`（宿主层\n转换，`kind` → `source` 小写字符串 `\"mdns\"`/`\"manual\"`）。",
+        "required": [
+          "name",
+          "host",
+          "port",
+          "source"
+        ],
+        "properties": {
+          "appVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "对端指纹（经 `/ping` TOFU 获得；mDNS 未探测到时为 `None`）。"
+          },
+          "host": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "description": "发现途径：`\"mdns\"` | `\"manual\"`。"
+          }
+        }
+      },
+      "LinkDiscoveredResponse": {
+        "type": "object",
+        "description": "发现快照响应（`GET /api/v1/link/discovered`）。",
+        "required": [
+          "peers"
+        ],
+        "properties": {
+          "peers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkDiscoveredPeer"
+            }
+          }
+        }
+      },
+      "LinkDiscoveryRequest": {
+        "type": "object",
+        "description": "本地设备发现开关请求体（`POST /api/v1/link/discovery`）。",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`\"start\"` | `\"stop\"`。"
+          }
+        }
+      },
+      "LinkOkResponse": {
+        "type": "object",
+        "description": "通用 `{\"ok\":true}` 应答（发现开关 / 解除配对）。与 [`ResultMessage`] 的\n`{\"success\",\"message\"}` 形态不同——契约就此路由指定的字面 wire 形状。",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "LinkPairApproveRequest": {
+        "type": "object",
+        "description": "批准/拒绝一次入站配对核验（管理面版本；`session_id` 对应\n`LinkEvent{kind:\"incomingPairing\"}` / WS `linkIncomingPairing` 携带的会话 id）。",
+        "required": [
+          "sessionId",
+          "accept"
+        ],
+        "properties": {
+          "accept": {
+            "type": "boolean"
+          },
+          "sessionId": {
+            "type": "string"
+          }
+        }
+      },
+      "LinkPairBeginRequest": {
+        "type": "object",
+        "description": "发起配对请求体（`POST /api/v1/link/pair/begin`）。",
+        "required": [
+          "host",
+          "port",
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "LinkPairBeginResponse": {
+        "type": "object",
+        "description": "发起配对成功后的待确认结果（`POST /api/v1/link/pair/begin` 响应）。",
+        "required": [
+          "token",
+          "sas",
+          "peerName",
+          "peerFingerprint"
+        ],
+        "properties": {
+          "peerFingerprint": {
+            "type": "string"
+          },
+          "peerName": {
+            "type": "string"
+          },
+          "sas": {
+            "type": "string",
+            "description": "供双方肉眼核对的短认证串。"
+          },
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "LinkPairConfirmRequest": {
+        "type": "object",
+        "description": "配对 `confirm` 请求：SAS 核对后确认/拒绝。",
+        "required": [
+          "sessionId",
+          "confirm"
+        ],
+        "properties": {
+          "confirm": {
+            "type": "boolean"
+          },
+          "sessionId": {
+            "type": "string"
+          }
+        }
+      },
+      "LinkPairFinishRequest": {
+        "type": "object",
+        "description": "SAS 核对后确认/拒绝配对请求体（`POST /api/v1/link/pair/finish`）。",
+        "required": [
+          "token",
+          "accept"
+        ],
+        "properties": {
+          "accept": {
+            "type": "boolean"
+          },
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "LinkPairFinishResponse": {
+        "type": "object",
+        "description": "配对完成结果（`POST /api/v1/link/pair/finish` 响应）。`accept=false` 或\n对端拒绝时 `paired=false`，`device` 省略。",
+        "required": [
+          "paired"
+        ],
+        "properties": {
+          "device": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LinkDeviceInfo"
+              }
+            ]
+          },
+          "paired": {
+            "type": "boolean"
+          }
+        }
+      },
+      "LinkPairHelloRequest": {
+        "type": "object",
+        "description": "配对 `hello` 请求（发起方 → 响应方）。全部密钥/签名字段为 base64。\n\n配对协议版本 2：发起方在这一步只交出临时公钥与随机数的**承诺**，临时公钥本身\n要等响应方回出自己的临时值之后才在 `pair/reveal` 里揭示。",
+        "required": [
+          "code",
+          "initiatorIdPub",
+          "initiatorSig",
+          "name"
+        ],
+        "properties": {
+          "appVersion": {
+            "type": "string",
+            "description": "发起方客户端版本。"
+          },
+          "code": {
+            "type": "string",
+            "description": "一次性配对码（响应方 UI 展示、用户手输）。"
+          },
+          "initiatorAddrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "发起方自报可达候选地址（`ip:port`），供响应方存为回连候选。"
+          },
+          "initiatorCommit": {
+            "type": "string",
+            "description": "发起方临时 X25519 公钥与随机数的承诺 `sha256(eph_pub || nonce)`（base64）。"
+          },
+          "initiatorIdPub": {
+            "type": "string",
+            "description": "发起方 Ed25519 身份公钥（base64）。"
+          },
+          "initiatorSig": {
+            "type": "string",
+            "description": "发起方对 hello（码、身份公钥、承诺、自报信息）的 Ed25519 签名（base64）。"
+          },
+          "name": {
+            "type": "string",
+            "description": "发起方展示名。"
+          },
+          "platform": {
+            "type": "string",
+            "description": "发起方平台。"
+          },
+          "protocolVersion": {
+            "type": "integer",
+            "format": "int32",
+            "description": "发起方的配对协议版本。旧版发起方没有这个字段（按 0 处理），与响应方版本不一致\n一律以版本不兼容拒绝。",
+            "minimum": 0
+          },
+          "requestControl": {
+            "type": "boolean",
+            "description": "发起方请求「完全控制」本机（`/rpc`）。受签名保护（`true` 时进入 hello 签名字节与转录）；\n`false` 时省略，与旧版 hello 逐字节兼容。"
+          }
+        }
+      },
+      "LinkPairHelloResponse": {
+        "type": "object",
+        "description": "配对 `hello` 回复（响应方 → 发起方）：本次会话全新的临时公钥与随机数。不含 SAS\n与签名——响应方此刻还看不到发起方的临时公钥，两者都在 `pair/reveal` 之后才产生。",
+        "required": [
+          "protocolVersion",
+          "sessionId",
+          "responderEphPub",
+          "responderNonce",
+          "responderIdPub",
+          "name"
+        ],
+        "properties": {
+          "appVersion": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "protocolVersion": {
+            "type": "integer",
+            "format": "int32",
+            "description": "响应方的配对协议版本。",
+            "minimum": 0
+          },
+          "responderEphPub": {
+            "type": "string",
+            "description": "响应方本次会话的临时 X25519 公钥（base64）。"
+          },
+          "responderIdPub": {
+            "type": "string"
+          },
+          "responderNonce": {
+            "type": "string",
+            "description": "响应方本次会话的随机数（base64）。"
+          },
+          "sessionId": {
+            "type": "string"
+          }
+        }
+      },
+      "LinkPairRevealRequest": {
+        "type": "object",
+        "description": "配对 `reveal` 请求（发起方 → 响应方）：揭示 `hello` 里承诺过的临时公钥与随机数。",
+        "required": [
+          "sessionId",
+          "initiatorEphPub",
+          "initiatorNonce"
+        ],
+        "properties": {
+          "initiatorEphPub": {
+            "type": "string",
+            "description": "发起方临时 X25519 公钥（base64）。"
+          },
+          "initiatorNonce": {
+            "type": "string",
+            "description": "发起方随机数（base64）。"
+          },
+          "sessionId": {
+            "type": "string",
+            "description": "`pair/hello` 回复里的会话 id。"
+          }
+        }
+      },
+      "LinkPairRevealResponse": {
+        "type": "object",
+        "description": "配对 `reveal` 回复（响应方 → 发起方）：响应方对完整握手转录的 Ed25519 签名。SAS\n不上线，两端各自在本机屏幕上展示。",
+        "required": [
+          "responderSig"
+        ],
+        "properties": {
+          "responderSig": {
+            "type": "string",
+            "description": "响应方对完整转录的 Ed25519 签名（base64）。"
+          }
+        }
+      },
+      "LinkProbeRequest": {
+        "type": "object",
+        "description": "手动地址探测请求体（`POST /api/v1/link/probe`）。",
+        "required": [
+          "host",
+          "port"
+        ],
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "MarketEntryDto": {
+        "type": "object",
+        "description": "市场索引条目视图（去中心化插件市场浏览/安装）。",
+        "required": [
+          "pluginId",
+          "version",
+          "sequence",
+          "contentHash"
+        ],
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "channel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "渠道标记：公开市场条目无此字段；FluxCloud 私有目录恒为 `\"private\"`。"
+          },
+          "contentHash": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "私有条目的授权到期时间（RFC 3339）；缺省 / `null` = 永久（公开条目恒缺省）。"
+          },
+          "homepage": {
+            "type": "string"
+          },
+          "minAppVersion": {
+            "type": "string"
+          },
+          "mirrors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "networkHosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "插件桌面视图声明的网络主机（授权界面展示）。"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "manifest 声明的能力权限（如 `[\"ffmpeg\"]`，供安装前展示授权）。"
+          },
+          "pluginId": {
+            "type": "string"
+          },
+          "publishTime": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "version": {
+            "type": "string"
+          },
+          "yanked": {
+            "type": "string"
+          }
+        }
+      },
+      "MarketInstallRequest": {
+        "type": "object",
+        "description": "从市场安装请求体。",
+        "required": [
+          "pluginId"
+        ],
+        "properties": {
+          "pluginId": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "用户确认权限时看到的版本；最新可装版本与之不一致时拒绝安装（`Conflict`），\n由客户端刷新目录后重新确认。缺省 = 不钉版本。"
+          }
+        }
+      },
+      "PathStyle": {
+        "type": "string",
+        "description": "设备本地文件路径的书写风格，决定局域网直连下发时保存目录的合法形态。",
+        "enum": [
+          "windows",
+          "posix",
+          "unknown"
+        ]
+      },
+      "PluginAuthRequest": {
+        "type": "object",
+        "description": "驱动插件平台登录（二维码/账号登录）的请求。",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`begin` / `poll` / `cancel` / `logout` / `status`。"
+          },
+          "authRef": {
+            "type": "string"
+          },
+          "identity": {
+            "type": "string"
+          },
+          "input": {
+            "type": "string",
+            "description": "账号、验证码或平台登录流程需要的额外输入。"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "site": {
+            "type": "string"
+          }
+        }
+      },
+      "PluginAuthResponse": {
+        "type": "object",
+        "description": "插件平台登录交互状态。",
+        "required": [
+          "status",
+          "sessionId"
+        ],
+        "properties": {
+          "authRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "challenge": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "二维码文本、data URL 或其他挑战内容。"
+          },
+          "challengeType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending` / `success` / `error`。"
+          }
+        }
+      },
+      "PluginCommandDeclDto": {
+        "type": "object",
+        "description": "命令贡献声明。",
+        "required": [
+          "id",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "palette": {
+            "type": "boolean"
+          },
+          "taskMenu": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "PluginContributionsDto": {
+        "type": "object",
+        "description": "插件贡献点（镜像 `engine::plugin::ContributesDecl`）。",
+        "properties": {
+          "archiveRules": {
+            "type": "boolean",
+            "description": "Whether the plugin contributes signed archive classification rules."
+          },
+          "commands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginCommandDeclDto"
+            }
+          },
+          "pageScripts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginPageScriptDeclDto"
+            },
+            "description": "浏览器页面脚本声明（供授权 / 详情界面展示将在哪些网站运行脚本）。"
+          },
+          "sniffRules": {
+            "type": "boolean",
+            "description": "是否贡献浏览器扩展嗅探规则。"
+          },
+          "views": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginViewDeclDto"
+            }
+          }
+        }
+      },
+      "PluginDesktopEntryDto": {
+        "type": "object",
+        "description": "视图的桌面增强入口。",
+        "required": [
+          "entry"
+        ],
+        "properties": {
+          "entry": {
+            "type": "string",
+            "description": "包内相对路径（`.js` / `.mjs`），默认导出继承 `View` 的类。"
+          },
+          "height": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "初始窗口高度（逻辑像素，仅 `window` 视图）。"
+          },
+          "networkHosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "界面脚本可直连的网络主机（gpui-shell 网络授权只接受逐个主机名）。"
+          },
+          "width": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "初始窗口宽度（逻辑像素，仅 `window` 视图）。"
+          }
+        }
+      },
+      "PluginDto": {
+        "type": "object",
+        "description": "已安装插件视图（列表/设置表单）。",
+        "required": [
+          "identity",
+          "name",
+          "version",
+          "enabled",
+          "devMode",
+          "disabledReason",
+          "settings",
+          "settingsValues"
+        ],
+        "properties": {
+          "authSupported": {
+            "type": "boolean",
+            "description": "是否声明平台登录入口。"
+          },
+          "consentPending": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "尚未授权的权限（授权流程启用前恒为空）。"
+          },
+          "consentPendingHosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "尚未授权的网络主机（授权流程启用前恒为空）。"
+          },
+          "contributions": {
+            "$ref": "#/components/schemas/PluginContributionsDto",
+            "description": "manifest `contributes`：视图 / 命令 / 嗅探规则贡献点。"
+          },
+          "description": {
+            "type": "string"
+          },
+          "devMode": {
+            "type": "boolean"
+          },
+          "disabledReason": {
+            "type": "string",
+            "description": "`None` / `Manual` / `CircuitBreaker` / `Revoked`。"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "homepage": {
+            "type": "string"
+          },
+          "identity": {
+            "type": "string"
+          },
+          "loadDetail": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PluginFailureDetail",
+                "description": "Redacted load failure category and safe arguments; omitted for loaded plugins."
+              }
+            ]
+          },
+          "loadError": {
+            "type": "string",
+            "description": "Generic safe fallback for clients that do not understand `loadDetail`."
+          },
+          "loadStatus": {
+            "type": "string",
+            "description": "`Loaded` / `Failed`；与 `enabled` 独立，手动禁用的插件仍可能已加载。"
+          },
+          "name": {
+            "type": "string"
+          },
+          "networkHosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "全部桌面视图声明的网络主机（排序去重）。"
+          },
+          "origin": {
+            "type": "string",
+            "description": "云同步用安装来源：`market` / `private` / `local` / `dev` / `legacy`（旧版安装、来源未知）。\n只有 `market` / `private`（以及市场索引有同 identity 的 `legacy`）可跨设备同步。"
+          },
+          "packageDir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "插件包在 daemon 主机上的绝对目录（仅已加载插件有值）；本机桌面端据此读取 `desktop.entry`。"
+          },
+          "packageRevision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "插件包修订号：包代码被替换（安装 / 升级 / dev 安装 / dev 重载）后变化，只做相等比较；\n桌面端据此重新挂载桌面脚本视图。旧 daemon 不下发时为 0。",
+            "minimum": 0
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "manifest 声明的能力权限（如 `[\"ffmpeg\"]`，供 UI 展示授权徽章）。"
+          },
+          "resolverUrlConflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginResolverUrlConflictDto"
+            },
+            "description": "已安装插件列表中的 resolver URL 重叠提示。"
+          },
+          "resolverUrls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "manifest resolvers[0].match.urls（glob，语义见 url_glob_match）。"
+          },
+          "risk": {
+            "type": "string",
+            "description": "风险等级（由权限推导）：`standard` / `elevated` / `full`。"
+          },
+          "settings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingFieldDto"
+            }
+          },
+          "settingsValues": {
+            "type": "object",
+            "description": "当前设置值（key → value 字符串）。",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "source": {
+            "type": "string",
+            "description": "安装来源：空 = 公开市场 / 本机包 / 旧版安装；`\"private\"` = FluxCloud 私有商店\n（不受公开市场更新 / 撤回影响，由私有目录单独对账）。"
+          },
+          "subscriptionProviderIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "manifest 声明的订阅 provider ID，供订阅创建界面生成可选来源。"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "PluginFailureDetail": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "manifestUnreadable"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "manifestUnknownField"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "manifestJsonInvalid"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "manifestIdentityInvalid"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "manifestNameMissing"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "manifestVersionInvalid"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "manifestMinAppVersionInvalid"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "manifestUnknownPermission"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "manifestAuthPermissionMissing"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "scriptCompileFailed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "line",
+              "column",
+              "kind"
+            ],
+            "properties": {
+              "column": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "scriptCompileFailedAt"
+                ]
+              },
+              "line": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "path",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "missingFile"
+                ]
+              },
+              "path": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "loadFailed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "notDevPlugin"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Safe plugin diagnostics; clients localize the kind and interpolate only these arguments."
+      },
+      "PluginPageScriptDeclDto": {
+        "type": "object",
+        "description": "页面脚本贡献声明（镜像 manifest `contributes.pageScripts[]` 的展示字段）。",
+        "required": [
+          "id",
+          "title",
+          "matches",
+          "world"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "world": {
+            "type": "string",
+            "description": "`isolated` / `main`。"
+          }
+        }
+      },
+      "PluginResolverUrlConflictDto": {
+        "type": "object",
+        "required": [
+          "pattern",
+          "otherIdentity",
+          "otherPattern"
+        ],
+        "properties": {
+          "otherIdentity": {
+            "type": "string"
+          },
+          "otherPattern": {
+            "type": "string"
+          },
+          "pattern": {
+            "type": "string"
+          },
+          "site": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "重叠所在站点的站点键（同 `PluginSiteDefaultDto.site`），可据此设置站点默认插件；\n两侧主机都是通配或非层级 URL（`magnet:` 等）时为空，同插件重复声明恒为空。"
+          }
+        }
+      },
+      "PluginViewDeclDto": {
+        "type": "object",
+        "description": "视图贡献声明。",
+        "required": [
+          "id",
+          "title",
+          "location"
+        ],
+        "properties": {
+          "desktop": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PluginDesktopEntryDto",
+                "description": "桌面增强实现（仅 GPUI 桌面端经 gpui-shell 运行，daemon 不执行）。"
+              }
+            ]
+          },
+          "iconSvg": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "视图图标 SVG 文本（manifest `icon` 指向的包内文件，加载期读入并校验）；客户端\n只把它当单色蒙版按主题着色渲染。未声明时为 `None`，客户端用默认图标。"
+          },
+          "id": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string",
+            "description": "`activity` / `settings` / `taskDetail` / `window`。"
+          },
+          "portable": {
+            "type": "boolean",
+            "description": "是否有可移植实现（由 main 内的 `flux.ui.view` 提供）：无 `desktop` 的视图恒为 true，\n带 `desktop` 的视图仅在 manifest 显式 `portable: true` 时为 true。"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "PreviewItemDto": {
+        "type": "object",
+        "description": "[`ResolvePreviewResponse::items`] 的单个清单条目。",
+        "required": [
+          "id",
+          "name",
+          "path",
+          "size",
+          "variants"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "插件自定义标识，建组时按 `<id>` 或 `<id>@<variantId>` 拼进\n[`GroupItemRequest::resolver_item`]。"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "相对组根目录的子路径（空 = 根）。"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "已知大小（字节），未知为 0。"
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreviewVariantDto"
+            }
+          }
+        }
+      },
+      "PreviewVariantDto": {
+        "type": "object",
+        "description": "[`PreviewItemDto::variants`] 的单个规格（画质/格式）。",
+        "required": [
+          "id",
+          "label",
+          "size"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "已知大小（字节），未知为 0。"
+          }
+        }
+      },
+      "QueueDto": {
+        "type": "object",
+        "description": "命名队列信息（`GET /api/v1/queues` 响应）。\n\n# Examples\n",
+        "required": [
+          "queueId",
+          "name",
+          "speedLimitKbps",
+          "maxConcurrent",
+          "defaultSaveDir",
+          "position",
+          "defaultSegments",
+          "defaultUserAgent"
+        ],
+        "properties": {
+          "defaultSaveDir": {
+            "type": "string"
+          },
+          "defaultSegments": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "defaultUserAgent": {
+            "type": "string"
+          },
+          "isRunning": {
+            "type": "boolean",
+            "description": "队列运行状态：停止的队列不自动启动其中任务。"
+          },
+          "maxConcurrent": {
+            "type": "integer",
+            "format": "int32",
+            "description": "队列并发上限，0 = 跟随全局。"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "queueId": {
+            "type": "string"
+          },
+          "scheduleDays": {
+            "type": "integer",
+            "format": "int32",
+            "description": "定时生效星期位掩码：bit0=周一 … bit6=周日；127 = 每天。"
+          },
+          "scheduleEnabled": {
+            "type": "boolean",
+            "description": "每日定时计划是否启用。"
+          },
+          "scheduleStart": {
+            "type": "string",
+            "description": "每日定时启动时间 `HH:MM`（空 = 不定时启动）。"
+          },
+          "scheduleStop": {
+            "type": "string",
+            "description": "每日定时停止时间 `HH:MM`（空 = 不定时停止）。"
+          },
+          "speedLimitKbps": {
+            "type": "integer",
+            "format": "int64",
+            "description": "队列限速（KB/s），0 = 不限速。"
+          },
+          "uploadLimitKbps": {
+            "type": "integer",
+            "format": "int64",
+            "description": "队列上传限速（KB/s），0 = 不限速。"
+          }
+        }
+      },
+      "RenameTaskRequest": {
+        "type": "object",
+        "description": "重命名任务文件请求体。",
+        "required": [
+          "fileName"
+        ],
+        "properties": {
+          "fileName": {
+            "type": "string",
+            "description": "新文件名（不含路径分隔符；引擎侧校验非法字符与状态）。"
+          }
+        }
+      },
+      "RequestBody": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "fields",
+              "kind"
+            ],
+            "properties": {
+              "fields": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "formData"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "raw",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "urlencoded"
+                ]
+              },
+              "raw": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "bytesB64",
+              "kind"
+            ],
+            "properties": {
+              "bytesB64": {
+                "type": "string"
+              },
+              "contentType": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "raw"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "浏览器原始请求体（form POST / XHR raw body 等）。\n\n当用户在 form-submit 触发的下载中点击下载按钮时，浏览器实际发起的是\nPOST 请求并携带表单数据；扩展通过 `webRequest.onBeforeRequest` 抓到 method\n与 body 后透传到此字段。宿主端按 `kind` 重建请求体。\n\n协议字段：\n- `formData`：来自 `requestBody.formData`，宿主用 `reqwest::form()` 编码为\n  `application/x-www-form-urlencoded`\n- `urlencoded`：扩展端已序列化好的 url-encoded 字符串（直接作为 body 发送）\n- `raw`：base64 编码的二进制 body（XHR / fetch 直接发送 ArrayBuffer 的场景）"
+      },
+      "ResolvePreviewRequest": {
+        "type": "object",
+        "description": "前置预解析请求（`POST /api/v1/resolve/preview`）。只读、不建任务、\n不写库；结果见 [`ResolvePreviewResponse`]。\n\n# Examples\n",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "cookies": {
+            "type": "string"
+          },
+          "extraHeaders": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "referrer": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "userAgent": {
+            "type": "string"
+          }
+        }
+      },
+      "ResolvePreviewResponse": {
+        "type": "object",
+        "description": "[`ResolvePreviewRequest`] 的结果。`items` 为空且 `error` 为空 = 插件未\n返回清单（客户端应回退普通单任务创建对话框）；`error` 非空 = 预解析\n失败（同样回退，`error` 供 UI 提示）。",
+        "required": [
+          "name",
+          "sourceUrl"
+        ],
+        "properties": {
+          "archiveMetadata": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ArchiveMetadataDto",
+                "description": "Root-level source metadata shared by all preview items."
+              }
+            ]
+          },
+          "error": {
+            "type": "string",
+            "description": "无错误时为空。"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreviewItemDto"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "pluginId": {
+            "type": "string",
+            "description": "产出本清单的插件 identity（无清单时为空）；建组时原样填入\n[`CreateGroupRequest::resolver_plugin_id`]，保证成员任务交给同一插件二段解析。"
+          },
+          "sourceUrl": {
+            "type": "string"
+          }
+        }
+      },
+      "ResultMessage": {
+        "type": "object",
+        "description": "通用结果响应（接管端点应答 / 各端点错误响应统一格式）。",
+        "required": [
+          "success",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "success": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RssItemActionRequest": {
+        "type": "object",
+        "description": "对条目执行手动操作（`POST /api/v1/rss/{id}/items/action`）。\n\nguid 走请求体而不是路径段：真实 feed 的 guid 常常就是一整条 URL，\n塞进路径要双重编码，且被反向代理规范化后会静默改写。",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`download`（绕过规则强制下载）/ `ignore` / `readAll`（全部标记已读）。"
+          },
+          "guid": {
+            "type": "string",
+            "description": "`action = \"readAll\"` 时忽略。"
+          }
+        }
+      },
+      "RssItemDto": {
+        "type": "object",
+        "description": "订阅流中的一个条目（`GET /api/v1/rss/{id}/items`）。",
+        "required": [
+          "sourceId",
+          "guid",
+          "title",
+          "link",
+          "enclosureUrl",
+          "enclosureLength",
+          "pubDate",
+          "fetchedAt",
+          "status",
+          "taskId",
+          "episodeKey",
+          "reason"
+        ],
+        "properties": {
+          "enclosureLength": {
+            "type": "integer",
+            "format": "int64",
+            "description": "enclosure 声明大小（字节，0 = 未知）。"
+          },
+          "enclosureUrl": {
+            "type": "string",
+            "description": "enclosure 直链（空 = 回退 `link`）。"
+          },
+          "episodeKey": {
+            "type": "string",
+            "description": "智能剧集归一键（空 = 未识别）。"
+          },
+          "fetchedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "guid": {
+            "type": "string",
+            "description": "去重主键。"
+          },
+          "imageCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of available description image thumbnails.",
+            "default": 0,
+            "minimum": 0
+          },
+          "link": {
+            "type": "string"
+          },
+          "pubDate": {
+            "type": "integer",
+            "format": "int64",
+            "description": "发布时间（Unix 秒，0 = 未知）。"
+          },
+          "reason": {
+            "type": "string",
+            "description": "稳定原因码（`excluded`/`too_large`/`dup_episode`/`seed_skipped`/…；\n空 = 无）。**客户端负责本地化**。"
+          },
+          "sourceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0=新 1=已下载 2=已忽略 3=规则未命中 4=重复剧集 5=首轮历史条目。"
+          },
+          "taskId": {
+            "type": "string",
+            "description": "`status == 1` 时回链的任务 ID。"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "RssSourceDto": {
+        "type": "object",
+        "description": "一个 RSS 订阅（`GET/POST /api/v1/rss`、`PUT /api/v1/rss/{id}`）。\n\n写请求复用同一结构：全字段 `#[serde(default)]`，客户端只需给关心的字段；\n运行态字段（`lastFetchAt`/`lastError`/`failCount`/`seeded`/`unreadCount`）\n只读，写入时被引擎忽略。\n\n# Examples\n",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "autoDownload": {
+            "type": "boolean",
+            "description": "false = 收集模式（只收集条目供手动挑选）。"
+          },
+          "cookies": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "excludePattern": {
+            "type": "string"
+          },
+          "failCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "只读：连续失败次数（驱动指数退避）。"
+          },
+          "includePattern": {
+            "type": "string",
+            "description": "包含关键词（`|` = 或，空格 = 且；空 = 不过滤）。"
+          },
+          "intervalMinutes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "抓取间隔（分钟）；0 = 引擎默认 30。"
+          },
+          "lastError": {
+            "type": "string",
+            "description": "只读：上次失败原因（空 = 健康）。"
+          },
+          "lastFetchAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "只读：上次发起抓取的 Unix 秒（0 = 从未）。"
+          },
+          "lastSuccessAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "只读：上次成功抓取的 Unix 秒（0 = 从未）。"
+          },
+          "maxPerFetch": {
+            "type": "integer",
+            "format": "int32",
+            "description": "每轮最多新建任务数（1..=100）；0 = 引擎默认 20。"
+          },
+          "name": {
+            "type": "string",
+            "description": "空 = 用 feed 标题回填。"
+          },
+          "notifyOnDownload": {
+            "type": "boolean"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "providerConfig": {
+            "type": "string",
+            "description": "provider 专属配置 JSON；缺省为空。"
+          },
+          "providerId": {
+            "type": "string",
+            "description": "来源 provider 的稳定 ID；缺省为内置 RSS provider。"
+          },
+          "proxyUrl": {
+            "type": "string"
+          },
+          "queueId": {
+            "type": "string",
+            "description": "空 = 内置主队列。"
+          },
+          "saveDir": {
+            "type": "string",
+            "description": "空 = 队列目录 → 全局目录。"
+          },
+          "seeded": {
+            "type": "boolean",
+            "description": "只读：首轮抓取是否已完成。"
+          },
+          "sendReferer": {
+            "type": "boolean"
+          },
+          "sizeMaxBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "体积上限（字节，0 = 不限）。"
+          },
+          "sizeMinBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "体积下限（字节，0 = 不限）。"
+          },
+          "smartEpisode": {
+            "type": "boolean"
+          },
+          "sourceId": {
+            "type": "string"
+          },
+          "startPaused": {
+            "type": "boolean",
+            "description": "自动创建的任务以 paused 落库。"
+          },
+          "unreadCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "只读：未处理条目数（侧边栏 badge）。"
+          },
+          "url": {
+            "type": "string"
+          },
+          "useRegex": {
+            "type": "boolean"
+          },
+          "userAgent": {
+            "type": "string"
+          }
+        }
+      },
+      "RssValidateRequest": {
+        "type": "object",
+        "description": "验证一个订阅地址（`POST /api/v1/rss/validate`，只读、不落库）。",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "cookies": {
+            "type": "string"
+          },
+          "providerConfig": {
+            "type": "string",
+            "description": "provider 专属配置 JSON；缺省为空。"
+          },
+          "providerId": {
+            "type": "string",
+            "description": "订阅来源 provider；缺省/空为内置 RSS provider。"
+          },
+          "proxyUrl": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "userAgent": {
+            "type": "string"
+          }
+        }
+      },
+      "RssValidateResponse": {
+        "type": "object",
+        "description": "feed 验证结果。`error` 非空即验证失败（HTTP 状态仍是 200——这是一次\n**诊断**调用，失败原因本身就是有效载荷）。",
+        "required": [
+          "url",
+          "feedTitle",
+          "items",
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "无错误时为空。"
+          },
+          "feedTitle": {
+            "type": "string",
+            "description": "feed 标题（供回填订阅名）。"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RssItemDto"
+            },
+            "description": "最近条目预览。"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "SetPluginEnabledRequest": {
+        "type": "object",
+        "description": "设置插件启用状态请求体。",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SettingFieldDto": {
+        "type": "object",
+        "description": "声明式设置项（镜像 `engine::plugin::SettingField`，api 本地定义）。",
+        "required": [
+          "key",
+          "title",
+          "type",
+          "widget"
+        ],
+        "properties": {
+          "default": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "helperLabel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "辅助脚本按钮文案（空则用默认文案）。"
+          },
+          "helperScript": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "辅助脚本（非空时 UI 在字段旁渲染复制按钮，仅复制文本、绝不执行）。"
+          },
+          "key": {
+            "type": "string"
+          },
+          "localizations": {
+            "type": "object",
+            "description": "Per-client display text keyed by locale; technical values remain unchanged.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SettingLocalizationDto"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "max": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "min": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingOptionDto"
+            }
+          },
+          "pattern": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "sync": {
+            "type": "boolean",
+            "description": "是否随云同步上云；manifest `\"sync\": false` 或 `password` / `folder` 控件为 `false`。"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "`string` / `number` / `boolean`。"
+          },
+          "widget": {
+            "type": "string",
+            "description": "`text`/`password`/`textarea`/`select`/`toggle`/`number`/`folder`。"
+          }
+        }
+      },
+      "SettingLocalizationDto": {
+        "type": "object",
+        "description": "Optional translated labels for one setting and one locale.",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "helperLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "type": "object",
+            "description": "Existing option value → translated label.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SettingOptionDto": {
+        "type": "object",
+        "description": "select 控件选项。",
+        "required": [
+          "value",
+          "label"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "SiteAuthCredentialDto": {
+        "type": "object",
+        "description": "单站点 HTTP Basic 凭据详情；仅由受保护的定向查询返回（`GET\n/api/v1/site-auth/{site}`，须管理 token；本机 RPC `daemon.siteAuth.match`）。\n`pass` 是明文密码，不脱敏——保留是为了表单可以回填原值；只应用于编辑对话框 /\n新建下载认证框这类需要原文的场景，不要在列表/日志里回显（L-1；列表接口\n[`SiteAuthEntryDto`] 本就不含 `pass`）。",
+        "required": [
+          "site",
+          "user",
+          "pass"
+        ],
+        "properties": {
+          "pass": {
+            "type": "string"
+          },
+          "site": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        }
+      },
+      "SiteAuthEntryDto": {
+        "type": "object",
+        "description": "已保存的站点 HTTP Basic 凭据（`daemon.siteAuth.list`）；不携带密码。",
+        "required": [
+          "site",
+          "user"
+        ],
+        "properties": {
+          "site": {
+            "type": "string",
+            "description": "`host` 或 `host:port`。"
+          },
+          "user": {
+            "type": "string"
+          }
+        }
+      },
+      "SiteAuthSaveRequest": {
+        "type": "object",
+        "description": "保存单站点 HTTP Basic 凭据的请求。",
+        "required": [
+          "site",
+          "user",
+          "pass"
+        ],
+        "properties": {
+          "pass": {
+            "type": "string"
+          },
+          "site": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        }
+      },
+      "TaskDto": {
+        "type": "object",
+        "description": "任务信息（`GET /api/v1/tasks`、`GET /api/v1/tasks/{id}` 响应）。\n\n# Examples\n",
+        "required": [
+          "taskId",
+          "url",
+          "fileName",
+          "saveDir",
+          "status",
+          "downloadedBytes",
+          "totalBytes",
+          "createdAt"
+        ],
+        "properties": {
+          "autoRoute": {
+            "type": "string",
+            "description": " 任务出口「链路」标签（可追溯性）：Auto 为 `direct` /\n `direct:sampled` / `direct:pinned` / `direct:failover` /\n `proxy:cached` / `proxy:sampled` / `proxy:failover`（代理类标签带\n 候选来源后缀 `:system`/`:manual`）；站点规则为 `rule:direct` /\n `rule:system` / `rule:manual` / `rule:custom`；全局代理为 `global:direct` /\n `global:bypass` / `global:manual` / `global:system` / `global:pac`；任务级代理为\n `task:proxy` / `task:direct`；协议代理覆盖为 `protocol:direct` / `protocol:proxy`；\n BT 会话为 `bt:direct` / `bt:trackers:{manual,system}` / `bt:all:{manual,system}`\n（BT 协议代理覆盖生效时为 `protocol:proxy`）。空串 = 尚未启动过（或出口构建失败退回全局直连）。"
+          },
+          "btDownloadLimitBps": {
+            "type": "integer",
+            "format": "int64",
+            "description": "任务级 BT 下载限速（字节/秒），0 = 不限（`daemon.task.setBtLimits`）。"
+          },
+          "btFirstLastPiecesFirst": {
+            "type": "boolean",
+            "description": "BT 选片：先下载每个选中文件首尾各 1% 的块（qBittorrent「先下载首尾文件块」）。"
+          },
+          "btSequential": {
+            "type": "boolean",
+            "description": "BT 选片：按文件顺序下载（qBittorrent「按顺序下载」）。false = 最稀有优先。"
+          },
+          "btSuperSeeding": {
+            "type": "boolean",
+            "description": "超级做种（`daemon.task.setSuperSeeding`）。"
+          },
+          "checksum": {
+            "type": "string",
+            "description": "Checksum spec，格式 `algo=hexhash`（空 = 跳过校验）。"
+          },
+          "completedAt": {
+            "type": "string",
+            "description": "任务结束时间，Unix 秒级时间戳（空 = 尚未完成）。\n记录下载真正完成（status→3）的时刻，不含插件 hook 后处理耗时。"
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "Unix 秒级时间戳（字符串）。"
+          },
+          "downloadedBytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "errorMessage": {
+            "type": "string"
+          },
+          "fileHash": {
+            "type": "string",
+            "description": "落盘文件的哈希记录，格式 `algo=hexhash`（小写，`algo` ∈ [`crate::HASH_ALGORITHMS`]；\n空 = 尚未计算）。校验和校验通过、下载完成后自动计算或 `daemon.task.hash` 写入；\n重新下载时清空。只对 status=3 有意义。"
+          },
+          "fileMissing": {
+            "type": "boolean",
+            "description": "文件跟踪：completed 任务的目标文件是否已丢失（被删除/移动）。默认 false。"
+          },
+          "fileName": {
+            "type": "string"
+          },
+          "groupId": {
+            "type": "string",
+            "description": "所属任务组 ID（空 = 不属于任何组）。"
+          },
+          "ignoreTlsErrors": {
+            "type": "boolean",
+            "description": "是否显式忽略 HTTPS 证书错误。默认 false（严格验证）。"
+          },
+          "originUrl": {
+            "type": "string",
+            "description": "展示用原始来源链接（空 = 用 `url`）。`.torrent` 任务的 `url` 是\n`torrent-file://local` 哨兵，客户端「复制链接」应优先取本字段。"
+          },
+          "properties": {
+            "$ref": "#/components/schemas/TaskPropertiesDto",
+            "description": "Non-secret task overrides from the unified property editor."
+          },
+          "proxyUrl": {
+            "type": "string",
+            "description": "单任务代理 URL（空 = 使用全局代理）。"
+          },
+          "queueId": {
+            "type": "string",
+            "description": "命名队列 ID（空 = 默认队列）。"
+          },
+          "queueOrder": {
+            "type": "integer",
+            "format": "int32",
+            "description": "队列内启动顺序（0 = 未显式排序，按创建时间；>0 = 显式顺序）。"
+          },
+          "referrer": {
+            "type": "string",
+            "description": "Source page URL captured by the browser extension (empty = none)."
+          },
+          "rssSourceId": {
+            "type": "string",
+            "description": "由哪条 RSS 订阅自动创建（空 = 非 RSS 来源）。P5 任务溯源。"
+          },
+          "saveDir": {
+            "type": "string"
+          },
+          "seedInactiveTimeLimitMinutes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "任务级不活跃做种时长上限（分钟）。哨兵语义同上。"
+          },
+          "seedPostRatioLimitMilli": {
+            "type": "integer",
+            "format": "int64",
+            "description": "任务级做种后分享率上限（千分比）。哨兵语义同上。"
+          },
+          "seedRatioLimitMilli": {
+            "type": "integer",
+            "format": "int64",
+            "description": "任务级总分享率上限（千分比，1500 = 1.5）。哨兵：-2 = 跟随全局，\n-1 = 不限制，>=0 = 自定义（0 视同不限制）。"
+          },
+          "seedTimeLimitMinutes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "任务级做种时长上限（分钟）。哨兵语义同上。"
+          },
+          "seedUploadLimitBps": {
+            "type": "integer",
+            "format": "int64",
+            "description": "任务级做种上传限速（字节/秒），0 = 未设置（跟随全局）。"
+          },
+          "seedingMessage": {
+            "type": "string",
+            "description": "做种状态辅助说明（如停止原因，空 = 无）。"
+          },
+          "seedingStatus": {
+            "type": "integer",
+            "format": "int32",
+            "description": "BT 做种状态：0=无, 1=做种中, 2=达分享率, 3=达时长, 4=用户停止,\n5=任务删除, 6=会话释放, 7=不活跃停止, 8=排队等待做种槽。"
+          },
+          "seedingTimeSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "累计做种秒数（活跃做种期间累加；排队/暂停不计，非 BT 任务恒 0）。"
+          },
+          "sourceBytes": {
+            "$ref": "#/components/schemas/TaskSourceBytesDto",
+            "description": "加速来源累计字节（多 CDN / 智能代理 / 多网卡）；源站 = 已下载 − 三者之和。"
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0=pending, 1=downloading, 2=paused, 3=completed, 4=error, 5=preparing"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "totalBytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "uploadedAtCompletion": {
+            "type": "integer",
+            "format": "int64",
+            "description": "下载完成时刻的已上传字节数（做种后分享率基准，非 BT 任务恒 0）。"
+          },
+          "uploadedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "BT 已上传字节数（做种累计，非 BT 任务恒 0）。"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "TaskPropertiesDto": {
+        "type": "object",
+        "description": "Non-secret task overrides, persisted and projected with the task.",
+        "properties": {
+          "authRef": {
+            "type": "string",
+            "default": ""
+          },
+          "category": {
+            "type": "string",
+            "default": ""
+          },
+          "downloadLimitBps": {
+            "type": "integer",
+            "format": "int64",
+            "default": 0
+          },
+          "scheduledAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "One-shot start time in Unix seconds; zero disables scheduling.",
+            "default": 0
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "userAgent": {
+            "type": "string",
+            "default": ""
+          }
+        }
+      },
+      "TaskSourceBytesDto": {
+        "type": "object",
+        "description": "任务按加速来源累计的已写入字节：跨运行累加，重下 / 清盘时随进度一并复位。\n\n只记录源站主链路之外的路径；源站字节 = `downloaded_bytes` − 三者之和\n（BT / ED2K 等 P2P 协议由客户端按协议整体归入 P2P）。",
+        "properties": {
+          "cdnBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "多 CDN 钉定节点（DoH / ECS 解析出的额外源站 IP）。"
+          },
+          "nicBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "多网卡聚合挂入的额外网卡链路。"
+          },
+          "proxyBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`ProxyMode::Auto` 下经候选代理路径（系统代理或手动代理）。"
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "tokenHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-FluxDown-Token"
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "system",
+      "description": "服务状态"
+    },
+    {
+      "name": "takeover",
+      "description": "浏览器脚本下载接管"
+    },
+    {
+      "name": "aria2",
+      "description": "aria2 兼容接口"
+    },
+    {
+      "name": "mcp",
+      "description": "MCP 工具调用"
+    },
+    {
+      "name": "management",
+      "description": "下载任务与站点凭据管理"
+    },
+    {
+      "name": "groups",
+      "description": "任务组与文件预览"
+    },
+    {
+      "name": "plugins",
+      "description": "插件安装与管理"
+    },
+    {
+      "name": "rss",
+      "description": "RSS 订阅与自动下载"
+    },
+    {
+      "name": "bt",
+      "description": "BT 防吸血：状态、过滤条目与事件日志"
+    },
+    {
+      "name": "link",
+      "description": "设备发现、配对与任务传输"
+    }
+  ]
+}

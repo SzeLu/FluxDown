@@ -1,5 +1,8 @@
 [alias]
 desktop-dev = "run --quiet -p fluxdown-desktop-dev --"
+# 低资源 Linux：只编 server 需要的两个二进制，默认跳过 GPUI / 引擎之外的宿主。
+server-build = "build -p fluxdown_agent -p fluxdown_daemon --profile release-fast"
+server-dev = "build -p fluxdown_agent -p fluxdown_daemon --profile dev-fast"
 
 # debug 构建不做栈槽复用：daemon actor 的大 match（run_actor → dispatch_operation →
 # execute_operation）单次 poll 链在 macOS 上约 1.7 MiB，Linux 更大，std 默认 2 MiB 线程栈
