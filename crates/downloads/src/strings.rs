@@ -744,7 +744,6 @@ pub(crate) struct NewDownloadStrings {
     pub(crate) url_range_hint: SharedString,
     pub(crate) url_range_limit: SharedString,
     pub(crate) probe_checking: SharedString,
-    probe_found: SharedString,
     probe_size_unknown: SharedString,
     pub(crate) probe_unavailable: SharedString,
     duplicate_link: SharedString,
@@ -834,7 +833,6 @@ impl NewDownloadStrings {
             url_range_hint: shared(translator.text("urlRangeHint")),
             url_range_limit: shared(translator.text("urlRangeLimit")),
             probe_checking: shared(translator.text("newDownloadProbeChecking")),
-            probe_found: shared(translator.text("newDownloadProbeFound")),
             probe_size_unknown: shared(translator.text("newDownloadProbeSizeUnknown")),
             probe_unavailable: shared(translator.text("newDownloadProbeUnavailable")),
             duplicate_link: shared(translator.text("newDownloadDuplicateLink")),
@@ -960,18 +958,12 @@ impl NewDownloadStrings {
         SharedString::from(self.category_auto_matched.replace("{name}", name))
     }
 
-    /// `已识别：{文件名 · 大小}`；大小未知（0）时显示「大小未知」。名称为空时只显示大小。
-    pub(crate) fn format_probe_found(&self, file_name: &str, total_bytes: i64) -> SharedString {
-        let size = match u64::try_from(total_bytes) {
-            Ok(bytes) if bytes > 0 => crate::model::format_bytes(bytes),
-            _ => self.probe_size_unknown.to_string(),
-        };
-        let info = if file_name.is_empty() {
-            size
-        } else {
-            format!("{file_name} · {size}")
-        };
-        SharedString::from(self.probe_found.replace("{info}", &info))
+    /// 探测到的大小；未知（0）时显示「大小未知」。
+    pub(crate) fn format_probe_size(&self, total_bytes: i64) -> SharedString {
+        match u64::try_from(total_bytes) {
+            Ok(bytes) if bytes > 0 => SharedString::from(crate::model::format_bytes(bytes)),
+            _ => self.probe_size_unknown.clone(),
+        }
     }
 
     pub(crate) fn format_duplicate_hint(&self, name: &str, task_exists: bool) -> SharedString {

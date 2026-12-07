@@ -18,7 +18,7 @@ use fluxdown_ui_downloads::{
 };
 use fluxdown_ui_i18n::keys;
 use fluxdown_ui_shell::{AuxiliaryWindowView, auxiliary_window_options};
-use gpui::{App, AppContext as _, Global, WeakEntity, px, size};
+use gpui::{App, AppContext as _, Global, WeakEntity, WindowBounds, px, size};
 use gpui_component::{Root, WindowExt as _};
 
 use crate::{
@@ -26,9 +26,10 @@ use crate::{
     downloads_port::AgentDownloadsPort,
     lifecycle,
     session::{SessionSignal, agent_body},
-    windows::{RememberedWindow, WindowKey, WindowRegistry},
+    windows::{WindowKey, WindowRegistry},
 };
 
+/// 初始尺寸；本 fork 保留旧版表单布局（未合并上游的精简表单），沿用原窗口尺寸。
 const NEW_DOWNLOAD_WINDOW_SIZE: gpui::Size<gpui::Pixels> = size(px(640.), px(530.));
 const NEW_DOWNLOAD_WINDOW_MIN_SIZE: gpui::Size<gpui::Pixels> = size(px(560.), px(440.));
 
@@ -369,15 +370,16 @@ fn open_with(cx: &mut App, context: NewDownloadContext, captures: Vec<PendingCap
     if cfg!(windows) {
         options.kind = gpui::WindowKind::Floating;
     }
-    options.display_id = WindowRegistry::main_display_id(cx);
-    options.window_min_size = Some(NEW_DOWNLOAD_WINDOW_MIN_SIZE);
-    options.is_resizable = true;
-    WindowRegistry::restore_bounds(
-        RememberedWindow::NewDownload,
-        &mut options,
+    // 每次都在桌面正中打开（主窗口所在显示器，无主窗口时为主显示器）。
+    let (display_id, bounds) = WindowRegistry::place_centered_on_display(
         NEW_DOWNLOAD_WINDOW_SIZE,
+        Some(NEW_DOWNLOAD_WINDOW_MIN_SIZE),
         cx,
     );
+    options.display_id = display_id;
+    options.window_bounds = Some(WindowBounds::Windowed(bounds));
+    options.window_min_size = Some(NEW_DOWNLOAD_WINDOW_MIN_SIZE);
+    options.is_resizable = true;
 
     let handle =
         WindowRegistry::open_or_focus(cx, WindowKey::NewDownload, options, move |window, cx| {
@@ -413,15 +415,7 @@ fn open_with(cx: &mut App, context: NewDownloadContext, captures: Vec<PendingCap
             let window_view = cx.new(|cx| {
                 AuxiliaryWindowView::new(translator, keys::NEW_DOWNLOAD, form.into(), cx)
             });
-            let root = cx.new(|cx| Root::new(window_view, window, cx));
-            WindowRegistry::persist_bounds(
-                RememberedWindow::NewDownload,
-                client,
-                &root,
-                window,
-                cx,
-            );
-            root
+            cx.new(|cx| Root::new(window_view, window, cx))
         });
     // 菜单入口与外部捕获都是需要用户立即处理的操作：macOS 后台时也要将窗口及应用置前。
     if let Some(handle) = handle {

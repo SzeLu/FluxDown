@@ -151,7 +151,7 @@
 避免混淆——**已实现** vs **仅设计**：
 - **已实现**：多文件任务组（`multi-file-task-group-design.md`）、插件系统 + 去中心化市场（`fluxdown-plugin-marketplace-plan.md` 等）、GPUI 应用图标自定义（`app-icon-customization-design.md`，落点见 clients.md「应用图标」与 hosts-and-api.md `agent.platform.setAppIcon`）。
 - **已退役（客户端 + agent 已随云账号移除）**：多设备协作 / FluxCloud 配置同步（`multi-device-collab-design.md`）——客户端侧云同步 / 远程任务 / 设备元数据已随云账号移除；LAN 设备互联 L1（配对 / mDNS / 直连下发）在 agent 实现（协议 crate `native/link`）；L2 跨网发现 / 打洞 / 中继与 E2E 仍在设计阶段（FluxCloud 无对应端点）。
-- **仅设计（2026-12-01）**：FluxCloud 离线下载云端后端（`offline-download-cloud-design.md`）。内容包括：
+- **上游已实现、本 fork 未合并（2026-12-07）**：FluxCloud 离线下载云端后端（`offline-download-cloud-design.md`，上游 `native/offline_worker`）。本 fork 已随云账号移除该节点 worker，以下内容仅作上游口径记录：
   - 服务器池：范围可选「仅中国大陆」或「大陆 + 海外」；每区计费方式（按量 / 包月 / 混合）由管理员自由选择，不预选。规格、套餐、可用区、带宽、镜像、价格全部从阿里云 API 动态获取：ECS `DescribeAvailableResource` + `DescribeBandwidthLimitation` + `DescribePrice` + `RunInstances DryRun`；SWAS `ListPlans` / `DescribePrice`（SWAS 无库存接口，靠下单错误码标记售罄）。容量规划器只出建议，须管理员批准后执行。
   - 一键安全网络编排（plan / apply / destroy，节点只出不进、零云凭据、三层防 SSRF）。
   - 主 / 备交付域名（应用层签 URL 选域 + AliDNS 兜底切换）。

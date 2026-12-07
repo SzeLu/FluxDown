@@ -311,9 +311,14 @@ impl NewDownloadView {
         let text = match &self.probe.status {
             ProbeStatus::Idle => return None,
             ProbeStatus::Probing => self.strings.probe_checking.clone(),
-            ProbeStatus::Found(info) => self
-                .strings
-                .format_probe_found(&info.file_name, info.total_bytes),
+            ProbeStatus::Found(info) => {
+                let size = self.strings.format_probe_size(info.total_bytes);
+                if info.file_name.is_empty() {
+                    size
+                } else {
+                    SharedString::from(format!("{} · {size}", info.file_name))
+                }
+            }
             ProbeStatus::Unavailable => self.strings.probe_unavailable.clone(),
         };
         Some(field_hint(text, cx))
