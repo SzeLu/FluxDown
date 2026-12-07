@@ -233,6 +233,8 @@
 - **空分类列表不能隐藏自动分类开关**：没有配置分类目录时，空规则路由仍可授权插件归档；新建下载须继续提供「自动 / 不分类」，否则用户无法显式关闭路由。两端入口：GPUI `pages/new_download/category.rs`、Web `NewDownloadDialog.tsx`。
 - **键位上下文覆盖无上下文全局绑定时，单写 `Ctx` 会输**：gpui-fast 的 `Keymap::binding_enabled` 把无谓词绑定的深度记为整条上下文栈长度，`Ctx` 谓词只取到 `Ctx` 所在层；焦点在更深的 `Input` 里时全局绑定胜出（助手面板 cmd-n 曾照样弹新建下载）。覆盖谓词写 `Ctx || (Ctx > !Ctx)` 让面板内任意深度都按最深层匹配，再靠「同深度后装入者胜」→ `crates/app/src/shortcuts.rs::FOLLOWERS`、回归 `assistant_panel_takes_new_download_chord`。
 
+- **gpui-kit 0.12 的延后系统字体探测会覆盖 `gpui_base::Theme`，主题守护不能靠重装恢复**：`Theme::edit` 现在在 `cx.defer` 里解析 `.SystemUIFont`，成功后调 `sync_base`。FluxDown 的 `install` 恰好在 `ComponentTheme::sync_base` 之后把完整 token 写回 gpui-base（组件侧 `background` 取内容面 `surface`），这个延后回调又把投影盖回去；`background` 与 FluxDown token 永不相同，`plugin_ui` 的主题守护误判为脚本 `set_theme`，`defer(reinstall_current)` → `Theme::change` → 再排延后探测 → 死循环。表现：启动占满 UI 线程、每秒数千条 `UI font ".SystemUIFont" resolves to "Ubuntu"`、主窗口永不创建（0.6.10 / gpui-kit 0.12；0.6.9 同步解析无此问题）。守护改为 `defer(restore_projection)` 直接写回 token，不再重装 → `crates/plugin_ui/src/lib.rs::restore_theme_if_overridden`、`crates/theme/src/manager.rs::{write_base_projection,restore_projection}`，回归 `restore_projection_repairs_gpui_base_without_reinstalling`。
+
 ## Web SPA
 
 - **新建下载等处生成 UUID 不得用 `crypto.randomUUID()`，一律 `randomUuid()`**：浏览器只在安全上下文（HTTPS / localhost）暴露它，NAS / Docker 经 `http://<局域网 IP>:17800` 访问时缺失，调用即抛错；`getRandomValues` 无此限制 → `web/src/lib/uuid.ts::randomUuid`（使用方 `web/src/pages/downloads/dialogs/importRunner.ts`）。

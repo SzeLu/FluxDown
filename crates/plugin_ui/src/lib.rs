@@ -214,14 +214,18 @@ fn refresh_script_views(cx: &mut App) {
     }
 }
 
-/// 脚本改写了 `gpui_base::Theme` 的颜色（与 FluxDown 当前主题不一致）时，延后重装当前主题。
-/// 重装后两者一致，不会循环。
+/// 脚本改写了 `gpui_base::Theme` 的颜色（与 FluxDown 当前主题不一致）时，延后恢复投影。
+///
+/// 不能改走 [`fluxdown_ui_theme::reinstall_current`]：重装会经 gpui-component 的
+/// `Theme::change` 再排一次延后的系统字体探测，其 `sync_base` 又把 gpui-base token
+/// 覆盖成组件投影（`background` 映射为 `surface`），与 FluxDown token 永不相同，
+/// 守护据此再次触发重装，启动即死循环（UI 线程占满、主窗口永不创建）。
 fn restore_theme_if_overridden(cx: &mut App) {
     if !cx.has_global::<FluxThemeState>() || !cx.has_global::<gpui_base::Theme>() {
         return;
     }
     if gpui_base::Theme::global(cx).tokens.colors != active_theme(cx).tokens().colors {
-        cx.defer(fluxdown_ui_theme::reinstall_current);
+        cx.defer(fluxdown_ui_theme::restore_projection);
     }
 }
 

@@ -415,12 +415,7 @@ fn install(
     ComponentTheme::change(mode, None, cx);
     project_onto_kit(ComponentTheme::global_mut(cx), &theme);
     ComponentTheme::sync_base(cx);
-    {
-        let base_theme = gpui_base::Theme::global_mut(cx);
-        base_theme.tokens = tokens.clone();
-        // 面板分隔把手（侧栏|内容、详情面板）与其他结构线一致用 hairline。
-        base_theme.resizable.handle = Some(extended.colors.hairline);
-    }
+    write_base_projection(cx, tokens, extended.colors.hairline);
     cx.set_global(FluxThemeState {
         documents,
         appearance,
@@ -440,6 +435,48 @@ fn install(
     if let Some(window) = window {
         window.refresh();
     }
+}
+
+/// 写入 FluxDown 自有的 Base 投影：完整语义 token 与面板分隔把手。
+///
+/// `gpui_base::Theme` 的其余字段来自 gpui-component 的投影；这两项 FluxDown 有意覆盖
+/// （如组件侧的 `background` 取内容面 `surface`），必须在 `sync_base` 之后写回。
+fn write_base_projection(cx: &mut App, tokens: &SemanticThemeTokens, handle: gpui::Hsla) {
+    let base_theme = gpui_base::Theme::global_mut(cx);
+    base_theme.tokens = tokens.clone();
+    // 面板分隔把手（侧栏|内容、详情面板）与其他结构线一致用 hairline。
+    base_theme.resizable.handle = Some(handle);
+}
+
+/// 把当前 FluxDown 主题直接写回 `gpui_base::Theme`，不重装 gpui-component 主题。
+///
+/// 插件脚本经 `set_theme` 改写 gpui-base 的 token 后，主题守护用它恢复投影。不能改走
+/// [`reinstall_current`]：`ComponentTheme::change` 会再排一次延后的系统字体探测，其
+/// `sync_base` 又把 gpui-base token 覆盖成组件投影（`background` 映射为 `surface`），与
+/// FluxDown token 永不相同，守护据此再次触发重装，启动即死循环。
+pub fn restore_projection(cx: &mut App) {
+    let Some(state) = cx.try_global::<FluxThemeState>() else {
+        return;
+    };
+    if !cx.has_global::<gpui_base::Theme>() {
+        return;
+    }
+    if gpui_base::Theme::global(cx).tokens.colors == state.tokens().colors {
+        return;
+    }
+    let tokens = state.tokens().clone();
+    let handle = state.extended().colors.hairline;
+    let appearance = if state.mode().is_dark() {
+        gpui_base::ThemeAppearance::Dark
+    } else {
+        gpui_base::ThemeAppearance::Light
+    };
+    let mut base_theme = gpui_base::Theme::global(cx);
+    base_theme.appearance = appearance;
+    base_theme.tokens = tokens;
+    base_theme.resizable.handle = Some(handle);
+    cx.set_global(base_theme);
+    cx.refresh_windows();
 }
 
 /// 同时写 gpui-component 的 legacy 颜色字段与同名 `tokens` 字段（控件分别读两者）。
@@ -621,6 +658,27 @@ mod tests {
             assert_eq!(
                 gpui_base::Theme::global(cx).tokens.colors.primary,
                 active_theme(cx).tokens().colors.primary
+            );
+        });
+    }
+
+    #[test]
+    fn restore_projection_repairs_gpui_base_without_reinstalling() {
+        let mut app = app();
+        app.update(|cx| {
+            let mut overridden = gpui_base::Theme::global(cx);
+            overridden.tokens.colors.primary = gpui::red();
+            overridden.resizable.handle = None;
+            cx.set_global(overridden);
+            restore_projection(cx);
+        });
+        app.read(|cx| {
+            let theme = active_theme(cx);
+            let base = gpui_base::Theme::global(cx);
+            assert_eq!(base.tokens.colors, theme.tokens().colors);
+            assert_eq!(
+                base.resizable.handle,
+                Some(theme.extended().colors.hairline)
             );
         });
     }
