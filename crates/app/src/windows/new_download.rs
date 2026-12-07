@@ -8,14 +8,13 @@
 use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use fluxdown_protocol::{
-    AgentEvent, AgentSnapshot, CaptureResolveParams, CloudDevice, DaemonEvent, LinkDeviceInfo,
-    PendingCaptureDto, ServiceEvent, TaskDto,
+    AgentEvent, AgentSnapshot, CaptureResolveParams, DaemonEvent, PendingCaptureDto, ServiceEvent,
+    TaskDto,
 };
 use fluxdown_ui_components::toast;
 use fluxdown_ui_downloads::{
     DownloadsCommand, DownloadsPort, NewDownloadContext, NewDownloadSubmission, NewDownloadView,
-    SubmissionHooks, SubmitNotice, new_download_context_from_snapshot, new_download_targets,
-    run_submission,
+    SubmissionHooks, SubmitNotice, new_download_context_from_snapshot, run_submission,
 };
 use fluxdown_ui_i18n::keys;
 use fluxdown_ui_shell::{AuxiliaryWindowView, auxiliary_window_options};
@@ -34,7 +33,7 @@ const NEW_DOWNLOAD_WINDOW_SIZE: gpui::Size<gpui::Pixels> = size(px(640.), px(530
 const NEW_DOWNLOAD_WINDOW_MIN_SIZE: gpui::Size<gpui::Pixels> = size(px(560.), px(440.));
 
 /// 外部捕获派发状态：当前表单 + 已交给表单的事务（agent 移除前不重复追加，
-/// 关窗忽略后也不会因列表尚未刷新而重开）；另缓存设备名册，随事件推给已打开的表单。
+/// 关窗忽略后也不会因列表尚未刷新而重开）。
 #[derive(Default)]
 struct CaptureDispatch {
     form: Option<WeakEntity<NewDownloadView>>,
@@ -42,28 +41,9 @@ struct CaptureDispatch {
     /// 不带配置 / 队列 / 运行时目录），daemon 连上后需补投影一次。
     provisional: bool,
     handed: HashSet<String>,
-    cloud_devices: Vec<CloudDevice>,
-    cloud_user: Option<String>,
-    cloud_connected: bool,
-    agent_current: bool,
-    linked_devices: Vec<LinkDeviceInfo>,
 }
 
 impl Global for CaptureDispatch {}
-
-impl CaptureDispatch {
-    fn set_cloud_user(&mut self, user: Option<&str>) {
-        if self.cloud_user.as_deref() != user {
-            self.cloud_devices.clear();
-            self.cloud_connected = false;
-            self.cloud_user = user.map(str::to_owned);
-        }
-    }
-
-    fn set_cloud_connected(&mut self, connected: bool) {
-        self.cloud_connected = self.cloud_user.is_some() && connected;
-    }
-}
 
 /// 菜单 / 快捷键入口：上下文取自主窗口下载页；主窗口不存在时先重建主窗口。
 pub fn open_default(cx: &mut App) {
@@ -177,33 +157,16 @@ pub fn install_captures(cx: &mut App) {
     })
     .detach();
     let session = Desktop::global(cx).session.clone();
-    let initial = session.read(cx).agent_snapshot().map(|body| {
-        (
-            body.cloud_devices.clone(),
-            body.linked_devices.clone(),
-            body.pending_captures.clone(),
-            body.cloud_connection.state == fluxdown_protocol::CloudConnectionState::Connected,
-            body.session.as_ref().map(|session| session.user.id.clone()),
-        )
-    });
-    if let Some((cloud, linked, pending, connected, user)) = initial {
-        cache_devices(cx, &cloud, &linked, connected, user.as_deref());
+    let initial = session
+        .read(cx)
+        .agent_snapshot()
+        .map(|body| body.pending_captures.clone());
+    if let Some(pending) = initial {
         sync_captures(cx, &pending);
     }
     cx.subscribe(&session, |_, signal, cx| match signal {
         SessionSignal::Snapshot(snapshot) => {
             if let Some(body) = agent_body(snapshot) {
-                cache_devices(
-                    cx,
-                    &body.cloud_devices,
-                    &body.linked_devices,
-                    body.cloud_connection.state
-                        == fluxdown_protocol::CloudConnectionState::Connected,
-                    body.session
-                        .as_ref()
-                        .map(|session| session.user.id.as_str()),
-                );
-                sync_targets(cx);
                 sync_categories(cx, body);
                 refresh_provisional_context(cx, body);
                 sync_duplicate_hint(cx, None);
@@ -221,37 +184,8 @@ pub fn install_captures(cx: &mut App) {
                 }
                 sync_duplicate_hint(cx, None);
             }
-            ServiceEvent::Agent(AgentEvent::CloudConnectionChanged(connection)) => {
-                cx.global_mut::<CaptureDispatch>().set_cloud_connected(
-                    connection.state == fluxdown_protocol::CloudConnectionState::Connected,
-                );
-                sync_targets(cx);
-            }
             ServiceEvent::Agent(AgentEvent::PendingCapturesChanged(pending)) => {
                 sync_captures(cx, pending);
-            }
-            ServiceEvent::Agent(AgentEvent::CloudDevicesChanged(devices)) => {
-                let dispatch = cx.global_mut::<CaptureDispatch>();
-                if dispatch.cloud_user.is_some() {
-                    dispatch.cloud_devices.clone_from(devices);
-                }
-                sync_targets(cx);
-            }
-            ServiceEvent::Agent(AgentEvent::LinkedDevicesChanged(devices)) => {
-                cx.global_mut::<CaptureDispatch>()
-                    .linked_devices
-                    .clone_from(devices);
-                sync_targets(cx);
-            }
-            // 会话结束：账号设备名册随之失效（已配对设备与账号无关，保留）。
-            ServiceEvent::Agent(AgentEvent::SessionChanged(session)) => {
-                cx.global_mut::<CaptureDispatch>().set_cloud_user(
-                    session
-                        .as_ref()
-                        .as_ref()
-                        .map(|session| session.user.id.as_str()),
-                );
-                sync_targets(cx);
             }
             ServiceEvent::Agent(AgentEvent::DaemonSnapshotReplaced(_)) => {
                 sync_duplicate_hint(cx, None);
@@ -265,31 +199,10 @@ pub fn install_captures(cx: &mut App) {
         | SessionSignal::Fatal(_)
         | SessionSignal::ServiceStopped
         | SessionSignal::ServiceFailed(_) => {
-            cx.global_mut::<CaptureDispatch>().agent_current = false;
-            sync_targets(cx);
             sync_duplicate_hint(cx, None);
         }
     })
     .detach();
-}
-
-fn cache_devices(
-    cx: &mut App,
-    cloud: &[CloudDevice],
-    linked: &[LinkDeviceInfo],
-    connected: bool,
-    user: Option<&str>,
-) {
-    let dispatch = cx.global_mut::<CaptureDispatch>();
-    dispatch.set_cloud_user(user);
-    dispatch.set_cloud_connected(connected);
-    dispatch.agent_current = true;
-    dispatch.cloud_devices = if user.is_some() {
-        cloud.to_vec()
-    } else {
-        Vec::new()
-    };
-    dispatch.linked_devices = linked.to_vec();
 }
 
 /// 把快照里最新的分类列表推给已打开的新建下载表单（快捷添加网址规则以它为写回基准）。
@@ -360,31 +273,6 @@ fn sync_duplicate_hint(cx: &mut App, event: Option<&DaemonEvent>) {
             ) => form.reset_duplicate_hint(window, cx),
             Some(_) => form.refresh_duplicate_hint(window, cx),
         });
-    }) {
-        log::debug!("view or window released before lifecycle update: {error:#}");
-    }
-}
-
-/// 把最新设备名册（在线状态 / 默认目录 / 设备增减）推给已打开的新建下载表单。
-fn sync_targets(cx: &mut App) {
-    let (form, targets) = {
-        let dispatch = cx.global::<CaptureDispatch>();
-        (
-            dispatch.form.as_ref().and_then(WeakEntity::upgrade),
-            new_download_targets(
-                &dispatch.cloud_devices,
-                &dispatch.linked_devices,
-                dispatch.agent_current && dispatch.cloud_connected,
-                dispatch.agent_current,
-            ),
-        )
-    };
-    let (Some(form), Some(handle)) = (form, WindowRegistry::handle(cx, &WindowKey::NewDownload))
-    else {
-        return;
-    };
-    if let Err(error) = handle.update(cx, |_, window, cx| {
-        form.update(cx, |form, cx| form.set_targets(targets, window, cx));
     }) {
         log::debug!("view or window released before lifecycle update: {error:#}");
     }
@@ -677,7 +565,7 @@ fn submit(submission: NewDownloadSubmission, port: &Arc<AgentDownloadsPort>, cx:
 mod presence_tests {
     use fluxdown_protocol::AgentSnapshot;
 
-    use super::{CaptureDispatch, duplicate_scope_from_snapshot};
+    use super::duplicate_scope_from_snapshot;
 
     #[test]
     fn duplicate_scope_requires_a_connected_host_and_complete_task_table() {
@@ -706,22 +594,5 @@ mod presence_tests {
             duplicate_scope_from_snapshot(&snapshot).map(|(_, dir)| dir),
             Some(r"D:\下载  2026\📦")
         );
-    }
-
-    #[test]
-    fn logout_and_account_switch_invalidate_presence_before_next_roster() {
-        let mut dispatch = CaptureDispatch::default();
-        dispatch.set_cloud_user(Some("account-a"));
-        dispatch.set_cloud_connected(true);
-        assert!(dispatch.cloud_connected);
-        dispatch.set_cloud_user(None);
-        assert!(!dispatch.cloud_connected);
-        dispatch.set_cloud_connected(true);
-        assert!(!dispatch.cloud_connected);
-        dispatch.set_cloud_user(Some("account-b"));
-        assert!(!dispatch.cloud_connected);
-        dispatch.set_cloud_connected(true);
-        dispatch.set_cloud_user(Some("account-c"));
-        assert!(!dispatch.cloud_connected);
     }
 }

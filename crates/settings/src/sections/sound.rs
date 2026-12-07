@@ -1,6 +1,6 @@
 //! 提示音：五个下载事件各自的提示音（关闭 / 系统提示音 / 自定义文件）与试听。
 //!
-//! 偏好是设备本地键（不进云同步目录），由 agent 在本机播放；试听走 `agent.sound.preview`。
+//! 偏好是设备本地键（设备本地），由 agent 在本机播放；试听走 `agent.sound.preview`。
 //! 值语法与键名见 `fluxdown_protocol::sound`。
 
 use std::path::Path;

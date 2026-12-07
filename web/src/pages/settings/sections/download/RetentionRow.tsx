@@ -9,8 +9,7 @@ import {
   setDaemonNumber,
   useDaemonNumber,
   useSettingsReadOnly,
-  daemonSyncKey,
-} from '../../kit'
+  } from '../../kit'
 import { RETENTION_CUSTOM, retentionCustomTarget, retentionModeId } from './retention'
 
 const KEY = 'completed_record_retention_days'
@@ -26,7 +25,7 @@ export function RetentionRow() {
   const title = t('completedRecordRetention')
   const mode = retentionModeId(value, customFlag)
   return (
-    <SettingsRow title={title} description={optionalText(t, 'completedRecordRetentionDesc')} syncKey={daemonSyncKey(KEY)}>
+    <SettingsRow title={title} description={optionalText(t, 'completedRecordRetentionDesc')}>
       <div className="flex w-full flex-wrap items-center gap-2 desktop:w-auto desktop:justify-end">
         <DropdownField
           value={mode}

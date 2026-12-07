@@ -10,8 +10,7 @@ import {
   setDaemonNumber,
   useDaemonNumber,
   useSettingsReadOnly,
-  daemonSyncKey,
-} from '../../kit'
+  } from '../../kit'
 
 export function AutoCountRow({
   configKey,
@@ -34,7 +33,7 @@ export function AutoCountRow({
   const title = t(titleKey)
   const auto = value === 0
   return (
-    <SettingsRow title={title} description={optionalText(t, descKey)} footer={footer?.(value)} syncKey={daemonSyncKey(configKey)}>
+    <SettingsRow title={title} description={optionalText(t, descKey)} footer={footer?.(value)}>
       <div className="flex w-full flex-wrap items-center gap-2 desktop:w-auto desktop:justify-end">
         <DropdownField
           value={auto ? 'auto' : 'custom'}

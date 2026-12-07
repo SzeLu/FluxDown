@@ -31,14 +31,11 @@ use crate::{
     },
     controller::{
         CATEGORY_SAVE_DIR_HISTORY_PREF, DownloadsCommand, DownloadsPort, DownloadsResult,
-        LAST_CATEGORY_MODE_PREF, LAST_DOWNLOAD_TARGET_PREF, LAST_SAVE_DIR_PREF,
-        REMEMBER_LAST_SAVE_DIR_PREF, REMEMBER_LAST_TARGET_PREF, SAVE_DIR_HISTORY_ENABLED_PREF,
-        SAVE_DIR_HISTORY_PREF,
+        LAST_CATEGORY_MODE_PREF, LAST_SAVE_DIR_PREF, REMEMBER_LAST_SAVE_DIR_PREF,
+        SAVE_DIR_HISTORY_ENABLED_PREF, SAVE_DIR_HISTORY_PREF,
     },
     model::{
         aria2c::{FieldFill, plan_field_fill},
-        devices::{DeviceEntry, DeviceKind, DispatchTarget, other_devices, resolve_target},
-        dispatch::{RemoteDirCheck, check_remote_save_dir},
         new_download::{
             BuiltRequests, DEFAULT_HASH_ALGORITHM, DraftOptions, HASH_ALGORITHMS, MAX_THREADS,
             ProxyChoice, SubfolderError, THREAD_PRESETS, ThreadChoice, UA_PRESET_CUSTOM,
@@ -58,13 +55,9 @@ use crate::{
         url_range::UrlRangeExpansion,
     },
     strings::NewDownloadStrings,
-    submission::{
-        CapturedTask, NewDownloadSubmission, RemoteItem, RemoteSubmission, TorrentFileOptions,
-    },
+    submission::{CapturedTask, NewDownloadSubmission, TorrentFileOptions},
 };
-use fluxdown_protocol::{
-    AgentSnapshot, CloudDevice, LinkDeviceInfo, PendingCaptureDto, QueueDto, SiteAuthCredentialDto,
-};
+use fluxdown_protocol::{AgentSnapshot, PendingCaptureDto, QueueDto, SiteAuthCredentialDto};
 use fluxdown_ui_components::{
     ControlExt as _, FluxIcon, IconControlExt as _, field_error, field_hint, field_label, form,
     form_field, form_gap, form_row, input_with_action, option_group, option_row, tooltip_view,
@@ -134,11 +127,6 @@ pub struct NewDownloadContext {
     pub initial_category_mode: Option<String>,
     /// 偏好 `custom_categories` 的原始列表（快捷添加网址规则时在其上追加再整体写回）。
     pub custom_categories: Vec<fluxdown_protocol::CustomCategoryDto>,
-    /// 「下载到」候选：账号其他设备 + 已配对设备（本机始终可选，不在其中）；空 = 不显示选择器。
-    pub targets: Vec<DeviceEntry>,
-    /// 「下载到」初值：侧栏当前选中的设备 > 上次的目标（须开启 `download.remember_last_target`）>
-    /// 本机（目标已不存在则回退）。
-    pub target: DispatchTarget,
 }
 
 /// 从 agent 快照投影「新建下载」环境（无主窗口时的外部捕获确认、菜单入口共用规则）。
@@ -150,41 +138,18 @@ pub fn new_download_context_from_snapshot(snapshot: &AgentSnapshot) -> NewDownlo
         &snapshot.preferences.values,
         &snapshot.daemon.queues,
         None,
-        None,
-        new_download_targets(
-            &snapshot.cloud_devices,
-            &snapshot.linked_devices,
-            snapshot.cloud_connection.state == fluxdown_protocol::CloudConnectionState::Connected,
-            true,
-        ),
     )
-}
-
-/// 「下载到」候选设备（云账号其他设备 + 已配对设备；名册里的本机、重复 id 已剔除，同名
-/// 设备已追加短码）。
-#[must_use]
-pub fn new_download_targets(
-    cloud: &[CloudDevice],
-    linked: &[LinkDeviceInfo],
-    cloud_current: bool,
-    service_current: bool,
-) -> Vec<DeviceEntry> {
-    other_devices(cloud, linked, cloud_current, service_current)
 }
 
 /// 偏好 `remember_last_save_dir` 开启且有记录时沿用上次目录，否则用全局
 /// 默认（`default_save_dir`，空则 daemon 运行时目录）；队列优先 `selected_queue`，其次配置
 /// `default_queue_id`，最后主队列；线程数优先队列 `default_segments`，其次全局配置。
-/// 「下载到」优先侧栏当前选中的设备（`selected_device`：`local` = 本机，`all` 与已不存在的设备
-/// 不参与），其次上次目标记忆（仅偏好 `download.remember_last_target` 开启时），最后本机。
 pub(crate) fn build_new_download_context(
     config: &BTreeMap<String, String>,
     runtime_save_dir: &str,
     preferences: &BTreeMap<String, serde_json::Value>,
     queues: &[QueueDto],
     selected_queue: Option<&str>,
-    selected_device: Option<&str>,
-    targets: Vec<DeviceEntry>,
 ) -> NewDownloadContext {
     let config_str = |key: &str| config.get(key).map_or("", |value| value.trim());
     let remember = preferences
@@ -225,30 +190,6 @@ pub(crate) fn build_new_download_context(
         history_enabled.then(|| read_save_dir_history(preferences.get(SAVE_DIR_HISTORY_PREF)));
     let category_save_dir_history = history_enabled
         .then(|| read_category_save_dir_history(preferences.get(CATEGORY_SAVE_DIR_HISTORY_PREF)));
-    // 「下载到」初值：侧栏选中设备 > 上次目标记忆（仅 `download.remember_last_target` 开启时，
-    // 缺省关闭）> 本机。`link:<fp>` 已挂接到云条目时解析为该云条目；目标已不存在则回退本机。
-    let remember_target = preferences
-        .get(REMEMBER_LAST_TARGET_PREF)
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let remembered_target = || {
-        if !remember_target {
-            return None;
-        }
-        preferences
-            .get(LAST_DOWNLOAD_TARGET_PREF)
-            .and_then(serde_json::Value::as_str)
-            .and_then(DispatchTarget::from_pref)
-            .and_then(|target| resolve_target(target, &targets))
-    };
-    let target = selected_device
-        .and_then(|id| match id {
-            crate::model::SidebarSelection::LOCAL_DEVICE => Some(DispatchTarget::Local),
-            crate::model::SidebarSelection::ALL_DEVICES => None,
-            id => resolve_target(DispatchTarget::Cloud(id.to_owned()), &targets),
-        })
-        .or_else(remembered_target)
-        .unwrap_or_default();
     let categories = fluxdown_protocol::CustomCategoryDto::from_preference(
         preferences.get(fluxdown_protocol::CUSTOM_CATEGORIES_PREF_KEY),
     );
@@ -278,8 +219,6 @@ pub(crate) fn build_new_download_context(
             .map(str::to_owned),
         custom_categories: categories,
         initial_urls: Vec::new(),
-        targets,
-        target,
     }
 }
 
@@ -366,11 +305,6 @@ pub struct NewDownloadView {
     headers: Vec<HeaderRow>,
     header_seq: usize,
     picking: bool,
-    /// 「下载到」当前目标；非本机时必然存在于 `context.targets`（设备消失即回退本机）。
-    target: DispatchTarget,
-    /// 远端保存目录（与本机 `save_dir` 各自保留，来回切换目标不互相覆盖）；
-    /// 空 = 使用目标设备默认目录。
-    remote_save_dir: Entity<InputState>,
     /// 保存目录历史下拉是否展开（按下输入框展开，点外部 / 选中 / 打开目录选择器收起）。
     save_dir_menu_open: bool,
     /// 保存目录组合框上一帧的窗口坐标，用于判定外部点击是否落在输入框上。
@@ -429,25 +363,6 @@ impl NewDownloadView {
         let rename = cx
             .new(|cx| InputState::new(window, cx).placeholder(strings.rename_placeholder.clone()));
         urls.update(cx, |input, cx| input.focus(window, cx));
-        let target = if context
-            .targets
-            .iter()
-            .any(|entry| entry.target() == context.target)
-        {
-            context.target.clone()
-        } else {
-            DispatchTarget::Local
-        };
-        let remote_placeholder = context
-            .targets
-            .iter()
-            .find(|entry| entry.target() == target)
-            .map_or_else(
-                || strings.remote_dir_placeholder(None),
-                |entry| strings.remote_dir_placeholder(entry.default_save_dir.as_deref()),
-            );
-        let remote_save_dir =
-            cx.new(|cx| InputState::new(window, cx).placeholder(remote_placeholder));
 
         let category_mode = restore_category_mode(
             context.initial_category_mode.as_deref(),
@@ -502,8 +417,6 @@ impl NewDownloadView {
             headers: Vec::new(),
             header_seq: 0,
             picking: false,
-            target,
-            remote_save_dir,
             save_dir_menu_open: false,
             save_dir_bounds: Rc::default(),
             category_mode,
@@ -556,12 +469,7 @@ impl NewDownloadView {
             },
         )
         .detach();
-        for input in [
-            &self.save_dir,
-            &self.remote_save_dir,
-            &self.custom_threads,
-            &self.referrer,
-        ] {
+        for input in [&self.save_dir, &self.custom_threads, &self.referrer] {
             cx.subscribe_in(
                 input,
                 window,
@@ -662,7 +570,6 @@ impl NewDownloadView {
                 textarea.set_placeholder(placeholder.clone(), window, cx)
             });
         }
-        self.refresh_remote_placeholder(window, cx);
     }
 
     fn refresh_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -930,27 +837,6 @@ impl NewDownloadView {
             })
     }
 
-    /// 当前远端目标；本机为 `None`。
-    fn target_entry(&self) -> Option<&DeviceEntry> {
-        match &self.target {
-            DispatchTarget::Local => None,
-            target => self
-                .context
-                .targets
-                .iter()
-                .find(|entry| entry.target() == *target),
-        }
-    }
-
-    fn is_remote(&self) -> bool {
-        self.target_entry().is_some()
-    }
-
-    /// 远端保存目录输入按目标路径风格的校验。
-    fn remote_dir_check(&self, entry: &DeviceEntry, cx: &App) -> RemoteDirCheck {
-        check_remote_save_dir(&self.remote_save_dir.read(cx).value(), entry.path_style)
-    }
-
     fn can_submit(&self, cx: &App) -> bool {
         if self.picking
             || self.checking_subfolder
@@ -961,78 +847,12 @@ impl NewDownloadView {
         {
             return false;
         }
-        match self.target_entry() {
-            Some(entry) => self.remote_dir_check(entry, cx) != RemoteDirCheck::Invalid,
-            None => !self.save_dir.read(cx).value().trim().is_empty(),
-        }
-    }
-
-    fn target_label(&self, entry: &DeviceEntry) -> SharedString {
-        let status = match entry.online {
-            Some(true) => &self.strings.device_online,
-            Some(false) => &self.strings.device_offline,
-            None => &self.strings.device_presence_unknown,
-        };
-        if entry.is_standalone_link() {
-            SharedString::from(format!(
-                "{} · {} · {status}",
-                entry.label, self.strings.device_lan_tag
-            ))
-        } else {
-            SharedString::from(format!("{} · {status}", entry.label))
-        }
-    }
-
-    /// 切换「下载到」目标：远端保存目录占位随目标默认目录刷新。
-    fn set_target(&mut self, target: DispatchTarget, window: &mut Window, cx: &mut Context<Self>) {
-        if target != DispatchTarget::Local
-            && !self
-                .context
-                .targets
-                .iter()
-                .any(|entry| entry.target() == target)
-        {
-            return;
-        }
-        self.target = target;
-        self.refresh_remote_placeholder(window, cx);
-        self.sync_duplicate_hint(window, cx);
-        cx.notify();
-    }
-
-    fn refresh_remote_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = self.strings.remote_dir_placeholder(
-            self.target_entry()
-                .and_then(|entry| entry.default_save_dir.as_deref()),
-        );
-        self.remote_save_dir.update(cx, |input, cx| {
-            input.set_placeholder(placeholder, window, cx)
-        });
-    }
-
-    /// 宿主推送最新的设备名册（在线状态 / 默认目录 / 增减设备）。当前目标已消失则回退本机。
-    pub fn set_targets(
-        &mut self,
-        targets: Vec<DeviceEntry>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.context.targets == targets {
-            return;
-        }
-        self.context.targets = targets;
-        if self.target != DispatchTarget::Local && self.target_entry().is_none() {
-            self.target = DispatchTarget::Local;
-            self.sync_duplicate_hint(window, cx);
-        }
-        self.refresh_remote_placeholder(window, cx);
-        cx.notify();
+        !self.save_dir.read(cx).value().trim().is_empty()
     }
 
     /// 宿主拿到 daemon 数据后重投影的环境（冷启动由浏览器扩展唤起时，首个快照尚不带 daemon
     /// 配置 / 队列 / 运行时目录，表单按空环境打开）：队列、手动代理等候选整体替换；保存目录与
-    /// 线程数只替换仍停在旧初值的（用户已改、捕获已指定的保持不动）。「下载到」名册与目标
-    /// 由 [`Self::set_targets`] 维护，这里不动。
+    /// 线程数只替换仍停在旧初值的（用户已改、捕获已指定的保持不动）。
     pub fn refresh_context(
         &mut self,
         context: NewDownloadContext,
@@ -1242,13 +1062,6 @@ impl NewDownloadView {
         cx: &mut Context<Self>,
     ) {
         if !self.can_submit(cx) {
-            return;
-        }
-        // 远端目标没有队列 / 稍后下载：只有立即开始一条路径。
-        if let Some(entry) = self.target_entry().cloned() {
-            if !later && queue_override.is_none() {
-                self.submit_remote(&entry, window, cx);
-            }
             return;
         }
         let options = self.draft_options(later, queue_override, cx);
@@ -1515,59 +1328,8 @@ impl NewDownloadView {
         .detach();
     }
 
-    /// 下发到其他设备：每条链接一次下发，目录空 = 目标设备默认目录；已随下发处理的外部
-    /// 捕获从表单摘出（宿主忽略 agent 里对应的待确认事务）。
-    fn submit_remote(&mut self, entry: &DeviceEntry, window: &mut Window, cx: &mut Context<Self>) {
-        let save_dir = match self.remote_dir_check(entry, cx) {
-            RemoteDirCheck::Invalid => return,
-            RemoteDirCheck::UseDefault => None,
-            RemoteDirCheck::Explicit(dir) => Some(dir),
-        };
-        let single = self.entries.len() == 1;
-        let rename = self.rename_value(cx);
-        let items = self
-            .entries
-            .iter()
-            .map(|item| RemoteItem {
-                url: item.url.clone(),
-                file_name: if single && !rename.is_empty() {
-                    Some(rename.clone())
-                } else {
-                    Some(item.file_name.clone()).filter(|name| !name.is_empty())
-                },
-            })
-            .collect::<Vec<_>>();
-        let mut captures = Vec::new();
-        for item in &items {
-            if let Some(index) = self
-                .captures
-                .iter()
-                .position(|capture| capture.url == item.url)
-            {
-                captures.push(self.captures.remove(index).transaction_id);
-            }
-        }
-        // 挂接直连且在线 → 局域网直连（一次性投递），否则云端 / 独立直连按条目本身。
-        let route = entry.route();
-        (self.on_submit)(
-            NewDownloadSubmission::Remote(RemoteSubmission {
-                target: route.clone(),
-                device_label: entry.label.clone(),
-                target_offline: matches!(route, DispatchTarget::Cloud(_))
-                    && entry.online == Some(false),
-                items,
-                save_dir,
-                captures,
-            }),
-            window,
-            cx,
-        );
-        window.remove_window();
-    }
-
     fn pick_save_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 系统目录选择器只能选本机目录；远端目录靠输入。
-        if self.picking || self.is_remote() {
+        if self.picking {
             return;
         }
         self.save_dir_menu_open = false;
@@ -1895,7 +1657,7 @@ impl NewDownloadView {
             )
             .children(self.render_probe_status(cx))
             .children(self.render_duplicate_hint(cx))
-            .when(!self.captures.is_empty() && !self.is_remote(), |this| {
+            .when(!self.captures.is_empty(), |this| {
                 this.child(field_hint(self.strings.capture_context_hint.clone(), cx))
             })
             .child(
@@ -1907,9 +1669,7 @@ impl NewDownloadView {
                             .icon(FluxIcon::FolderOpen)
                             .label(self.strings.open_torrent.clone())
                             .control(cx)
-                            .disabled(
-                                self.picking || self.is_remote() || self.ranges.limit_exceeded,
-                            )
+                            .disabled(self.picking || self.ranges.limit_exceeded)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.pick_torrent_files(window, cx);
                             })),
@@ -1928,63 +1688,11 @@ impl NewDownloadView {
             )
     }
 
-    /// 「下载到」目标选择：本机 / 云设备 / 已配对设备；没有其他设备时不显示。
-    fn render_target(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.context.targets.is_empty() {
-            return None;
-        }
-        let mut options = vec![(
-            DispatchTarget::Local,
-            self.strings.this_device.clone(),
-            false,
-        )];
-        options.extend(
-            self.context
-                .targets
-                .iter()
-                .map(|entry| (entry.target(), self.target_label(entry), false)),
-        );
-        let dropdown = self.dropdown(
-            "new-download-target",
-            None,
-            self.target.clone(),
-            options,
-            |this, target, window, cx| this.set_target(target, window, cx),
-            cx,
-        );
-        let hint = match self.target_entry() {
-            None => self.strings.download_to_hint.clone(),
-            Some(entry) => {
-                let offline = match (entry.online, entry.kind) {
-                    (Some(true), _) => None,
-                    (Some(false), DeviceKind::Cloud) => Some(&self.strings.target_offline_hint),
-                    (Some(false), DeviceKind::Paired) => {
-                        Some(&self.strings.target_paired_offline_hint)
-                    }
-                    (None, _) => Some(&self.strings.device_presence_unknown),
-                };
-                match offline {
-                    Some(offline) => SharedString::from(format!(
-                        "{offline} {}",
-                        self.strings.remote_options_hint
-                    )),
-                    None => self.strings.remote_options_hint.clone(),
-                }
-            }
-        };
-        Some(form_field(
-            self.strings.download_to.clone(),
-            dropdown,
-            Some(hint),
-            cx,
-        ))
-    }
-
     fn subfolder_target(&self, cx: &App) -> Option<String> {
         let [entry] = self.entries.as_slice() else {
             return None;
         };
-        if self.is_remote() || !self.save_dir_untouched(cx) {
+        if !self.save_dir_untouched(cx) {
             return None;
         }
         let rename = self.rename_value(cx);
@@ -2000,30 +1708,6 @@ impl NewDownloadView {
     }
 
     fn render_save_dir(&self, cx: &mut Context<Self>) -> Div {
-        if let Some(entry) = self.target_entry() {
-            let invalid = self.remote_dir_check(entry, cx) == RemoteDirCheck::Invalid;
-            let field = form_field(
-                self.strings.save_dir.clone(),
-                input_with_action(
-                    Input::new(&self.remote_save_dir).control(cx).w_full(),
-                    Button::new("new-download-browse")
-                        .outline()
-                        .icon(FluxIcon::FolderOpen)
-                        .label(self.strings.browse.clone())
-                        .control(cx)
-                        .disabled(true),
-                    cx,
-                ),
-                (!invalid).then(|| self.strings.remote_dir_hint.clone()),
-                cx,
-            );
-            return field.when(invalid, |this| {
-                this.child(field_error(
-                    self.strings.path_invalid_text(entry.path_style),
-                    cx,
-                ))
-            });
-        }
         form_field(
             self.strings.save_dir.clone(),
             input_with_action(
@@ -2235,9 +1919,9 @@ impl NewDownloadView {
         ))
     }
 
-    /// 线程数独占一行；全磁力 / 下发时隐藏（分段数只对本机下载有意义）。线程数过高时下方展开风险提示。
+    /// 线程数独占一行；全磁力时隐藏（分段数只对 HTTP 下载有意义）。线程数过高时下方展开风险提示。
     fn render_threads_row(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.all_magnet() || self.is_remote() {
+        if self.all_magnet() {
             return None;
         }
         let risk = threads_risk_callout(
@@ -2590,11 +2274,10 @@ impl NewDownloadView {
             .pt(tokens.spacing.xs)
             .pb(tokens.spacing.lg)
             .child(self.render_urls(cx))
-            .children(self.render_target(cx))
             .child(self.render_save_dir(cx))
             .children(self.render_rename(cx))
             .children(self.render_threads_row(cx))
-            .children((!self.is_remote()).then(|| self.render_advanced(cx)))
+            .child(self.render_advanced(cx))
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> Div {
@@ -2646,53 +2329,38 @@ impl NewDownloadView {
                     .control(cx)
                     .on_click(|_, window, _| window.remove_window()),
             )
-            .children(if self.is_remote() {
-                // 下发只有「立即开始」：没有队列，也没有稍后下载。
-                vec![
-                    Button::new("new-download-start-remote")
-                        .primary()
-                        .label(self.strings.format_start(self.entries.len()))
-                        .control(cx)
-                        .disabled(!enabled)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.submit(false, None, window, cx);
-                        }))
-                        .into_any_element(),
-                ]
-            } else {
-                vec![
-                    DropdownButton::new("new-download-later")
-                        .outline()
-                        .with_size(split_size)
-                        .disabled(!enabled)
-                        .button(
-                            Button::new("new-download-later-main")
-                                .label(self.strings.download_later.clone())
-                                .control(cx)
-                                .tooltip(self.strings.format_later_tooltip(&later_queue))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.submit(true, None, window, cx);
-                                })),
-                        )
-                        .dropdown_menu_with_anchor(Anchor::TopRight, self.queue_menu(true, cx))
-                        .into_any_element(),
-                    DropdownButton::new("new-download-start")
-                        .primary()
-                        .with_size(split_size)
-                        .disabled(!enabled)
-                        .button(
-                            Button::new("new-download-start-main")
-                                .label(self.strings.format_start(self.entries.len()))
-                                .control(cx)
-                                .tooltip(self.strings.format_start_tooltip(&start_queue))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.submit(false, None, window, cx);
-                                })),
-                        )
-                        .dropdown_menu_with_anchor(Anchor::TopRight, self.queue_menu(false, cx))
-                        .into_any_element(),
-                ]
-            })
+            .children(vec![
+                DropdownButton::new("new-download-later")
+                    .outline()
+                    .with_size(split_size)
+                    .disabled(!enabled)
+                    .button(
+                        Button::new("new-download-later-main")
+                            .label(self.strings.download_later.clone())
+                            .control(cx)
+                            .tooltip(self.strings.format_later_tooltip(&later_queue))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.submit(true, None, window, cx);
+                            })),
+                    )
+                    .dropdown_menu_with_anchor(Anchor::TopRight, self.queue_menu(true, cx))
+                    .into_any_element(),
+                DropdownButton::new("new-download-start")
+                    .primary()
+                    .with_size(split_size)
+                    .disabled(!enabled)
+                    .button(
+                        Button::new("new-download-start-main")
+                            .label(self.strings.format_start(self.entries.len()))
+                            .control(cx)
+                            .tooltip(self.strings.format_start_tooltip(&start_queue))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.submit(false, None, window, cx);
+                            })),
+                    )
+                    .dropdown_menu_with_anchor(Anchor::TopRight, self.queue_menu(false, cx))
+                    .into_any_element(),
+            ])
     }
 }
 
@@ -2730,137 +2398,4 @@ fn has_extension(path: &std::path::Path, extensions: &[&str]) -> bool {
                 .iter()
                 .any(|candidate| extension.eq_ignore_ascii_case(candidate))
         })
-}
-
-#[cfg(test)]
-mod context_tests {
-    use std::collections::BTreeMap;
-
-    use serde_json::json;
-
-    use super::*;
-    use crate::model::devices::DeviceKind;
-
-    fn device(id: &str) -> DeviceEntry {
-        DeviceEntry {
-            id: id.to_owned(),
-            kind: DeviceKind::Cloud,
-            link_fingerprint: None,
-            link_online: None,
-            label: id.to_owned(),
-            online: Some(true),
-            default_save_dir: None,
-            path_style: None,
-        }
-    }
-
-    /// `last` = 上次目标记忆；`remember` = 记忆开关（`None` = 未设置）；`selected` = 侧栏选中设备。
-    fn target_for(
-        last: Option<&str>,
-        remember: Option<bool>,
-        selected: Option<&str>,
-        targets: Vec<DeviceEntry>,
-    ) -> DispatchTarget {
-        let mut preferences = BTreeMap::new();
-        if let Some(last) = last {
-            preferences.insert(LAST_DOWNLOAD_TARGET_PREF.to_owned(), json!(last));
-        }
-        if let Some(remember) = remember {
-            preferences.insert(REMEMBER_LAST_TARGET_PREF.to_owned(), json!(remember));
-        }
-        build_new_download_context(
-            &BTreeMap::new(),
-            "/data",
-            &preferences,
-            &[],
-            None,
-            selected,
-            targets,
-        )
-        .target
-    }
-
-    fn cloud(id: &str) -> DispatchTarget {
-        DispatchTarget::Cloud(id.to_owned())
-    }
-
-    #[test]
-    fn last_target_ignored_unless_remember_enabled() {
-        for remember in [None, Some(false)] {
-            assert_eq!(
-                target_for(Some("cloud:phone"), remember, None, vec![device("phone")]),
-                DispatchTarget::Local
-            );
-        }
-    }
-
-    #[test]
-    fn last_target_restored_when_remember_enabled() {
-        assert_eq!(
-            target_for(Some("cloud:phone"), Some(true), None, vec![device("phone")]),
-            cloud("phone")
-        );
-        // 记录的设备已不在候选里：回退本机。
-        assert_eq!(
-            target_for(
-                Some("cloud:phone"),
-                Some(true),
-                None,
-                vec![device("tablet")]
-            ),
-            DispatchTarget::Local
-        );
-    }
-
-    #[test]
-    fn sidebar_device_overrides_remembered_target_regardless_of_switch() {
-        for remember in [None, Some(false), Some(true)] {
-            let targets = vec![device("dev-a"), device("dev-b")];
-            assert_eq!(
-                target_for(Some("cloud:dev-a"), remember, Some("dev-b"), targets),
-                cloud("dev-b")
-            );
-        }
-    }
-
-    #[test]
-    fn sidebar_local_overrides_remembered_remote_target() {
-        assert_eq!(
-            target_for(
-                Some("cloud:dev-a"),
-                Some(true),
-                Some(crate::model::SidebarSelection::LOCAL_DEVICE),
-                vec![device("dev-a")]
-            ),
-            DispatchTarget::Local
-        );
-    }
-
-    #[test]
-    fn sidebar_all_or_missing_device_falls_back_to_gated_memory() {
-        for selected in [crate::model::SidebarSelection::ALL_DEVICES, "gone"] {
-            assert_eq!(
-                target_for(
-                    Some("cloud:dev-a"),
-                    Some(true),
-                    Some(selected),
-                    vec![device("dev-a")]
-                ),
-                cloud("dev-a")
-            );
-            assert_eq!(
-                target_for(
-                    Some("cloud:dev-a"),
-                    None,
-                    Some(selected),
-                    vec![device("dev-a")]
-                ),
-                DispatchTarget::Local
-            );
-            assert_eq!(
-                target_for(None, Some(true), Some(selected), vec![device("dev-a")]),
-                DispatchTarget::Local
-            );
-        }
-    }
 }

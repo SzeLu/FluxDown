@@ -489,12 +489,12 @@ export function NewDownloadDialog({ session }: { session: NewDownloadSession }) 
         if (nextByCategory) values[CATEGORY_SAVE_DIR_HISTORY_PREF] = nextByCategory
       }
     }
-    void rpc.agent.preferences.patch({ values, sync: false }).catch(() => undefined)
+    void rpc.agent.preferences.patch({ values }).catch(() => undefined)
   }
 
   /** 本机提交未被取消后记录分类模式（与 GPUI `run_submission` 同时机）；取消表单 / 下发到其它设备不记。 */
   const rememberCategoryMode = () => {
-    void rpc.agent.preferences.patch({ values: { [LAST_CATEGORY_MODE_PREF]: categoryModePreference(categoryMode) }, sync: false }).catch(() => undefined)
+    void rpc.agent.preferences.patch({ values: { [LAST_CATEGORY_MODE_PREF]: categoryModePreference(categoryMode) } }).catch(() => undefined)
   }
 
   // Retry entries are already resolved: a command or captured URL with brackets must stay literal.

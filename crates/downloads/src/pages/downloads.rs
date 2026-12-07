@@ -141,12 +141,6 @@ pub struct DownloadHostActions {
     pub open_task_window: Option<IdOpener>,
     pub open_group_window: Option<IdOpener>,
     pub open_queue_manager: Option<PlainOpener>,
-    /// 侧栏「设备」区标题上的「添加设备」入口；`None` 时不显示按钮。
-    pub open_add_device: Option<PlainOpener>,
-    /// 侧栏独立直连设备右键「重命名」：参数为设备指纹。
-    pub rename_linked_device: Option<IdOpener>,
-    /// 侧栏独立直连设备右键「解除配对」（含确认）：参数为设备指纹。
-    pub unpair_linked_device: Option<IdOpener>,
     /// 任务表「待确认」角标点击：打开 / 置前聚合的「文件已存在」窗口。
     pub open_file_conflicts: Option<PlainOpener>,
     /// `Some(id)` 编辑现有分类，`None` 新建。
@@ -584,18 +578,12 @@ impl DownloadView {
             SidebarSelection::Queue(queue_id) => Some(queue_id.as_str()),
             _ => None,
         };
-        let selected_device = match &self.selected_item {
-            SidebarSelection::Device(id) => Some(id.as_str()),
-            _ => None,
-        };
         build_new_download_context(
             controller.config(),
             &controller.runtime_stats().save_dir,
             controller.preferences(),
             controller.queues(),
             selected_queue,
-            selected_device,
-            controller.other_devices(),
         )
     }
 
@@ -616,21 +604,6 @@ impl DownloadView {
 
     pub(crate) fn open_new_download(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_new_download_with(Vec::new(), window, cx);
-    }
-
-    /// 侧栏独立直连设备：打开「新建下载」并把「下载到」预选为该设备。
-    pub(crate) fn open_new_download_to(
-        &self,
-        target: crate::model::devices::DispatchTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(opener) = self.host.open_new_download.clone() else {
-            return;
-        };
-        let mut context = self.new_download_context();
-        context.target = target;
-        opener(context, window, cx);
     }
 
     /// 按表单提交创建任务 / 确认外部捕获 / 下发到其他设备；对话框确认后由宿主调用。
@@ -1032,9 +1005,6 @@ impl DownloadView {
                         fluxdown_protocol::DaemonEvent::QueuesChanged(_)
                             | fluxdown_protocol::DaemonEvent::SnapshotReplaced(_)
                     ) | fluxdown_protocol::AgentEvent::DaemonSnapshotReplaced(_)
-                        | fluxdown_protocol::AgentEvent::CloudDevicesChanged(_)
-                        | fluxdown_protocol::AgentEvent::LinkedDevicesChanged(_)
-                        | fluxdown_protocol::AgentEvent::SessionChanged(_)
                         | fluxdown_protocol::AgentEvent::PreferencesChanged(_)
                 )
             ) {
@@ -1046,8 +1016,7 @@ impl DownloadView {
         }
     }
 
-    /// 队列删除 / 设备消失（登出、被移除、解除配对）/ daemon 快照更替后，不能继续筛选
-    /// 已不存在的队列或设备。
+    /// 队列删除 / daemon 快照更替后，不能继续筛选已不存在的队列。
     fn reconcile_sidebar_selection(&mut self) {
         match &self.selected_item {
             SidebarSelection::Queue(queue_id)
@@ -1070,17 +1039,6 @@ impl DownloadView {
                     .any(|rule| rule.dto.id == *category) =>
             {
                 self.selected_item = SidebarSelection::Download(DownloadFilter::status(*status));
-            }
-            SidebarSelection::Device(id)
-                if id != SidebarSelection::LOCAL_DEVICE
-                    && id != SidebarSelection::ALL_DEVICES
-                    && !self
-                        .controller
-                        .other_devices()
-                        .iter()
-                        .any(|device| !device.is_standalone_link() && device.id == *id) =>
-            {
-                self.selected_item = SidebarSelection::Download(DownloadFilter::ALL);
             }
             _ => {}
         }
@@ -1153,14 +1111,6 @@ impl DownloadView {
             .iter()
             .map(|group| (group.group_id.clone(), GroupMeta::from_dto(group)))
             .collect();
-        let mut devices = HashMap::new();
-        let mut device_roots = HashMap::new();
-        for device in self.controller.other_devices() {
-            if let Some(root) = device.default_save_dir {
-                device_roots.insert(device.id.clone(), root);
-            }
-            devices.insert(device.id, device.label);
-        }
         let configured_root = self.controller.config_str("default_save_dir");
         let default_root = if configured_root.is_empty() {
             self.controller.runtime_stats().save_dir.clone()
@@ -1175,8 +1125,7 @@ impl DownloadView {
             let delegate = table.delegate_mut();
             delegate.set_queue_names(queues);
             delegate.set_groups(groups);
-            delegate.set_device_names(devices);
-            delegate.set_directory_context(default_root, device_roots);
+            delegate.set_directory_context(default_root);
             delegate.set_categories(categories);
         });
     }

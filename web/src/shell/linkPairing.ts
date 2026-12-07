@@ -1,6 +1,6 @@
 // 局域网配对的纯规则：发现结果 → 地址、配对码归一化、已配对过滤。
 
-import type { LinkDeviceInfo, LinkDiscoveredPeer } from '../../../../lib/rpc'
+import type { LinkDeviceInfo, LinkDiscoveredPeer } from '../lib/rpc'
 
 export const PAIRING_CODE_LENGTH = 6
 
@@ -33,7 +33,7 @@ export function unpairedPeers(
   return peers.filter((peer) => !peer.fingerprint || !known.has(peer.fingerprint))
 }
 
-/** 本机码续期的最小间隔（与移动端 `MIN_REFRESH_DELAY_MS` 一致）：时钟偏差时避免续码风暴。 */
+/** 本机码续期的最小间隔：时钟偏差时避免续码风暴。 */
 export const MIN_RENEW_DELAY_MS = 3000
 
 /**

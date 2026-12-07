@@ -5,8 +5,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useT } from '../i18n'
 import { rpc, useAgent, useServiceEvents } from '../lib/rpc'
 import type { EventFrame, LinkDeviceInfo, LinkPairingRequestDto } from '../lib/rpc'
-import { linkErrorKey } from '../pages/settings/sections/link/errorText'
-import { localDeadlineMs, secondsUntil } from '../pages/settings/sections/link/pairing'
+import { linkErrorKey } from './linkError'
+import { localDeadlineMs, secondsUntil } from './linkPairing'
 import { Button, Dialog, DialogFooter, FieldHint, toast } from '../ui'
 
 const NO_REQUESTS: readonly LinkPairingRequestDto[] = []

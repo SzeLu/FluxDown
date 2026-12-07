@@ -25,29 +25,28 @@ import {
   superSeedingTargets,
   taskLimitsParams,
 } from './taskEdit'
-import type { TaskState, TaskSource } from './task'
+import type { TaskState } from './task'
 
-function facts(state: TaskState, over: { source?: TaskSource; url?: string; protocol?: 'http' | 'bt' | 'ed2k' | 'ftp' | 'hls' } = {}) {
-  return { source: over.source ?? 'local', state, url: over.url ?? 'https://example.com/a.bin', protocol: over.protocol ?? 'http' } as const
+function facts(state: TaskState, over: { url?: string; protocol?: 'http' | 'bt' | 'ed2k' | 'ftp' | 'hls' } = {}) {
+  return { state, url: over.url ?? 'https://example.com/a.bin', protocol: over.protocol ?? 'http' } as const
 }
 
 describe('重命名可用性', () => {
-  const named = (state: TaskState, over: { source?: TaskSource; url?: string; preparing?: boolean } = {}) => ({
+  const named = (state: TaskState, over: { url?: string; preparing?: boolean } = {}) => ({
     ...facts(state, over),
     preparing: over.preparing ?? false,
   })
 
-  test('非活跃的本地 HTTP / eD2K 任务可用（含已完成）', () => {
+  test('非活跃的 HTTP / eD2K 任务可用（含已完成）', () => {
     for (const state of ['pending', 'paused', 'failed', 'completed'] as const) {
       expect(canRename(named(state))).toBe(true)
       expect(canRename(named(state, { url: 'ed2k://|file|a.iso|1|h|/' }))).toBe(true)
     }
   })
 
-  test('下载中 / 准备中 / 远程 / BT 不可（引擎 task-active / bt-unsupported）', () => {
+  test('下载中 / 准备中 / BT 不可（引擎 task-active / bt-unsupported）', () => {
     expect(canRename(named('downloading'))).toBe(false)
     expect(canRename(named('pending', { preparing: true }))).toBe(false)
-    expect(canRename(named('paused', { source: 'remote' }))).toBe(false)
     for (const url of ['magnet:?xt=urn:btih:abc', 'MAGNET:?xt=urn:btih:abc', 'torrent-file://local']) {
       for (const state of ['paused', 'completed'] as const) expect(canRename(named(state, { url }))).toBe(false)
     }
@@ -60,8 +59,7 @@ describe('更换链接可用性', () => {
     for (const state of ['downloading', 'completed'] as const) expect(canChangeUrl(facts(state))).toBe(false)
   })
 
-  test('远程任务与非 http(s)/ftp 源不可用', () => {
-    expect(canChangeUrl(facts('paused', { source: 'remote' }))).toBe(false)
+  test('非 http(s)/ftp 源不可用', () => {
     for (const url of ['magnet:?xt=urn:btih:abc', 'torrent-file://local', 'ed2k://|file|a|1|h|/', 'sftp://a/b', '']) {
       expect(canChangeUrl(facts('paused', { url }))).toBe(false)
     }
@@ -80,7 +78,6 @@ describe('任务代理编辑可用性', () => {
       expect(canEditTaskProxy(facts(state, { protocol: 'ftp', url: 'ftp://files.example/a' }))).toBe(true)
     }
     expect(canEditTaskProxy(facts('completed'))).toBe(false)
-    expect(canEditTaskProxy(facts('paused', { source: 'remote' }))).toBe(false)
     expect(canEditTaskProxy(facts('paused', { protocol: 'bt', url: 'https://example.com/file' }))).toBe(false)
     expect(canEditTaskProxy(facts('paused', { protocol: 'ed2k', url: 'https://example.com/file' }))).toBe(false)
     expect(canEditTaskProxy(facts('paused', { url: 'magnet:?xt=urn:btih:abc' }))).toBe(false)
@@ -104,8 +101,7 @@ describe('修改线程数可用性', () => {
     expect(canChangeSegments(facts('completed'))).toBe(false)
   })
 
-  test('远程与 BT 任务不可', () => {
-    expect(canChangeSegments(facts('paused', { source: 'remote' }))).toBe(false)
+  test('BT 任务不可', () => {
     expect(canChangeSegments(facts('paused', { url: 'magnet:?xt=urn:btih:abc' }))).toBe(false)
     expect(canChangeSegments(facts('paused', { url: 'torrent-file://local' }))).toBe(false)
   })
@@ -118,10 +114,9 @@ describe('完整性校验可用性', () => {
     expect(canVerifyIntegrity(ok)).toBe(true)
     expect(canVerifyIntegrity({ ...ok, url: 'TORRENT-FILE://x' })).toBe(true)
   })
-  test('未完成 / 非 BT / 远程 / 文件缺失不可', () => {
+  test('未完成 / 非 BT / 文件缺失不可', () => {
     expect(canVerifyIntegrity({ ...ok, state: 'paused' })).toBe(false)
     expect(canVerifyIntegrity({ ...ok, url: 'https://a/b' })).toBe(false)
-    expect(canVerifyIntegrity({ ...ok, source: 'remote' })).toBe(false)
     expect(canVerifyIntegrity({ ...ok, fileMissing: true })).toBe(false)
   })
 })
@@ -149,19 +144,18 @@ describe('线程数输入解析', () => {
 describe('BT 选块开关', () => {
   const magnet = 'magnet:?xt=urn:btih:abc'
   const torrent = 'torrent-file://local'
-  const row = (state: TaskState, over: { source?: TaskSource; url?: string; btSequential?: boolean; btFirstLastPiecesFirst?: boolean } = {}) => ({
+  const row = (state: TaskState, over: { url?: string; btSequential?: boolean; btFirstLastPiecesFirst?: boolean } = {}) => ({
     ...facts(state, over),
     btSequential: over.btSequential ?? false,
     btFirstLastPiecesFirst: over.btFirstLastPiecesFirst ?? false,
   })
 
-  test('仅全部为本地未完成 BT 时显示', () => {
+  test('仅全部为未完成 BT 时显示', () => {
     expect(canSetPiecePicking([])).toBe(false)
     expect(canSetPiecePicking([row('downloading', { url: magnet })])).toBe(true)
     expect(canSetPiecePicking([row('paused', { url: torrent }), row('failed', { url: 'MAGNET:?xt=urn:btih:def' })])).toBe(true)
     expect(canSetPiecePicking([row('completed', { url: magnet })])).toBe(false)
     expect(canSetPiecePicking([row('downloading', { url: 'https://example.com/a.bin' })])).toBe(false)
-    expect(canSetPiecePicking([row('downloading', { source: 'remote', url: magnet })])).toBe(false)
     expect(canSetPiecePicking([row('paused', { url: magnet }), row('downloading')])).toBe(false)
   })
 
@@ -200,21 +194,20 @@ describe('BT 选块开关', () => {
 describe('BT 运维菜单项', () => {
   const magnet = 'magnet:?xt=urn:btih:abc'
   const torrent = 'torrent-file://local'
-  const row = (state: TaskState, over: { source?: TaskSource; url?: string; btSuperSeeding?: boolean; taskId?: string } = {}) => ({
+  const row = (state: TaskState, over: { url?: string; btSuperSeeding?: boolean; taskId?: string } = {}) => ({
     ...facts(state, over),
     taskId: over.taskId ?? 't',
     btSuperSeeding: over.btSuperSeeding ?? false,
   })
 
-  test('强制重新校验：全部为本地未完成 BT（已完成走完整性校验）', () => {
+  test('强制重新校验：全部为未完成 BT（已完成走完整性校验）', () => {
     expect(canForceRecheck([])).toBe(false)
     expect(canForceRecheck([row('downloading', { url: magnet }), row('failed', { url: torrent })])).toBe(true)
     expect(canForceRecheck([row('completed', { url: magnet })])).toBe(false)
     expect(canForceRecheck([row('paused', { url: magnet }), row('paused')])).toBe(false)
-    expect(canForceRecheck([row('paused', { url: magnet, source: 'remote' })])).toBe(false)
   })
 
-  test('移动到：恰好一个本地任务，任意协议与状态；任务限速：恰好一个本地 BT 任务', () => {
+  test('移动到：恰好一个任务，任意协议与状态；任务限速：恰好一个 BT 任务', () => {
     for (const state of ['pending', 'downloading', 'paused', 'completed', 'failed'] as const) {
       expect(canMoveStorage([row(state, { url: magnet })])).toBe(true)
       expect(canMoveStorage([row(state)])).toBe(true)
@@ -223,12 +216,11 @@ describe('BT 运维菜单项', () => {
     }
     expect(canMoveStorage([])).toBe(false)
     expect(canMoveStorage([row('paused', { url: magnet }), row('paused', { url: magnet })])).toBe(false)
-    expect(canMoveStorage([row('completed', { source: 'remote' })])).toBe(false)
-    expect(canSetTaskLimits([row('paused', { url: magnet, source: 'remote' })])).toBe(false)
+    expect(canMoveStorage([row('completed'), row('paused')])).toBe(false)
     expect(canSetTaskLimits([row('paused', { url: 'ed2k://|file|a|1|h|/' })])).toBe(false)
   })
 
-  test('超级做种：全部为本地 BT 时显示，全开才勾选，只下发需要改的任务', () => {
+  test('超级做种：全部为 BT 时显示，全开才勾选，只下发需要改的任务', () => {
     const on = row('completed', { url: magnet, btSuperSeeding: true, taskId: 'on' })
     const off = row('downloading', { url: torrent, taskId: 'off' })
     expect(canSetSuperSeeding([on, off])).toBe(true)

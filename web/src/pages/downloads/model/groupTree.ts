@@ -242,7 +242,6 @@ export function groupSortView(
   }
   return {
     key: localKey(group.groupId),
-    source: 'local',
     taskId: group.groupId,
     queueId: queueId ?? '',
     name: group.name,
@@ -280,8 +279,6 @@ export function groupSortView(
     queueKey,
     nameFold: group.name.toLowerCase(),
     searchFold: '',
-    toDevice: '',
-    remoteStatus: null,
     dto: undefined,
   }
 }

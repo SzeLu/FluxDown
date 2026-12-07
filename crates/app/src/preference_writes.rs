@@ -6,7 +6,7 @@
 //!
 //! 这里在写入发出时登记目标值，并把它盖到之后转发的每个偏好载荷上，直到出现 revision 不低于
 //! 该写入 revision（见 [`AgentPreferencesPatchResult`]）的载荷——那时 agent 自己的状态已包含
-//! 本次写入，覆盖层退场，后续其他来源（云同步、其他客户端）的变化照常生效。写入失败立即退场。
+//! 本次写入，覆盖层退场，后续其他客户端的变化照常生效。写入失败立即退场。
 //!
 //! 覆盖层随连接存亡：断线后在途请求全部以失败结束，重连快照即事实。
 
@@ -112,8 +112,8 @@ impl PreferenceWrites {
 fn lands_in_preferences(key: &str) -> bool {
     setting_spec(key).is_none_or(|spec| match spec.owner {
         SettingOwner::Agent | SettingOwner::Preferences | SettingOwner::Excluded => true,
-        // daemon 键落 daemon 配置；集合键由 agent 按成员同步，都不进偏好表。
-        SettingOwner::Daemon | SettingOwner::Collection => false,
+        // daemon 键落 daemon 配置，不进偏好表。
+        SettingOwner::Daemon => false,
     })
 }
 
@@ -253,14 +253,5 @@ mod tests {
             Some(&patch(json!({ THEME: null, "bt.enable_dht": false }))),
         );
         assert_eq!(deliver(&mut writes, 1, json!({ THEME: "dark" })), json!({}));
-    }
-
-    #[test]
-    fn collection_keys_never_land_in_preferences() {
-        for scope in fluxdown_protocol::sync_collections::COLLECTION_SCOPES {
-            assert!(!lands_in_preferences(scope), "{scope}");
-        }
-        assert!(lands_in_preferences(THEME));
-        assert!(!lands_in_preferences("bt.enable_dht"));
     }
 }

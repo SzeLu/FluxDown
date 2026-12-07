@@ -7,41 +7,39 @@ use std::{
 };
 
 use fluxdown_protocol::{
-    AgentEvent, AgentSnapshot, CloudDevice, DaemonEvent, DaemonRuntimeStatsDto, DaemonSnapshot,
-    GroupDto, LinkDeviceInfo, LinkDispatchParams, QueueDto, RemoteCommandManyParams,
-    RemoteCommandParams, RemoteDispatchParams, RemoteTaskDto, ServiceEvent, TaskActivityPage,
-    TaskActivityQuery, TaskDto, TaskRuntimeDto, WsServerMsg,
+    AgentEvent, AgentSnapshot, DaemonEvent, DaemonRuntimeStatsDto, DaemonSnapshot, GroupDto,
+    QueueDto, ServiceEvent, TaskActivityPage, TaskActivityQuery, TaskDto, TaskRuntimeDto,
+    WsServerMsg,
 };
 
 use crate::model::{
     CategoryIndex, DownloadTaskView, TaskState, TaskStore,
-    devices::{DeviceEntry, local_device_id, other_devices},
     file_conflict::FileConflictSet,
     group_tree::{GroupAggregate, GroupMeta},
 };
 
-/// 本机偏好：新建下载对话框上次使用的保存目录（设备本地，不进云同步）。
+/// 本机偏好：新建下载对话框上次使用的保存目录（设备本地，设备本地）。
 pub const LAST_SAVE_DIR_PREF: &str = "download.last_save_dir";
-/// 本机偏好：新建下载分类模式（`auto` / `none` / `category:<id>`；设备本地，不进云同步）。
+/// 本机偏好：新建下载分类模式（`auto` / `none` / `category:<id>`；设备本地，设备本地）。
 pub(crate) const LAST_CATEGORY_MODE_PREF: &str = "download.last_category_mode";
 /// 偏好：新建下载默认沿用上次保存目录。
 pub const REMEMBER_LAST_SAVE_DIR_PREF: &str = "download.remember_last_save_dir";
-/// 本机偏好：新建下载保存目录历史（字符串数组，最新在前；设备本地，不进云同步）。
+/// 本机偏好：新建下载保存目录历史（字符串数组，最新在前；设备本地，设备本地）。
 pub const SAVE_DIR_HISTORY_PREF: &str = "download.save_dir_history";
 /// 本机偏好：是否记录并在新建下载中列出保存目录历史（缺省开启；设备本地）。
 pub const SAVE_DIR_HISTORY_ENABLED_PREF: &str = "download.save_dir_history_enabled";
 /// 本机偏好：按分类记住的手动保存目录（`{分类 id: 字符串数组}`，最新在前；设备本地，不进云
 /// 同步，与保存目录历史共用开关与清空）。
 pub const CATEGORY_SAVE_DIR_HISTORY_PREF: &str = "download.category_save_dir_history";
-/// 本机偏好：下载限速最近自定义值（KB/s 整数数组，最新在前；设备本地，不进云同步）。
+/// 本机偏好：下载限速最近自定义值（KB/s 整数数组，最新在前；设备本地，设备本地）。
 pub const SPEED_LIMIT_RECENT_PREF: &str = "download.speed_limit_recent_kbps";
-/// 本机偏好：上传限速最近自定义值（KB/s 整数数组，最新在前；设备本地，不进云同步）。
+/// 本机偏好：上传限速最近自定义值（KB/s 整数数组，最新在前；设备本地，设备本地）。
 pub const UPLOAD_LIMIT_RECENT_PREF: &str = "download.upload_limit_recent_kbps";
 /// 本机偏好：新建下载「下载到」上次选择的目标（`local` / `cloud:<id>` / `link:<fp>`），
-/// 设备本地，不进云同步。
+/// 设备本地，设备本地。
 pub const LAST_DOWNLOAD_TARGET_PREF: &str = "download.last_target";
 /// 本机偏好：新建下载「下载到」是否恢复上次的目标设备（缺省关闭 = 总是默认本机；设备
-/// 本地，不进云同步）。
+/// 本地，设备本地）。
 pub const REMEMBER_LAST_TARGET_PREF: &str = "download.remember_last_target";
 
 pub type PortFuture<T> =
@@ -324,15 +322,6 @@ pub enum DownloadsCommand {
     DefaultFileExists {
         file_name: String,
     },
-    /// 经 FluxCloud 把链接下发到账号内另一台设备（`agent.remote.dispatch`）。
-    RemoteDispatch(RemoteDispatchParams),
-    /// 下发到局域网已配对设备（`agent.link.dispatch`）。
-    LinkDispatch(LinkDispatchParams),
-    /// 远程任务控制（`agent.remote.command`）。
-    RemoteCommand(RemoteCommandParams),
-    /// 批量远程任务控制（`agent.remote.commandMany`）：同一动作作用于多条远程任务（每批至多
-    /// `REMOTE_COMMAND_MANY_MAX` 个）。任一条失败即以首个失败的错误作为命令结果。
-    RemoteCommandMany(RemoteCommandManyParams),
     OpenTask {
         task_id: String,
     },
@@ -366,15 +355,14 @@ pub enum DownloadsCommand {
     SeedLocal(Box<fluxdown_protocol::DaemonSeedLocalParams>),
     /// 系统文件管理器为该文件显示的图标（`agent.platform.fileIcon`，结果为 PNG）。
     FileIcon(fluxdown_protocol::PlatformFileIconParams),
-    /// 设备本地偏好写入（`sync:false`，不进云同步）。
+    /// 设备本地偏好写入。
     SetLocalPreference {
         key: &'static str,
         value: serde_json::Value,
     },
-    /// 云同步偏好写入（`ui.*` 等）。
-    SetSyncedPreference {
-        key: &'static str,
-        value: serde_json::Value,
+    /// daemon 公开配置增量写入（宿主先取当前 revision，冲突重试）。
+    PatchDaemonConfig {
+        values: std::collections::BTreeMap<String, String>,
     },
 }
 
@@ -491,7 +479,6 @@ pub(crate) struct GroupSummary {
 pub struct DownloadsController {
     port: Arc<dyn DownloadsPort>,
     local: Vec<TaskDto>,
-    remote: Vec<RemoteTaskDto>,
     store: Rc<TaskStore>,
     /// 任务实时速度 `(下载, 上传)`（字节/秒）。
     live_speeds: HashMap<String, (i64, i64)>,
@@ -504,17 +491,11 @@ pub struct DownloadsController {
     groups: Vec<GroupDto>,
     group_summaries: Vec<GroupSummary>,
     group_summaries_generation: u64,
-    cloud_devices: Vec<CloudDevice>,
-    cloud_connected: bool,
-    agent_stale: bool,
-    linked_devices: Vec<LinkDeviceInfo>,
     config: BTreeMap<String, String>,
     config_revision: u64,
     runtime_stats: DaemonRuntimeStatsDto,
     preferences: BTreeMap<String, serde_json::Value>,
     categories: Rc<CategoryIndex>,
-    /// 本机在云账号里的设备 id（会话优先，名册 `is_current` 兜底；未登录为 `None`）。
-    session_device: Option<String>,
     /// 待确认的「文件已存在」请求；任务行角标由它派生，随快照 / 选择事件增量维护。
     conflicts: FileConflictSet,
     stale: bool,
@@ -526,7 +507,6 @@ impl DownloadsController {
         Self {
             port,
             local: Vec::new(),
-            remote: Vec::new(),
             store: Rc::new(TaskStore::default()),
             live_speeds: HashMap::new(),
             task_runtime: BTreeMap::new(),
@@ -536,16 +516,11 @@ impl DownloadsController {
             groups: Vec::new(),
             group_summaries: Vec::new(),
             group_summaries_generation: u64::MAX,
-            cloud_devices: Vec::new(),
-            cloud_connected: false,
-            agent_stale: true,
-            linked_devices: Vec::new(),
             config: BTreeMap::new(),
             config_revision: 0,
             runtime_stats: DaemonRuntimeStatsDto::default(),
             preferences: BTreeMap::new(),
             categories: Rc::new(CategoryIndex::from_preference(None)),
-            session_device: None,
             conflicts: FileConflictSet::default(),
             stale: true,
         }
@@ -555,16 +530,6 @@ impl DownloadsController {
         self.live_speeds.clear();
         self.local.clone_from(&snapshot.daemon.tasks);
         self.note_loading(&snapshot.daemon);
-        self.remote.clone_from(&snapshot.remote_tasks);
-        self.cloud_devices.clone_from(&snapshot.cloud_devices);
-        self.cloud_connected =
-            snapshot.cloud_connection.state == fluxdown_protocol::CloudConnectionState::Connected;
-        self.agent_stale = false;
-        self.linked_devices.clone_from(&snapshot.linked_devices);
-        self.session_device = snapshot
-            .session
-            .as_ref()
-            .map(|session| session.device.device_id.clone());
         self.absorb_daemon_context(&snapshot.daemon);
         self.set_preferences(&snapshot.preferences.values);
         self.stale = !snapshot.daemon_connected;
@@ -572,7 +537,6 @@ impl DownloadsController {
             self.task_runtime.clear();
         }
         self.rebuild_all();
-        self.rebuild_remote();
     }
 
     /// 应用事件；返回 `true` 表示任务行 / 队列 / 组等表格可见数据有变化。
@@ -599,40 +563,6 @@ impl DownloadsController {
                 self.rebuild_all();
                 true
             }
-            AgentEvent::RemoteTasksChanged(tasks) => {
-                self.remote.clone_from(tasks);
-                self.rebuild_remote();
-                true
-            }
-            AgentEvent::CloudDevicesChanged(devices) => {
-                self.cloud_devices.clone_from(devices);
-                // 名册里的 `is_current` 可能决定本机 id：镜像行过滤随之刷新。
-                self.rebuild_remote();
-                true
-            }
-            AgentEvent::CloudConnectionChanged(connection) => {
-                self.cloud_connected =
-                    connection.state == fluxdown_protocol::CloudConnectionState::Connected;
-                true
-            }
-            // 会话结束（登出 / 被撤销）后不再展示旧账号的设备与远程任务。
-            AgentEvent::SessionChanged(session) => {
-                self.session_device = session
-                    .as_ref()
-                    .as_ref()
-                    .map(|session| session.device.device_id.clone());
-                if self.session_device.is_none() {
-                    self.cloud_connected = false;
-                    self.cloud_devices.clear();
-                    self.remote.clear();
-                }
-                self.rebuild_remote();
-                true
-            }
-            AgentEvent::LinkedDevicesChanged(devices) => {
-                self.linked_devices.clone_from(devices);
-                true
-            }
             AgentEvent::PreferencesChanged(preferences) => {
                 self.set_preferences(&preferences.values);
                 true
@@ -643,7 +573,6 @@ impl DownloadsController {
     }
 
     pub fn mark_stale(&mut self) {
-        self.agent_stale = true;
         self.stale = true;
         self.task_runtime.clear();
         self.live_speeds.clear();
@@ -719,23 +648,6 @@ impl DownloadsController {
             meta: GroupMeta::from_dto(group),
             aggregate: GroupAggregate::of(local.iter().filter(|task| task.group_id == group_id)),
         })
-    }
-
-    /// 本机的云设备 id（未登录 / 名册未就绪为 `None`）。
-    #[must_use]
-    pub(crate) fn local_device_id(&self) -> Option<String> {
-        local_device_id(self.session_device.as_deref(), &self.cloud_devices)
-    }
-
-    /// 「其他设备」：云设备（去掉本机、去重）+ 已配对设备，同名已消歧。
-    #[must_use]
-    pub(crate) fn other_devices(&self) -> Vec<DeviceEntry> {
-        other_devices(
-            &self.cloud_devices,
-            &self.linked_devices,
-            !self.agent_stale && self.cloud_connected,
-            !self.agent_stale,
-        )
     }
 
     #[must_use]
@@ -1305,18 +1217,6 @@ impl DownloadsController {
         self.store.replace_local(rows);
     }
 
-    fn rebuild_remote(&mut self) {
-        let local = self.local_device_id();
-        let rows = self
-            .remote
-            .iter()
-            // 目标是本机的任务已在本地落成真实任务；再显示云端镜像行会重复。
-            .filter(|task| local.as_deref().is_none_or(|id| task.to_device != id))
-            .map(DownloadTaskView::remote)
-            .collect();
-        self.store.replace_remote(rows);
-    }
-
     /// 待确认请求增减后只重建该任务的行（任务不在列表里则无事可做）。
     fn rebuild_conflict_row(&mut self, task_id: &str) {
         if let Some(ix) = self.store.find_local(task_id) {
@@ -1423,8 +1323,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AgentEvent, DaemonEvent, DownloadsCommand, DownloadsController, DownloadsPort,
-        DownloadsResult, PortFuture, ResumeTargets, ServiceEvent, WsServerMsg,
+        DaemonEvent, DownloadsCommand, DownloadsController, DownloadsPort, DownloadsResult,
+        PortFuture, ResumeTargets, WsServerMsg,
     };
 
     struct NullPort;
@@ -1657,10 +1557,6 @@ mod tests {
         controller.apply_daemon_event(&DaemonEvent::Engine(WsServerMsg::TasksSnapshot {
             tasks: rows,
         }));
-        let mut remote = controller.store.local()[0].clone();
-        remote.key = crate::model::RowKey::Remote("remote-failed".into());
-        remote.source = crate::model::TaskSource::Remote;
-        controller.store.replace_remote(vec![remote]);
         let retry_ids = |controller: &DownloadsController| {
             controller
                 .retry_failed_commands()
@@ -2531,76 +2427,5 @@ mod tests {
         }));
         assert!(controller.store().local()[0].error_message.is_empty());
         assert!(controller.task_dto("t").unwrap().error_message.is_empty());
-    }
-
-    fn agent(event: AgentEvent) -> ServiceEvent {
-        ServiceEvent::Agent(event)
-    }
-
-    #[test]
-    fn device_presence_tracks_cloud_and_agent_not_daemon_connectivity() {
-        let mut controller = DownloadsController::new(Arc::new(NullPort));
-        let mut snapshot = fluxdown_protocol::AgentSnapshot {
-            cloud_devices: serde_json::from_value(json!([
-                {"id":"1","deviceId":"other","isOnline":true}
-            ]))
-            .expect("devices"),
-            ..fluxdown_protocol::AgentSnapshot::default()
-        };
-        snapshot.cloud_connection.state = fluxdown_protocol::CloudConnectionState::Connected;
-        controller.replace_snapshot(&snapshot);
-        // 下载核心离线不代表云端或 agent 已断连。
-        assert!(controller.is_stale());
-        assert_eq!(controller.other_devices()[0].online, Some(true));
-        controller.apply_event(&agent(AgentEvent::CloudConnectionChanged(
-            fluxdown_protocol::CloudConnectionDto::default(),
-        )));
-        assert_eq!(controller.other_devices()[0].online, None);
-        controller.apply_event(&agent(AgentEvent::CloudConnectionChanged(
-            snapshot.cloud_connection.clone(),
-        )));
-        assert_eq!(controller.other_devices()[0].online, Some(true));
-        controller.mark_stale();
-        assert_eq!(controller.other_devices()[0].online, None);
-        controller.apply_event(&agent(AgentEvent::DaemonConnectionChanged(true)));
-        assert_eq!(controller.other_devices()[0].online, None);
-        controller.replace_snapshot(&snapshot);
-        assert_eq!(controller.other_devices()[0].online, Some(true));
-    }
-
-    fn remote_task(id: &str, from: &str, to: &str) -> fluxdown_protocol::RemoteTaskDto {
-        serde_json::from_value(json!({
-            "id": id, "fromDevice": from, "toDevice": to,
-            "url": "https://example.com/a", "status": "downloading"
-        }))
-        .expect("remote task")
-    }
-
-    #[test]
-    fn remote_rows_skip_tasks_targeting_this_device_and_clear_when_session_ends() {
-        let mut controller = DownloadsController::new(Arc::new(NullPort));
-        let devices = serde_json::from_value(json!([
-            {"id":"1","deviceId":"dev-me","name":"Me","isCurrent":true},
-            {"id":"2","deviceId":"dev-mac","name":"Mac"}
-        ]))
-        .expect("devices");
-        controller.apply_event(&agent(AgentEvent::CloudDevicesChanged(devices)));
-        controller.apply_event(&agent(AgentEvent::RemoteTasksChanged(vec![
-            // 本机发出去的任务：显示。
-            remote_task("sent", "dev-me", "dev-mac"),
-            // 别的设备下发给本机的任务：本地已有真实任务，云端镜像行不显示。
-            remote_task("received", "dev-mac", "dev-me"),
-        ])));
-        let store = controller.store();
-        let rows = store.remote();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].to_device, "dev-mac");
-        drop(rows);
-
-        // 登出 / 会话被撤销：不留旧账号的设备与任务。
-        controller.apply_event(&agent(AgentEvent::SessionChanged(Box::new(None))));
-        assert!(controller.store().remote().is_empty());
-        assert!(controller.other_devices().is_empty());
-        assert_eq!(controller.local_device_id(), None);
     }
 }

@@ -34,7 +34,7 @@ const DAEMON_READY_TIMEOUT: Duration = Duration::from_secs(30);
 /// 嵌入式 agent 的启动参数。
 #[derive(Clone, Debug)]
 pub struct EmbeddedConfig {
-    /// agent 自己的数据目录（登录令牌、云同步状态、互联身份）。
+    /// agent 自己的数据目录（设备偏好与互联身份）。
     pub agent_data_dir: PathBuf,
     /// 嵌入式 daemon 使用的引擎数据目录（Lifecycle 据此判断 daemon 是否已释放进程租约）。
     pub engine_data_dir: PathBuf,

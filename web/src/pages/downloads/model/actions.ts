@@ -1,5 +1,4 @@
-// 下载页命令：对应 GPUI 的 DownloadsCommand（downloads_port.rs），全部走 agent /rpc。
-// 本地任务 → `daemon.*`；远程任务 → `agent.remote.commandMany`（宿主带 `agent.remoteBatch`）或逐条 `agent.remote.command`。失败统一 toast。
+// 下载页命令：对应 GPUI 的 DownloadsCommand（downloads_port.rs），全部走 agent /rpc 的 `daemon.*`。失败统一 toast。
 // 「打开文件 / 在文件夹中显示」只在连接带 `agent.openTaskFiles` 能力（agent 与浏览器同机）时提供，
 // 其余情况由浏览器下载已完成文件替代；「复制文件」另需 `agent.copyTaskFiles`（同机桌面会话），
 // 远程 / NAS 连接不提供（浏览器 Clipboard API 不能写入文件），同样以浏览器下载替代。
@@ -9,17 +8,16 @@ import { t } from '../../../i18n'
 import {
   CAPABILITY_AGENT_COPY_TASK_FILES,
   CAPABILITY_AGENT_OPEN_TASK_FILES,
-  CAPABILITY_AGENT_REMOTE_BATCH,
   RpcError,
   downloadTaskFile,
   rpc,
   rpcStore,
 } from '../../../lib/rpc'
-import type { CreateTaskRequest, RemoteCommandParams } from '../../../lib/rpc'
+import type { CreateTaskRequest } from '../../../lib/rpc'
 import { confirmDialog, toast } from '../../../ui'
 import { toastRpcError } from '../../../lib/rpcToast'
 import { rpcErrorKind, rpcErrorText } from '../../../lib/rpcErrorText'
-import { planTaskCommand, remoteTaskIds, runRemoteCommands, summarizeRemote } from './batchPlan'
+import { planTaskCommand } from './batchPlan'
 import { folderAnchorMember } from './groupTree'
 import { PLUGIN_ERROR_PREFIX, copyableShareUrl } from './task'
 import { pieceEndsParams, pieceOrderTargets, pieceSequentialParams, superSeedingTargets } from './taskEdit'
@@ -46,31 +44,12 @@ async function guardedAll(jobs: readonly (() => Promise<unknown>)[]): Promise<bo
   return true
 }
 
-/**
- * 本地任务（批量 / 单个 RPC）与远程任务同时下发；本地失败取第一个错误 toast，
- * 远程失败聚合为一条 toast（见 `summarizeRemote`）。远程行由 agent 投影即时更新，这里不做乐观改动。
- */
-async function runTaskCommand(
-  localJobs: readonly (() => Promise<unknown>)[],
-  remoteViews: readonly DownloadTaskView[],
-  action: RemoteCommandParams['action'],
-  deleteFiles = false,
-): Promise<boolean> {
-  const batch = rpcStore.peek().hello?.capabilities.includes(CAPABILITY_AGENT_REMOTE_BATCH) ?? false
-  const ids = remoteTaskIds(remoteViews)
-  const [localResults, remote] = await Promise.all([
-    Promise.allSettled(localJobs.map((job) => job())),
-    runRemoteCommands(ids, action, deleteFiles, {
-      batch,
-      command: (params) => rpc.agent.remote.command(params),
-      commandMany: (params) => rpc.agent.remote.commandMany(params),
-    }),
-  ])
-  const localFailed = localResults.find((result) => result.status === 'rejected')
-  if (localFailed && localFailed.status === 'rejected') toastRpcError(localFailed.reason)
-  const summary = summarizeRemote(remote, t)
-  if (summary) toast[summary.level](summary.text)
-  return !localFailed && remote.failed.length === 0
+/** 本地任务（批量 / 单个 RPC）下发；失败取第一个错误 toast。 */
+async function runTaskCommand(localJobs: readonly (() => Promise<unknown>)[]): Promise<boolean> {
+  const results = await Promise.allSettled(localJobs.map((job) => job()))
+  const failed = results.find((result) => result.status === 'rejected')
+  if (failed && failed.status === 'rejected') toastRpcError(failed.reason)
+  return !failed
 }
 
 export function pauseViews(views: readonly DownloadTaskView[]): Promise<boolean> {
@@ -81,7 +60,7 @@ export function pauseViews(views: readonly DownloadTaskView[]): Promise<boolean>
     : only !== undefined
       ? [() => rpc.daemon.task.pause({ taskId: only })]
       : []
-  return runTaskCommand(local, plan.remote, 'pause')
+  return runTaskCommand(local)
 }
 
 /** 继续（失败任务同为 resume，UI 上叫重试）。 */
@@ -93,7 +72,7 @@ export function resumeViews(views: readonly DownloadTaskView[]): Promise<boolean
     : only !== undefined
       ? [() => rpc.daemon.task.resume({ taskId: only })]
       : []
-  return runTaskCommand(local, plan.remote, 'resume')
+  return runTaskCommand(local)
 }
 
 export const pauseAll = () => guarded(() => rpc.daemon.task.pauseAll())
@@ -107,7 +86,7 @@ export function deleteViews(views: readonly DownloadTaskView[], deleteFiles: boo
     : only !== undefined
       ? [() => rpc.daemon.task.delete({ taskId: only, deleteFiles })]
       : []
-  return runTaskCommand(local, plan.remote, 'delete', deleteFiles)
+  return runTaskCommand(local)
 }
 
 /** 「删除任务及文件」二次确认；确认后执行。 */
@@ -129,9 +108,7 @@ export async function confirmDeleteWithFiles(views: readonly DownloadTaskView[])
 
 export function moveViewsToQueue(views: readonly DownloadTaskView[], queueId: string): Promise<boolean> {
   return guardedAll(
-    views
-      .filter((view) => view.source === 'local')
-      .map((view) => () => rpc.daemon.queue.moveTask({ taskId: view.taskId, queueId })),
+    views.map((view) => () => rpc.daemon.queue.moveTask({ taskId: view.taskId, queueId })),
   )
 }
 
@@ -227,9 +204,7 @@ export async function confirmIgnorePluginRetry(taskId: string): Promise<boolean>
 /** 可重新下载：本地已完成 / 失败且非 `torrent-file://` 哨兵。 */
 export function canRedownload(view: DownloadTaskView): boolean {
   return (
-    view.source === 'local' &&
-    (view.state === 'completed' || view.state === 'failed') &&
-    !view.url.startsWith('torrent-file://')
+    (view.state === 'completed' || view.state === 'failed') && !view.url.startsWith('torrent-file://')
   )
 }
 
@@ -343,7 +318,7 @@ export function canCopyUrls(views: readonly DownloadTaskView[]): boolean {
 
 /** 「复制磁力链接 / 导出 .torrent」：单选的本地 BT 任务（任意状态）。 */
 export const canShareTorrent = (views: readonly DownloadTaskView[]): boolean =>
-  views.length === 1 && views.every((view) => view.source === 'local' && view.protocol === 'bt')
+  views.length === 1 && views.every((view) => view.protocol === 'bt')
 
 export async function copyMagnet(view: DownloadTaskView): Promise<void> {
   try {
@@ -394,7 +369,7 @@ export async function exportTorrent(view: DownloadTaskView): Promise<void> {
 
 /** 只有本地已完成且文件仍在磁盘上的任务有可下载的最终文件。 */
 export const isDownloadable = (view: DownloadTaskView): boolean =>
-  view.source === 'local' && view.state === 'completed' && !view.fileMissing
+  view.state === 'completed' && !view.fileMissing
 
 /** 浏览器下载已完成文件（替代 GPUI 的「打开文件」）；多文件间隔触发以免被浏览器合并拦截。 */
 export function downloadViewsFiles(views: readonly DownloadTaskView[]): void {
@@ -414,8 +389,8 @@ const hostOpensTaskFiles = (): boolean =>
 /** 「打开文件」：本地已完成且文件仍在磁盘上。 */
 export const canOpenTaskFile = (view: DownloadTaskView): boolean => hostOpensTaskFiles() && isDownloadable(view)
 
-/** 「在文件夹中显示」：任意本地任务（对齐 GPUI：未完成或文件缺失时定位临时文件 / 保存目录）。 */
-export const canRevealTaskFile = (view: DownloadTaskView): boolean => hostOpensTaskFiles() && view.source === 'local'
+/** 「在文件夹中显示」：任意任务（对齐 GPUI：未完成或文件缺失时定位临时文件 / 保存目录）。 */
+export const canRevealTaskFile = (_view: DownloadTaskView): boolean => hostOpensTaskFiles()
 
 /** 打开失败且文件已不在：立即重扫，让行上的丢失标记跟上磁盘现状（对齐 GPUI `rescan_files_now`）。 */
 export async function openTaskFile(taskId: string): Promise<void> {
@@ -521,12 +496,12 @@ export const resumeGroup = (groupId: string) => guarded(() => rpc.daemon.group.r
 
 /** 组内失败成员逐个恢复。 */
 export function retryFailedInGroup(views: readonly DownloadTaskView[], groupId: string): Promise<boolean> {
-  return resumeViews(views.filter((view) => view.source === 'local' && view.groupId === groupId && view.state === 'failed'))
+  return resumeViews(views.filter((view) => view.groupId === groupId && view.state === 'failed'))
 }
 
-/** 全局失败重试仅接受当前本机失败任务；不影响筛选状态或远端任务。 */
+/** 全局失败重试仅接受当前本机失败任务；不影响筛选状态。 */
 export function retryFailedViews(views: readonly DownloadTaskView[]): Promise<boolean> {
-  return resumeViews(views.filter((view) => view.source === 'local' && view.state === 'failed'))
+  return resumeViews(views.filter((view) => view.state === 'failed'))
 }
 
 export const deleteGroup = (groupId: string, deleteFiles: boolean) =>
@@ -554,7 +529,7 @@ export const canOpenGroupFolder = (): boolean => hostOpensTaskFiles()
 
 /** 打开任务组文件夹：定位一个位于组根目录的成员，没有则第一个成员。`views` 为全部视图（取该组成员）。 */
 export async function openGroupFolder(views: readonly DownloadTaskView[], groupId: string, groupDir: string): Promise<boolean> {
-  const members = views.filter((view) => view.source === 'local' && view.groupId === groupId)
+  const members = views.filter((view) => view.groupId === groupId)
   const anchor = folderAnchorMember(members, groupDir)
   return anchor === undefined ? false : revealTaskFile(anchor.taskId)
 }

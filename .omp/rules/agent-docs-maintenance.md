@@ -57,5 +57,4 @@ interruptMode: never
 |`.omp/rules/*.md` **或** `.cursor/rules/*.mdc`（增删改名 / description / globs）|另一侧对应文件同回合对齐；契约正文只写 omp，`.mdc` 仍只指向 omp|
 |`.omp/skills|commands|agents` **或** `.cursor/skills|commands`|另一侧触发 description 与路径同回合对齐（`build-verifier`：omp agent ↔ Cursor skill）|
 |`.omp/hooks/**` **或** `.cursor/hooks/**`|判定只维护在 `hooks/lib/check_bash.mjs`；协议面变更则 omp `pre/guard.ts` 与 Cursor `omp-guard.mjs` / `hooks.json` 一起看|
-|CI 触发路径（`ci.yml` 的 `changes.filters`）、新增 crate / path 依赖 / `include_*!` / TS 跨目录引用|`python3 .github/scripts/check_ci_paths.py` 必须通过（CI `ci-paths` job 同跑）|
 |`AGENTS.md` 章节编号 / 标题（`guard.ts`、skills、rules、knowledge 都按 `§N` 引用）|`grep "AGENTS.md"` 扫 `.omp/`、`.cursor/`、源码注释，修掉悬空引用|

@@ -1,7 +1,7 @@
 //! 主窗口 chrome 布局的装配：布局目录（活动栏条目 + 下载控件 + 版本条目 + 下载页顶栏控件）、
 //! 控件注册与偏好回流。
 //!
-//! 布局存设备本地偏好 [`CHROME_LAYOUT_PREF`]（不在云同步目录，不随账号同步），含各条目的
+//! 布局存设备本地偏好 [`CHROME_LAYOUT_PREF`]（为设备本地，不随账号同步），含各条目的
 //! 摆放与隐藏；Web 各自存在浏览器本地，两端互不影响。条目 id 与 Web
 //! `web/src/shell/chromeCatalog.ts` 一致（下载页顶栏控件 `search` / `viewMenu` 为桌面专属）。
 
@@ -26,7 +26,7 @@ pub(crate) const CHROME_LAYOUT_PREF: &str = "ui.chrome_layout";
 /// 版本条目（默认状态栏最右，有更新时兼作更新入口），最后是下载页顶栏控件。
 /// 下载页与设置是固定入口：可移动、不可隐藏。
 pub(crate) fn catalog() -> Vec<ChromeItemSpec> {
-    let activity = ActivityEntry::ALL.into_iter().filter_map(|entry| {
+    let activity = ActivityEntry::ALL.into_iter().map(|entry| {
         let (zone, families) = match entry {
             ActivityEntry::Downloads
             | ActivityEntry::Rss
@@ -35,10 +35,10 @@ pub(crate) fn catalog() -> Vec<ChromeItemSpec> {
             ActivityEntry::Settings => (ChromeZone::RailBottom, ChromeFamilies::ALL),
         };
         let spec = ChromeItemSpec::new(entry.layout_id(), zone, families);
-        Some(match entry {
+        match entry {
             ActivityEntry::Downloads | ActivityEntry::Settings => spec.fixed(),
             ActivityEntry::Rss | ActivityEntry::Webhooks | ActivityEntry::DhtRadar => spec,
-        })
+        }
     });
     let widgets = DownloadWidget::ALL.into_iter().map(|widget| {
         let zone = match widget {

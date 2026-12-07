@@ -4,7 +4,6 @@ import {
   canWhitelistEntry,
   chunkIds,
   clampPage,
-  cloudStatusKind,
   DEFAULT_ENTRY_FILTER,
   durationSecs,
   entriesQuery,
@@ -19,20 +18,17 @@ import {
   PEER_THROTTLE_SECS,
   peerFlagged,
   peerGuardView,
-  reportActive,
-  reportGate,
   remainingParts,
   removableIds,
   groupAddress,
   isGuardChangedFrame,
   BT_GUARD_RULE_FILTER,
   evidenceQueries,
-  reportSwitchDisabled,
   RemainingClock,
   countdownIntervalMs,
   remainingNow,
 } from './btGuard'
-import type { BtGuardCloudStatusDto, BtGuardEntryDto } from './rpc'
+import type { BtGuardEntryDto } from './rpc'
 
 const t = (key: string, params?: Record<string, string | number>) => (params ? `${key}:${JSON.stringify(params)}` : key)
 const bytes = (n: number) => `${n}B`
@@ -191,28 +187,6 @@ describe('entry actions', () => {
   })
 })
 
-describe('status gates', () => {
-  const cloud = (patch: Partial<BtGuardCloudStatusDto> = {}): BtGuardCloudStatusDto => ({ sequence: 5, updatedAt: 1, expiresAt: 2, entries: 1, clientRules: 0, stale: false, ...patch })
-
-  test('cloud status priority', () => {
-    expect(cloudStatusKind(cloud(), false)).toBe('disabled')
-    expect(cloudStatusKind(cloud({ sequence: 0 }), true)).toBe('none')
-    expect(cloudStatusKind(cloud({ sequence: 0, rejectedReason: 'bad' }), true)).toBe('rejected')
-    expect(cloudStatusKind(cloud({ sequence: 0, lastError: 'net' }), true)).toBe('error')
-    expect(cloudStatusKind(cloud({ stale: true, rejectedReason: 'x', lastError: 'y' }), true)).toBe('stale')
-    expect(cloudStatusKind(cloud({ rejectedReason: 'x', lastError: 'y' }), true)).toBe('rejected')
-    expect(cloudStatusKind(cloud({ lastError: 'y' }), true)).toBe('error')
-    expect(cloudStatusKind(cloud(), true)).toBe('ok')
-  })
-
-  test('reporting needs a signed-in account', () => {
-    expect(reportGate(true)).toBe('ready')
-    expect(reportGate(false)).toBe('needLogin')
-    expect(reportActive(true, false)).toBe(false)
-    expect(reportActive(true, true)).toBe(true)
-    expect(reportActive(false, true)).toBe(false)
-  })
-})
 
 describe('peer guard view', () => {
   test('old daemon fields fall back to harmless defaults', () => {
@@ -255,17 +229,6 @@ describe('evidenceQueries', () => {
   })
 })
 
-describe('reportSwitchDisabled', () => {
-  test('turning reporting off is always possible', () => {
-    expect(reportSwitchDisabled({ enabled: true, loggedIn: false, guardDisabled: true })).toBe(false)
-    expect(reportSwitchDisabled({ enabled: true, loggedIn: true, guardDisabled: true })).toBe(false)
-  })
-  test('turning it on needs the master switch and a login', () => {
-    expect(reportSwitchDisabled({ enabled: false, loggedIn: true, guardDisabled: true })).toBe(true)
-    expect(reportSwitchDisabled({ enabled: false, loggedIn: false, guardDisabled: false })).toBe(true)
-    expect(reportSwitchDisabled({ enabled: false, loggedIn: true, guardDisabled: false })).toBe(false)
-  })
-})
 
 describe('RemainingClock', () => {
   const entry = (id: number, remainingSecs?: number) => ({ id, remainingSecs })

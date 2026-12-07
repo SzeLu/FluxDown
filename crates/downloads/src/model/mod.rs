@@ -1,12 +1,11 @@
 pub(crate) mod aria2c;
+pub(crate) mod batch_summary;
 pub(crate) mod bt_files;
 pub(crate) mod bt_guard;
 pub(crate) mod bt_trackers;
 pub(crate) mod categories;
 pub(crate) mod counts;
-pub(crate) mod devices;
 pub(crate) mod directory_tree;
-pub(crate) mod dispatch;
 pub(crate) mod file_conflict;
 pub(crate) mod file_hash;
 pub(crate) mod file_rescan;
@@ -172,25 +171,16 @@ impl DownloadFilter {
 pub(crate) enum SidebarSection {
     Status,
     Queues,
-    Devices,
 }
 
 impl SidebarSection {
-    pub(crate) const ALL: [Self; 3] = [Self::Status, Self::Queues, Self::Devices];
+    pub(crate) const ALL: [Self; 2] = [Self::Status, Self::Queues];
 
-    /// 分区可见性偏好键。设备区偏好只对本机有意义（每台设备各自决定是否显示），写设备本地
-    /// 偏好；其余分区沿用云同步目录里的 `ui.show_sidebar_*`。
     pub(crate) fn visibility_pref(self) -> &'static str {
         match self {
             Self::Status => "ui.show_sidebar_status",
             Self::Queues => "ui.show_sidebar_queues",
-            Self::Devices => "ui.show_sidebar_devices",
         }
-    }
-
-    /// 可见性偏好是否随云同步（设备区为设备本地）。
-    pub(crate) fn visibility_syncs(self) -> bool {
-        !matches!(self, Self::Devices)
     }
 }
 
@@ -199,24 +189,6 @@ impl SidebarSection {
 pub(crate) enum SidebarSelection {
     Download(DownloadFilter),
     Queue(String),
-    /// `"local"` = 本机，`"all"` = 全部设备，其余为云设备 id / 配对设备指纹。
-    Device(String),
-}
-
-impl SidebarSelection {
-    pub(crate) const LOCAL_DEVICE: &'static str = "local";
-    pub(crate) const ALL_DEVICES: &'static str = "all";
-
-    /// 设备项的行筛选（表格与侧栏计数共用，保证数字与表格行数一致）：
-    /// 本机 = 全部本地任务；全部设备 = 本地 + 远程；其余 = 目标设备是它的远程任务
-    /// （`to_device`，即任务实际下载的设备；`from_device` 只是发起者）。
-    pub(crate) fn device_matches(device: &str, task: &DownloadTaskView) -> bool {
-        match device {
-            Self::LOCAL_DEVICE => task.source == TaskSource::Local,
-            Self::ALL_DEVICES => true,
-            id => task.source == TaskSource::Remote && task.to_device == id,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -294,20 +266,18 @@ impl TaskProtocol {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
 pub enum TaskSource {
     Local,
-    Remote,
 }
 
 /// 稳定的行身份（跨快照重建仍有效）；选中集合与窗口 key 用它。
 #[derive(Clone, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]
 pub(crate) enum RowKey {
     Local(String),
-    Remote(String),
 }
 
 impl RowKey {
     pub(crate) fn task_id(&self) -> &str {
         match self {
-            Self::Local(id) | Self::Remote(id) => id,
+            Self::Local(id) => id,
         }
     }
 
@@ -330,7 +300,7 @@ pub(crate) struct DownloadTaskView {
     pub(crate) size_bytes: u64,
     pub(crate) downloaded_bytes: u64,
     pub(crate) speed_bytes_per_second: Option<u64>,
-    /// 本地任务实时上传速度（字节/秒）：仅下载中 / 做种中有值，其余为 0；远程任务恒为 0。
+    /// 实时上传速度（字节/秒）：仅下载中 / 做种中有值，其余为 0。
     pub(crate) upload_speed_bytes_per_second: u64,
     pub(crate) runtime: Option<Rc<TaskRuntimeDto>>,
     pub(crate) runtime_connected: bool,
@@ -382,11 +352,20 @@ pub(crate) struct DownloadTaskView {
     pub(crate) seed_upload_limit_bps: i64,
     /// 超级做种（`TaskDto::bt_super_seeding`）。
     pub(crate) bt_super_seeding: bool,
-    /// 远程任务的目标设备 id（`CloudDevice::device_id`；本地任务为空）。
-    pub(crate) to_device: String,
-    /// 远程任务的云端原始状态（本地任务为 `None`）；`Canceled` / `Unknown` 无法用
-    /// [`TaskState`] 精确表达，行文案与可控性据此判断。
-    pub(crate) remote_status: Option<fluxdown_protocol::RemoteTaskStatus>,
+}
+
+/// 构造 [`DownloadTaskView`] 的原始字段（避免十参数构造函数）。
+pub(crate) struct TaskViewSeed<'a> {
+    pub key: RowKey,
+    pub source: TaskSource,
+    pub queue_id: String,
+    pub name: String,
+    pub total_bytes: i64,
+    pub downloaded_bytes: i64,
+    pub speed_bytes_per_second: Option<u64>,
+    pub created_at_secs: i64,
+    pub status: i32,
+    pub url: &'a str,
 }
 
 impl DownloadTaskView {
@@ -395,18 +374,18 @@ impl DownloadTaskView {
         speed: Option<i64>,
         boosted: bool,
     ) -> Self {
-        let mut view = Self::new(
-            RowKey::Local(task.task_id.clone()),
-            TaskSource::Local,
-            task.queue_id.clone(),
-            task.file_name.clone(),
-            task.total_bytes,
-            task.downloaded_bytes,
-            speed.map(|value| value.max(0) as u64),
-            parse_timestamp_secs(&task.created_at),
-            task.status,
-            &task.url,
-        );
+        let mut view = Self::new(TaskViewSeed {
+            key: RowKey::Local(task.task_id.clone()),
+            source: TaskSource::Local,
+            queue_id: task.queue_id.clone(),
+            name: task.file_name.clone(),
+            total_bytes: task.total_bytes,
+            downloaded_bytes: task.downloaded_bytes,
+            speed_bytes_per_second: speed.map(|value| value.max(0) as u64),
+            created_at_secs: parse_timestamp_secs(&task.created_at),
+            status: task.status,
+            url: &task.url,
+        });
         view.completed_at_secs = parse_timestamp_secs(&task.completed_at);
         view.queue_order = task.queue_order;
         view.origin_url.clone_from(&task.origin_url);
@@ -436,51 +415,19 @@ impl DownloadTaskView {
         view
     }
 
-    pub(crate) fn remote(task: &fluxdown_protocol::RemoteTaskDto) -> Self {
-        let mut view = Self::new(
-            RowKey::Remote(task.id.clone()),
-            TaskSource::Remote,
-            String::new(),
-            task.file_name.clone(),
-            task.total_bytes.unwrap_or_default(),
-            task.downloaded_bytes,
-            Some(task.speed.max(0) as u64),
-            parse_timestamp_secs(&task.created_at),
-            match task.status {
-                fluxdown_protocol::RemoteTaskStatus::Pending
-                | fluxdown_protocol::RemoteTaskStatus::Accepted
-                | fluxdown_protocol::RemoteTaskStatus::Unknown => 0,
-                fluxdown_protocol::RemoteTaskStatus::Downloading => 1,
-                fluxdown_protocol::RemoteTaskStatus::Paused => 2,
-                fluxdown_protocol::RemoteTaskStatus::Completed => 3,
-                fluxdown_protocol::RemoteTaskStatus::Failed
-                | fluxdown_protocol::RemoteTaskStatus::Canceled => 4,
-            },
-            &task.url,
-        );
-        view.save_dir = task.save_dir.clone().unwrap_or_default();
-        view.error_message = task.error.clone().unwrap_or_default();
-        view.to_device.clone_from(&task.to_device);
-        view.remote_status = Some(task.status);
-        view
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "normalizes the same compact projection from local and remote wire tasks"
-    )]
-    fn new(
-        key: RowKey,
-        source: TaskSource,
-        queue_id: String,
-        name: String,
-        total_bytes: i64,
-        downloaded_bytes: i64,
-        speed_bytes_per_second: Option<u64>,
-        created_at_secs: i64,
-        status: i32,
-        url: &str,
-    ) -> Self {
+    fn new(seed: TaskViewSeed<'_>) -> Self {
+        let TaskViewSeed {
+            key,
+            source,
+            queue_id,
+            name,
+            total_bytes,
+            downloaded_bytes,
+            speed_bytes_per_second,
+            created_at_secs,
+            status,
+            url,
+        } = seed;
         let metadata_pending = name.trim().is_empty();
         let kind = FileKind::of_name(&name);
         let protocol = TaskProtocol::detect(url, &name);
@@ -542,15 +489,7 @@ impl DownloadTaskView {
             bt_download_limit_bps: 0,
             seed_upload_limit_bps: 0,
             bt_super_seeding: false,
-            to_device: String::new(),
-            remote_status: None,
         }
-    }
-
-    /// 远程任务能否执行该动作（本地任务恒为 `false`：走 daemon 命令）。
-    pub(crate) fn remote_can(&self, action: fluxdown_protocol::RemoteCommandAction) -> bool {
-        self.remote_status
-            .is_some_and(|status| dispatch::remote_action_applies(status, action))
     }
 
     /// 已完成但文件跟踪扫描判定产物已不在下载目录（被删除或移走）。
@@ -657,8 +596,7 @@ pub(crate) fn url_host(url: &str) -> &str {
     }
 }
 
-/// 任务时间戳 → Unix 秒。本地任务是秒级数字串，远程任务（FluxCloud）是 RFC3339；
-/// 两者都解析失败时为 0（界面按「未知」处理）。
+/// 任务时间戳 → Unix 秒；解析失败时为 0（界面按「未知」处理）。
 pub(crate) fn parse_timestamp_secs(value: &str) -> i64 {
     let value = value.trim();
     value.parse().unwrap_or_else(|_| {
@@ -683,12 +621,10 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::{
-        DownloadTaskView, RowKey, SidebarSelection, TaskProtocol, TaskSource, TaskState, url_host,
-    };
+    use super::{DownloadTaskView, RowKey, TaskProtocol, TaskSource, TaskState, url_host};
 
     #[test]
-    fn local_and_remote_wire_tasks_project_without_placeholders() {
+    fn local_wire_task_projects_without_placeholders() {
         let local = serde_json::from_value::<fluxdown_protocol::TaskDto>(json!({
             "taskId":"local-1","url":"https://user@example.com:8443/a?x=1","fileName":"a.bin",
             "saveDir":"/tmp","status":1,"downloadedBytes":50,"totalBytes":100,
@@ -706,30 +642,6 @@ mod tests {
         assert_eq!(local.protocol, TaskProtocol::Http);
         assert!(!local.metadata_pending);
 
-        let remote = serde_json::from_value::<fluxdown_protocol::RemoteTaskDto>(json!({
-            "id":"remote-1","url":"https://example.com/b","fileName":"b.bin",
-            "status":"paused","totalBytes":200,"downloadedBytes":20,"speed":0
-        }))
-        .expect("remote task");
-        let remote = DownloadTaskView::remote(&remote);
-        assert_eq!(remote.key, RowKey::Remote("remote-1".to_owned()));
-        assert_eq!(remote.source, TaskSource::Remote);
-        assert_eq!(remote.state, TaskState::Paused);
-
-        let targeted = serde_json::from_value::<fluxdown_protocol::RemoteTaskDto>(json!({
-            "id":"remote-2","fromDevice":"dev-a","toDevice":"dev-b","url":"https://example.com/c",
-            "fileName":null,"status":"someFutureStatus","downloadedBytes":0
-        }))
-        .expect("remote task with unknown status");
-        let targeted = DownloadTaskView::remote(&targeted);
-        assert_eq!(targeted.to_device, "dev-b");
-        assert!(targeted.name.is_empty());
-        assert_eq!(targeted.state, TaskState::Pending);
-        // 云端新状态：不可控制（包括删除）。
-        assert!(!targeted.remote_can(fluxdown_protocol::RemoteCommandAction::Pause));
-        assert!(!targeted.remote_can(fluxdown_protocol::RemoteCommandAction::Delete));
-        assert!(remote.remote_can(fluxdown_protocol::RemoteCommandAction::Resume));
-
         let probing = serde_json::from_value::<fluxdown_protocol::TaskDto>(json!({
             "taskId":"local-2","url":"magnet:?xt=urn:btih:abc","fileName":"",
             "saveDir":"/tmp","status":0,"downloadedBytes":0,"totalBytes":0,
@@ -740,46 +652,6 @@ mod tests {
         assert!(probing.metadata_pending);
         assert!(probing.name.is_empty());
         assert_eq!(probing.protocol, TaskProtocol::Bt);
-    }
-
-    #[test]
-    fn device_filter_matches_target_device_not_sender() {
-        let remote = |id: &str, from: &str, to: &str| {
-            let dto = serde_json::from_value::<fluxdown_protocol::RemoteTaskDto>(json!({
-                "id": id, "fromDevice": from, "toDevice": to, "url": "https://example.com/a",
-                "status": "downloading"
-            }))
-            .expect("remote task");
-            DownloadTaskView::remote(&dto)
-        };
-        let local = serde_json::from_value::<fluxdown_protocol::TaskDto>(json!({
-            "taskId":"l1","url":"https://example.com/l","fileName":"l.bin","saveDir":"/tmp",
-            "status":1,"downloadedBytes":0,"totalBytes":1,"errorMessage":"","createdAt":"1",
-            "proxyUrl":"","queueId":"main","checksum":""
-        }))
-        .expect("local task");
-        let local = DownloadTaskView::local(&local, None, false);
-        // Windows(dev-a) 把任务下发给 mac(dev-b)：选 mac 应看到它，选发起者 Windows 不应看到。
-        let sent = remote("r1", "dev-a", "dev-b");
-        assert!(SidebarSelection::device_matches("dev-b", &sent));
-        assert!(!SidebarSelection::device_matches("dev-a", &sent));
-        assert!(!SidebarSelection::device_matches(
-            SidebarSelection::LOCAL_DEVICE,
-            &sent
-        ));
-        assert!(SidebarSelection::device_matches(
-            SidebarSelection::ALL_DEVICES,
-            &sent
-        ));
-        assert!(SidebarSelection::device_matches(
-            SidebarSelection::LOCAL_DEVICE,
-            &local
-        ));
-        assert!(SidebarSelection::device_matches(
-            SidebarSelection::ALL_DEVICES,
-            &local
-        ));
-        assert!(!SidebarSelection::device_matches("dev-b", &local));
     }
 
     fn local_task(status: i32, seeding_status: i32, file_missing: bool) -> DownloadTaskView {
@@ -812,15 +684,6 @@ mod tests {
         for status in [0, 1, 2, 4] {
             assert!(!DownloadStatusFilter::Seeding.matches(&local_task(status, 1, false)));
         }
-        // 远程任务没有做种语义。
-        let remote = serde_json::from_value::<fluxdown_protocol::RemoteTaskDto>(json!({
-            "id":"r1","url":"https://example.com/a","status":"completed","downloadedBytes":0
-        }))
-        .expect("remote task");
-        let mut remote = DownloadTaskView::remote(&remote);
-        remote.seeding_status = 1;
-        assert!(!DownloadStatusFilter::Seeding.matches(&remote));
-        assert!(!remote.can_resume_seeding());
         // 做种项紧随「已完成」。
         let order = DownloadStatusFilter::ALL;
         let completed = order
@@ -882,20 +745,5 @@ mod tests {
         ] {
             assert_eq!(page(blocked).source_page_url(), None, "{blocked}");
         }
-    }
-
-    #[test]
-    fn remote_rfc3339_and_local_unix_timestamps_share_one_timeline() {
-        let remote = serde_json::from_value::<fluxdown_protocol::RemoteTaskDto>(json!({
-            "id":"r1","url":"https://example.com/a","status":"completed",
-            "downloadedBytes":0,"createdAt":"2026-09-28T13:40:00.123456Z"
-        }))
-        .expect("remote task");
-        assert_eq!(
-            DownloadTaskView::remote(&remote).created_at_secs,
-            1_790_602_800
-        );
-        assert_eq!(super::parse_timestamp_secs("1790602800"), 1_790_602_800);
-        assert_eq!(super::parse_timestamp_secs("not a time"), 0);
     }
 }

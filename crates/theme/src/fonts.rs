@@ -2,14 +2,14 @@ use gpui::{App, FontWeight, Pixels, SharedString, px};
 
 use crate::ResolvedTheme;
 
-/// 设备本地偏好，不进入主题文档或云同步目录。
+/// 设备本地偏好，不进入主题文档或设置目录。
 pub const FONT_FAMILY_KEY: &str = "desktop.font_family";
 
 /// 设备本地偏好：正文字号（整数 px，界面缩放前，如 `14`）；缺失时沿用主题正文字号。
-/// 不进入主题文档或云同步目录。
+/// 不进入主题文档或设置目录。
 pub const FONT_SIZE_KEY: &str = "desktop.font_size";
 
-/// 设备本地的正文字重，不进入主题文档或云同步目录。
+/// 设备本地的正文字重，不进入主题文档或设置目录。
 pub const FONT_WEIGHT_KEY: &str = "desktop.font_weight";
 
 /// 可接受的正文字号范围（px）。

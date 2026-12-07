@@ -371,13 +371,6 @@ pub(crate) fn event_detail_fields(detail: &str) -> Vec<EvidenceField> {
     }
 }
 
-/// 云名单署名行里的 URL（供点击打开）；没有则 `None`。
-pub(crate) fn attribution_url(line: &str) -> Option<&str> {
-    line.split_whitespace()
-        .map(|token| token.trim_matches(|c: char| matches!(c, ',' | ';' | '(' | ')')))
-        .find(|token| token.starts_with("https://") || token.starts_with("http://"))
-}
-
 /// 条目 / 事件的 `rule` 取值（筛选下拉用）：检测规则、云名单，以及手动 / 过滤文件条目的来源标记。
 pub(crate) const RULE_FILTERS: &[&str] = &[
     "excessive",
@@ -632,21 +625,6 @@ mod tests {
         assert!(event_detail_fields("   ").is_empty());
         // 合法 JSON 但不是对象：当作纯文本保留原样。
         assert_eq!(event_detail_fields("[1,2]").len(), 1);
-    }
-
-    #[test]
-    fn attribution_url_finds_the_link_in_a_credit_line() {
-        let line = "BTN-Collected-Rules by PBH-BTN, CC BY 4.0, https://github.com/PBH-BTN/BTN-Collected-Rules";
-        assert_eq!(
-            attribution_url(line),
-            Some("https://github.com/PBH-BTN/BTN-Collected-Rules")
-        );
-        assert_eq!(
-            attribution_url("(https://example.org/x)"),
-            Some("https://example.org/x")
-        );
-        assert_eq!(attribution_url("no link here"), None);
-        assert_eq!(attribution_url("javascript:alert(1)"), None);
     }
 }
 

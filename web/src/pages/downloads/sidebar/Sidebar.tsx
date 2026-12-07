@@ -1,4 +1,4 @@
-// 下载页侧栏（移植 crates/downloads/src/components/sidebar.rs）：状态 / 队列 / 设备三个分区。
+// 下载页侧栏（移植 crates/downloads/src/components/sidebar.rs）：状态 / 队列两个分区。
 
 import { useNavigate } from '@tanstack/react-router'
 import {
@@ -8,10 +8,6 @@ import {
   CircleArrowDown,
   CircleCheck,
   CirclePause,
-  Cpu,
-  Globe,
-  Link2,
-  Plus,
   Layers,
   Rows3,
   Settings,
@@ -22,21 +18,18 @@ import type { ReactNode } from 'react'
 import { useT } from '../../../i18n'
 import { categoryIconByKey } from '../../../lib/category-icons'
 import { cn } from '../../../lib/cn'
-import { LATER_QUEUE_ID, MAIN_QUEUE_ID, rpc, useConnection, usePref, usePrefBool } from '../../../lib/rpc'
-import type { CustomCategoryDto, LinkDeviceInfo, QueueDto } from '../../../lib/rpc'
+import { LATER_QUEUE_ID, MAIN_QUEUE_ID, rpc, usePrefBool } from '../../../lib/rpc'
+import type { CustomCategoryDto, QueueDto } from '../../../lib/rpc'
 import { ContextMenuArea, Icon, confirmDialog } from '../../../ui'
 import { toastRpcError } from '../../../lib/rpcToast'
 import type { MenuEntry } from '../../../ui'
-import { openNewDownload, openQueueManager } from '../dialogs'
+import { openQueueManager } from '../dialogs'
 import { SidebarCounts } from '../model/counts'
-import { mergeDevices } from '../model/devices'
-import type { DeviceEntry } from '../model/devices'
-import { LOCAL_DEVICE, SIDEBAR_SECTION_PREFS, STATUS_FILTERS, sameSelection } from '../model/filters'
+import { SIDEBAR_SECTION_PREFS, STATUS_FILTERS, sameSelection } from '../model/filters'
 import type { DownloadFilter, DownloadStatusFilter, SidebarSelection } from '../model/filters'
 import { categoryLabel, useDownloads } from '../state'
-import { AddDeviceDialog, RenameLinkDialog, confirmRemoveLinkDevice } from '../../settings/sections/link'
 
-type Section = 'status' | 'queues' | 'devices'
+type Section = 'status' | 'queues'
 
 const STATUS_ICON: Record<DownloadStatusFilter, LucideIcon> = {
   all: Layers,
@@ -59,7 +52,6 @@ const STATUS_LABEL_KEY: Record<DownloadStatusFilter, string> = {
 const SECTION_LABEL_KEY: Record<Section, string> = {
   status: 'sidebarStatus',
   queues: 'sidebarQueues',
-  devices: 'deviceSection',
 }
 
 const ROW =
@@ -176,25 +168,14 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const t = useT()
   const navigate = useNavigate()
   const d = useDownloads()
-  const { categories, queues, linkedDevices, sidebarSelection: current } = d
-  const localReady = useConnection().phase === 'ready'
+  const { categories, queues, sidebarSelection: current } = d
 
-  const [sectionOpen, setSectionOpen] = useState<Record<Section, boolean>>({ status: true, queues: true, devices: true })
+  const [sectionOpen, setSectionOpen] = useState<Record<Section, boolean>>({ status: true, queues: true })
   const [expanded, setExpanded] = useState<DownloadStatusFilter | null>('all')
 
   const showStatus = usePrefBool(SIDEBAR_SECTION_PREFS.status, true)
   const showQueues = usePrefBool(SIDEBAR_SECTION_PREFS.queues, true)
   const showCategory = usePrefBool(SIDEBAR_SECTION_PREFS.category, true)
-  const devicesPref = usePref<unknown>(SIDEBAR_SECTION_PREFS.devices)
-  // 其他设备只有局域网直连条目（云账号设备已随账户体系移除）。
-  const linkEntries = useMemo(
-    () => mergeDevices([], linkedDevices, { cloud: false, local: localReady }),
-    [linkedDevices, localReady],
-  )
-  const [renamingLink, setRenamingLink] = useState<LinkDeviceInfo | null>(null)
-  const [addingDevice, setAddingDevice] = useState(false)
-  // 设备区三态：显式设置按值；未设置时有直连设备才显示。
-  const showDevices = typeof devicesPref === 'boolean' ? devicesPref : linkEntries.length > 0
 
   const categoryEntries = useMemo<CustomCategoryDto[]>(
     () => categories.visible().map((rule) => rule.dto).filter((dto) => dto.builtinType !== 'all'),
@@ -260,34 +241,6 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       )
     }
     return entries
-  }
-
-  const devices: { id: string; label: string; online: boolean | null }[] = [
-    { id: LOCAL_DEVICE, label: t('thisDevice'), online: true },
-  ]
-
-  const downloadToLink = (device: DeviceEntry) => {
-    onNavigate?.()
-    openNewDownload({ target: `link:${device.id}` })
-  }
-
-  const linkMenu = (device: DeviceEntry): MenuEntry[] => {
-    const info = linkedDevices.find((item) => item.fingerprint === device.id)
-    const entries: MenuEntry[] = [
-      { type: 'item', key: 'download', label: t('deviceDownloadToThis'), onSelect: () => downloadToLink(device) },
-    ]
-    if (info) {
-      entries.push(
-        { type: 'item', key: 'rename', label: t('linkedDeviceRename'), onSelect: () => setRenamingLink(info) },
-        { type: 'separator', key: 'sep' },
-        { type: 'item', key: 'unpair', label: t('localDeviceUnpair'), destructive: true, onSelect: () => void confirmRemoveLinkDevice(t, info) },
-      )
-    }
-    return entries
-  }
-
-  const openAddDevice = () => {
-    setAddingDevice(true)
   }
 
   const sections: ReactNode[] = []
@@ -418,54 +371,9 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
     )
   }
 
-  if (showDevices) {
-    sections.push(
-      <div key="devices" className="flex w-full flex-col">
-        <SectionHeader section="devices" open={sectionOpen.devices} onToggle={() => toggleSection('devices')} />
-        <Collapse open={sectionOpen.devices}>
-          {devices.map((device) => {
-            const selection: SidebarSelection = { kind: 'device', deviceId: device.id }
-            return (
-              <NavRow
-                key={device.id}
-                selected={isSelected(selection)}
-                label={device.online === null ? `${device.label} · ${t('devicePresenceUnknown')}` : device.label}
-                icon={device.id === LOCAL_DEVICE ? Cpu : Globe}
-                count={counts.device(device.id)}
-                dot={device.online === true && device.id !== LOCAL_DEVICE}
-                onClick={() => select(selection)}
-              />
-            )
-          })}
-          {linkEntries.map((device) => (
-            <ContextMenuArea key={device.id} entries={() => linkMenu(device)} title={device.name}>
-              <NavRow
-                selected={false}
-                label={device.online === null ? `${device.name} · ${t('devicePresenceUnknown')}` : device.name}
-                icon={Link2}
-                count={0}
-                dot={device.online === true}
-                onClick={() => downloadToLink(device)}
-              />
-            </ContextMenuArea>
-          ))}
-          <NavRow
-            selected={false}
-            label={t('addDeviceEntry')}
-            icon={Plus}
-            count={0}
-            onClick={openAddDevice}
-          />
-        </Collapse>
-      </div>,
-    )
-  }
-
   return (
     <nav className="flex h-full w-full min-w-0 flex-col gap-3 overflow-y-auto overflow-x-hidden bg-chrome px-2 pt-2 pb-safe">
       {sections}
-      {renamingLink ? <RenameLinkDialog device={renamingLink} onClose={() => setRenamingLink(null)} /> : null}
-      {addingDevice ? <AddDeviceDialog onClose={() => setAddingDevice(false)} /> : null}
     </nav>
   )
 }

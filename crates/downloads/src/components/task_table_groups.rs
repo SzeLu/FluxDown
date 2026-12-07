@@ -218,20 +218,19 @@ impl DownloadTableDelegate {
         &self,
         entity: Entity,
         local: &[DownloadTaskView],
-        remote: &[DownloadTaskView],
     ) -> Option<GroupBucket> {
         if self.prefs.group_by == ViewGroupBy::Content {
             return match entity {
-                Entity::Task(id) => row_at(local, remote, id).and_then(super::content_group_bucket),
+                Entity::Task(id) => row_at(local, id).and_then(super::content_group_bucket),
                 Entity::Group(_) => None,
             };
         }
         match entity {
-            Entity::Task(id) => row_at(local, remote, id).map(|task| self.group_bucket(task)),
+            Entity::Task(id) => row_at(local, id).map(|task| self.group_bucket(task)),
             Entity::Group(ix) => {
                 let group = self.group_rows.get(ix)?;
                 Some(if self.prefs.group_by == ViewGroupBy::Type {
-                    self.type_bucket(&self.dominant_category(group, local, remote))
+                    self.type_bucket(&self.dominant_category(group, local))
                 } else {
                     self.group_bucket(&group.view)
                 })
@@ -251,18 +250,9 @@ impl DownloadTableDelegate {
     }
 
     /// 成员中数量最多的分类；并列取字节合计大者，再并列取分类规则靠前者。
-    fn dominant_category(
-        &self,
-        group: &GroupRow,
-        local: &[DownloadTaskView],
-        remote: &[DownloadTaskView],
-    ) -> String {
+    fn dominant_category(&self, group: &GroupRow, local: &[DownloadTaskView]) -> String {
         let mut tally: HashMap<&str, (usize, u64)> = HashMap::new();
-        for task in group
-            .members
-            .iter()
-            .filter_map(|id| row_at(local, remote, *id))
-        {
+        for task in group.members.iter().filter_map(|id| row_at(local, *id)) {
             let entry = tally.entry(self.categories.category_of(task)).or_default();
             entry.0 += 1;
             entry.1 += task.size_bytes;
@@ -293,15 +283,11 @@ impl DownloadTableDelegate {
         }
         let store = Rc::clone(&self.store);
         let local = store.local();
-        let remote = store.remote();
         for group in &mut self.group_rows {
             let Some(meta) = self.groups.get(&group.id) else {
                 continue;
             };
-            let members = group
-                .members
-                .iter()
-                .filter_map(|id| row_at(&local, &remote, *id));
+            let members = group.members.iter().filter_map(|id| row_at(&local, *id));
             group.aggregate = GroupAggregate::of(members.clone());
             group.view = group_sort_view(&group.id, meta, &group.aggregate, members);
         }

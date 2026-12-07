@@ -42,11 +42,6 @@ export function rpcErrorText(error: unknown, t: TFunction): string {
     case 'taskFileClearPending': return t('errReasonTaskFileClearPending')
     case 'browserRequestRequired': return t('taskErrorPostOnlyResume')
     case 'taskRestartTimeout': return t('errReasonTaskRestartTimeout')
-    case 'remoteTaskGone': return t('errReasonRemoteTaskGone')
-    case 'targetDeviceOffline': return t('errReasonTargetDeviceOffline')
-    case 'syncInvalidHeaders': return t('errReasonSyncInvalidHeaders')
-    case 'syncCredentialRequired': return t('errReasonSyncCredentialRequired')
-    case 'syncFeatureMissing': return t('errReasonSyncFeatureMissing')
   }
   const kind = rpcErrorKind(error)
   const base = t(RPC_ERROR_KEYS[kind])
@@ -60,7 +55,7 @@ export function rpcErrorText(error: unknown, t: TFunction): string {
 export function describeUploadError(error: unknown, t: TFunction): string {
   if (error instanceof RpcError) return rpcErrorText(error, t)
   if (error instanceof UploadError) {
-    if (error.kind === 'network') return t('accountErrorNetwork')
+    if (error.kind === 'network') return t('localServiceDisconnected')
     if (error.kind === 'aborted') return t('uploadAborted')
     if (error.status === 413) return t('uploadTooLarge')
   }

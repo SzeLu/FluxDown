@@ -73,7 +73,6 @@ import {
   forceRecheckViews,
   verifyTaskIntegrity,
 } from '../model/actions'
-import { remoteCan } from '../model/batchPlan'
 import {
   canChangeSegments,
   canChangeUrl,
@@ -119,9 +118,9 @@ interface TaskMenuContext {
 }
 
 const resumeApplies = (view: DownloadTaskView): boolean =>
-  (view.state !== 'completed' ? view.state !== 'downloading' : canResumeSeeding(view)) && remoteCan(view, 'resume')
+  view.state !== 'completed' ? view.state !== 'downloading' : canResumeSeeding(view)
 
-const pauseApplies = (view: DownloadTaskView): boolean => canPause(view) && remoteCan(view, 'pause')
+const pauseApplies = (view: DownloadTaskView): boolean => canPause(view)
 
 /** 「继续」作用的任务全是可恢复做种的已完成任务：菜单项改称「继续做种」（对齐 GPUI `resume_targets_only_seeds`）。 */
 export function resumeTargetsOnlySeeds(views: readonly DownloadTaskView[]): boolean {
@@ -156,7 +155,7 @@ export function buildTaskMenu({ t, views, queues, queueName, showDetail, selecti
   if (views.length === 0) return []
   const entries: MenuEntry[] = []
   const only = views.length === 1 ? views[0] : undefined
-  const allLocal = views.every((view) => view.source === 'local')
+  const allLocal = views.length > 0
 
   if (views.some(resumeApplies)) {
     const label = resumeTargetsOnlySeeds(views) ? t('seedingResume') : t('resume')
@@ -176,7 +175,7 @@ export function buildTaskMenu({ t, views, queues, queueName, showDetail, selecti
         onSelect: () => void confirmIgnorePluginRetry(only.taskId),
       })
     }
-    if (only.source === 'local') {
+    if (only !== undefined) {
       // 已完成 / 失败的任务不会处于 Boost；残留标记也只显示「优先下载」，点击给出提示。
       const ended = only.state === 'completed' || only.state === 'failed'
       entries.push({
@@ -352,7 +351,7 @@ export function buildTaskMenu({ t, views, queues, queueName, showDetail, selecti
       onSelect: selection.selectAll,
     })
   }
-  const localTaskIds = views.filter((view) => view.source === 'local').map((view) => view.taskId)
+  const localTaskIds = views.map((view) => view.taskId)
   if (localTaskIds.length > 0) entries.push(...pluginTaskMenuEntries(t, pluginCommands, localTaskIds))
   entries.push({ type: 'separator', key: 'sep-delete' })
   entries.push({
@@ -371,7 +370,7 @@ export function buildTaskMenu({ t, views, queues, queueName, showDetail, selecti
     destructive: true,
     onSelect: () => void confirmDeleteWithFiles(views),
   })
-  const firstLocal = views.find((view) => view.source === 'local')
+  const firstLocal = views[0]
   if (firstLocal) {
     entries.push({
       type: 'item',

@@ -32,11 +32,11 @@ export const STATUS_TEXT: Record<TaskState, string> = {
 }
 
 /** 任务行状态文案颜色：做种中 / 排队做种用成功色（绿），其余按状态。 */
-export const taskStatusClass = (view: Pick<DownloadTaskView, 'source' | 'state' | 'seedingStatus'>): string =>
+export const taskStatusClass = (view: Pick<DownloadTaskView, 'state' | 'seedingStatus'>): string =>
   isSeeding(view) ? 'text-success' : STATUS_TEXT[view.state]
 
 /** 速度列的上传速率：做种中且有采样（> 0）时返回「↑ 速率/s」，否则 null。 */
-export function seedingUploadLabel(view: Pick<DownloadTaskView, 'source' | 'state' | 'seedingStatus' | 'uploadSpeed'>, units?: FileSizeUnits): string | null {
+export function seedingUploadLabel(view: Pick<DownloadTaskView, 'state' | 'seedingStatus' | 'uploadSpeed'>, units?: FileSizeUnits): string | null {
   if (view.seedingStatus !== 1 || !isSeeding(view)) return null
   return view.uploadSpeed !== null && view.uploadSpeed > 0 ? `↑ ${formatBytes(view.uploadSpeed, units)}/s` : null
 }
@@ -53,7 +53,7 @@ export function formatEta(t: Translate, seconds: number): string {
  */
 export function taskStateLabel(
   t: Translate,
-  view: Pick<DownloadTaskView, 'state' | 'preparing' | 'source' | 'seedingStatus'>,
+  view: Pick<DownloadTaskView, 'state' | 'preparing' | 'seedingStatus'>,
 ): string {
   if (view.state === 'pending' && view.preparing) return t('statusPreparing')
   // 做种中 / 排队做种覆盖「已完成」；停止做种的完成态保持普通已完成文案。

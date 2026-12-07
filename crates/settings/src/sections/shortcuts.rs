@@ -1,7 +1,7 @@
 //! 「快捷键」设置页：应用内 / 全局两个 Tab，逐动作展示触发器、录制新触发器、恢复默认。
 //!
 //! 偏好为设备本地的 agent 偏好（`desktop.shortcuts.app` / `desktop.shortcuts.global`，
-//! 不在云同步目录内）；纯逻辑见 [`crate::shortcut_record`]。
+//! 为设备本地）；纯逻辑见 [`crate::shortcut_record`]。
 
 use std::rc::Rc;
 use std::time::Instant;

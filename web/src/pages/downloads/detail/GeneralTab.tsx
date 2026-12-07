@@ -96,8 +96,8 @@ export function GeneralTab({ view }: { view: DownloadTaskView }) {
         </DetailRow>
         <DetailRow label={t('taskQueueLabel')}>{queueLabel}</DetailRow>
         {checksum !== '' ? <DetailRow label={t('taskChecksum')}>{checksum}</DetailRow> : null}
-        {view.source === 'local' && completed ? <FileHashRow view={view} /> : null}
-        {view.source === 'local' && view.protocol === 'bt' ? <InfoHashV2Row taskId={view.taskId} hasMetadata={btMetadataReady(view)} /> : null}
+        {completed ? <FileHashRow view={view} /> : null}
+        {view.protocol === 'bt' ? <InfoHashV2Row taskId={view.taskId} hasMetadata={btMetadataReady(view)} /> : null}
         <DetailRow label={t('taskProxy')}>{proxy}</DetailRow>
         {dto && dto.autoRoute !== '' ? <DetailRow label={t('taskRoute')}>{routeLabel(t, dto.autoRoute)}</DetailRow> : null}
         {dto?.ignoreTlsErrors ? <DetailRow label={t('taskIgnoreTlsErrors')}>✓</DetailRow> : null}

@@ -1,7 +1,7 @@
 // 防吸血数据钩子：状态轮询 + `btGuardChanged` 事件刷新；条目 / 事件分页追加。
 
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
-import { rpc, useAgent, useServiceEvents } from '../../../../../lib/rpc'
+import { rpc, useServiceEvents } from '../../../../../lib/rpc'
 import type { BtGuardStateDto, EventFrame } from '../../../../../lib/rpc'
 import { errorMessage } from '../../../../../lib/rpc/error'
 import { GUARD_PAGE_SIZE, isGuardChangedFrame } from '../../../../../lib/btGuard'
@@ -14,11 +14,6 @@ const STATE_POLL_MS = 5000
 const CHANGE_DEBOUNCE_MS = 400
 /** 单页上限（协议 `BT_GUARD_LIST_MAX_LIMIT`）。 */
 const MAX_LIMIT = 500
-
-/** 已登录（有云账号会话）。 */
-export function useLoggedIn(): boolean {
-  return useAgent((snapshot) => snapshot.session !== null && snapshot.session !== undefined, false)
-}
 
 /** 防吸血条目 / 状态变化事件（去抖后回调）；daemon 直达与经 agent 转发两种帧都认。 */
 export function useGuardChanged(onChange: () => void): void {

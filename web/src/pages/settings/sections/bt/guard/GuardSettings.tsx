@@ -1,19 +1,17 @@
-// 设置 › BT › 防吸血：总开关与状态、今日统计、检测规则、客户端规则、阈值、处置、豁免、云名单、过滤文件订阅、证据上报。
+// 设置 › BT › 防吸血：总开关与状态、今日统计、检测规则、客户端规则、阈值、处置、豁免、过滤文件订阅。
 
 import { useState } from 'react'
 import { byteUnit, useFileSizeUnits } from '../../../../../lib/fileSizeUnits'
 import { useT } from '../../../../../i18n'
-import { cloudStatusKind, reportGate, reportSwitchDisabled } from '../../../../../lib/btGuard'
-import type { CloudStatusKind } from '../../../../../lib/btGuard'
-import type { BtGuardCloudStatusDto, BtGuardFilterSourceDto, BtGuardStateDto } from '../../../../../lib/rpc'
+import type { BtGuardFilterSourceDto, BtGuardStateDto } from '../../../../../lib/rpc'
 import { rpc } from '../../../../../lib/rpc'
 import { toastRpcError } from '../../../../../lib/rpcToast'
 import { formatBytes } from '../../../../downloads/model/task'
-import { Button, ConfirmFooter, Dialog, Switch } from '../../../../../ui'
-import { DaemonEnumRow, DaemonNumberRow, DaemonSwitchRow, SettingsCustomRow, SettingsRow, SettingsSection, setDaemonBool, useDaemonBool } from '../../../kit'
+import { Button } from '../../../../../ui'
+import { DaemonEnumRow, DaemonNumberRow, DaemonSwitchRow, SettingsCustomRow, SettingsSection, useDaemonBool } from '../../../kit'
 import { ListEditorRow } from '../../subscription'
 import { formatUnix } from '../../subscription/listFormat'
-import { useGuardState, useLoggedIn } from './useGuard'
+import { useGuardState } from './useGuard'
 import type { GuardStateResult } from './useGuard'
 import { ClientRulesSection } from './ClientRulesSection'
 
@@ -53,7 +51,6 @@ function GeneralSection({ guard }: { guard: GuardStateResult }) {
           <Button
             variant="outline"
             onClick={() => {
-              rpc.daemon.bt.guard.cloudRefresh().catch(toastRpcError)
               reload()
             }}
           >
@@ -150,68 +147,6 @@ function ExemptionsSection({ disabled }: { disabled: boolean }) {
   )
 }
 
-const CLOUD_STATUS_TEXT: Record<Exclude<CloudStatusKind, 'ok'>, string> = {
-  disabled: 'btGuardCloudDisabled',
-  none: 'btGuardCloudNone',
-  stale: 'btGuardCloudStale',
-  rejected: 'btGuardCloudRejected',
-  error: 'btGuardCloudLastError',
-}
-
-function CloudStatusCard({ cloud, enabled }: { cloud: BtGuardCloudStatusDto; enabled: boolean }) {
-  const t = useT()
-  const kind = cloudStatusKind(cloud, enabled)
-  const hasDoc = kind !== 'disabled' && cloud.sequence > 0
-  const problem =
-    kind === 'ok'
-      ? null
-      : t(CLOUD_STATUS_TEXT[kind], { reason: cloud.rejectedReason ?? '', error: cloud.lastError ?? '' })
-  const quiet = kind === 'none' || kind === 'disabled'
-  const attribution = cloud.attribution ?? []
-  return (
-    <SettingsCustomRow className="flex flex-col gap-2">
-      {hasDoc ? (
-        <div className="flex flex-col gap-0.5 text-xs text-muted-foreground">
-          <span className="text-sm text-foreground">{t('btGuardCloudSequence', { n: cloud.sequence })}</span>
-          <span>{t('btGuardCloudEntries', { entries: cloud.entries, rules: cloud.clientRules })}</span>
-          {cloud.updatedAt > 0 ? <span>{t('btGuardCloudUpdatedAt', { time: formatUnix(cloud.updatedAt) })}</span> : null}
-          {cloud.expiresAt > 0 ? <span>{t('btGuardCloudExpiresAt', { time: formatUnix(cloud.expiresAt) })}</span> : null}
-        </div>
-      ) : null}
-      {problem !== null ? (
-        <span
-          role={quiet ? undefined : 'alert'}
-          title={problem}
-          className={quiet ? 'line-clamp-4 break-words text-xs text-muted-foreground' : 'line-clamp-4 break-words text-xs text-destructive'}
-        >
-          {problem}
-        </span>
-      ) : null}
-      {attribution.length > 0 ? (
-        <div className="flex flex-col gap-0.5 border-t border-hairline pt-2 text-caption text-text-tertiary">
-          <span>{t('btGuardCloudAttribution')}</span>
-          {attribution.map((line) => (
-            <span key={line} className="break-words">
-              {line}
-            </span>
-          ))}
-        </div>
-      ) : null}
-    </SettingsCustomRow>
-  )
-}
-
-function CloudSection({ data, disabled }: { data: BtGuardStateDto | null; disabled: boolean }) {
-  const t = useT()
-  const cloudEnabled = useDaemonBool('bt_guard_cloud_enabled')
-  return (
-    <SettingsSection title={t('btGuardSectionCloud')}>
-      <DaemonSwitchRow configKey="bt_guard_cloud_enabled" titleKey="btGuardCloudEnabled" descKey="btGuardCloudEnabledDesc" disabled={disabled} />
-      <DaemonEnumRow configKey="bt_guard_cloud_mode" titleKey="btGuardCloudMode" labelPrefix="btGuardMode" disabled={disabled || !cloudEnabled} />
-      {data ? <CloudStatusCard cloud={data.cloud} enabled={cloudEnabled} /> : null}
-    </SettingsSection>
-  )
-}
 
 function FilterSourceLine({ source }: { source: BtGuardFilterSourceDto }) {
   const t = useT()
@@ -269,66 +204,6 @@ function FilterSection({ guard, disabled }: { guard: GuardStateResult; disabled:
   )
 }
 
-function ReportSection({ disabled }: { disabled: boolean }) {
-  const t = useT()
-  const loggedIn = useLoggedIn()
-  const enabled = useDaemonBool('bt_guard_report_enabled')
-  const [consent, setConsent] = useState(false)
-  const needLogin = reportGate(loggedIn) === 'needLogin'
-  // 「关闭」永远可用：总开关关闭 / 未登录只阻止新开启，已开启的上报仍可关掉。
-  const switchDisabled = reportSwitchDisabled({ enabled, loggedIn, guardDisabled: disabled })
-  const title = t('btGuardReportEnabled')
-  return (
-    <SettingsSection title={t('btGuardSectionReport')}>
-      <SettingsRow title={title} description={t('btGuardReportEnabledDesc')} compact disabled={switchDisabled}>
-        <Switch
-          checked={enabled}
-          disabled={switchDisabled}
-          aria-label={title}
-          onCheckedChange={(next) => {
-            if (next) setConsent(true)
-            else setDaemonBool('bt_guard_report_enabled', false)
-          }}
-        />
-      </SettingsRow>
-      {needLogin ? (
-        <SettingsCustomRow>
-          <span role="status" className="text-xs text-muted-foreground">
-            {t('btGuardReportLoginRequired')}
-          </span>
-        </SettingsCustomRow>
-      ) : null}
-      <SettingsCustomRow className="flex flex-col gap-1">
-        <span className="text-xs font-medium text-foreground">{t('btGuardReportContentsTitle')}</span>
-        <span className="whitespace-pre-line text-xs text-muted-foreground">{t('btGuardReportContents')}</span>
-      </SettingsCustomRow>
-      <Dialog
-        open={consent}
-        onOpenChange={setConsent}
-        title={t('btGuardReportConsentTitle')}
-        footer={
-          <ConfirmFooter
-            okLabel={t('btGuardReportConsentConfirm')}
-            onCancel={() => setConsent(false)}
-            onOk={() => {
-              setDaemonBool('bt_guard_report_enabled', true)
-              setConsent(false)
-            }}
-          />
-        }
-      >
-        <div className="flex flex-col gap-3 text-sm text-foreground">
-          <p className="whitespace-pre-line">{t('btGuardReportConsentBody')}</p>
-          <div className="flex flex-col gap-1 rounded-md border border-hairline p-3">
-            <span className="text-xs font-medium">{t('btGuardReportContentsTitle')}</span>
-            <span className="whitespace-pre-line text-xs text-muted-foreground">{t('btGuardReportContents')}</span>
-          </div>
-        </div>
-      </Dialog>
-    </SettingsSection>
-  )
-}
-
 export function GuardSettingsTab() {
   const guard = useGuardState()
   const enabled = useDaemonBool('bt_guard_enabled')
@@ -342,9 +217,7 @@ export function GuardSettingsTab() {
       <ThresholdsSection disabled={off} />
       <ActionsSection disabled={off} />
       <ExemptionsSection disabled={off} />
-      <CloudSection data={guard.data} disabled={off} />
       <FilterSection guard={guard} disabled={off} />
-      <ReportSection disabled={off} />
     </>
   )
 }

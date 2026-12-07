@@ -1,6 +1,6 @@
 //! 「新建下载」里的快捷添加网址规则对话框：从当前链接自动识别网址模式（CDN 子域通配、
 //! 哈希路径段丢弃，见 `model::save_dir_category::suggest_url_pattern`），确认后追加进
-//! `custom_categories` 偏好（云同步，与设置页同一条写入链路）并让本表单立即按新规则
+//! `custom_categories` 设备本地偏好（与设置页同一条写入链路）并让本表单立即按新规则
 //! 预测保存目录（网址规则固定优先）。
 //!
 //! 偏好写入由对话框自己发起：保存时在表单当前持有的最新 `custom_categories`（宿主随偏好
@@ -160,7 +160,7 @@ impl UrlRuleDialog {
             self.fail("urlRuleSaveFailed", cx);
             return;
         };
-        let write = self.port.execute(DownloadsCommand::SetSyncedPreference {
+        let write = self.port.execute(DownloadsCommand::SetLocalPreference {
             key: fluxdown_protocol::CUSTOM_CATEGORIES_PREF_KEY,
             value,
         });

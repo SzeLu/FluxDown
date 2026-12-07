@@ -38,13 +38,11 @@ struct BoundCounts {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum RowId {
     Local(usize),
-    Remote(usize),
 }
 
 #[derive(Default)]
 pub(crate) struct TaskStore {
     local: RefCell<Vec<DownloadTaskView>>,
-    remote: RefCell<Vec<DownloadTaskView>>,
     /// 本地 task_id → `local` 下标。
     index: RefCell<HashMap<String, usize>>,
     generation: Cell<u64>,
@@ -92,26 +90,15 @@ impl TaskStore {
         Ref::map(self.local.borrow(), Vec::as_slice)
     }
 
-    pub(crate) fn remote(&self) -> Ref<'_, [DownloadTaskView]> {
-        Ref::map(self.remote.borrow(), Vec::as_slice)
-    }
-
     pub(crate) fn row(&self, id: RowId) -> Option<Ref<'_, DownloadTaskView>> {
         match id {
             RowId::Local(ix) => Ref::filter_map(self.local.borrow(), |rows| rows.get(ix)).ok(),
-            RowId::Remote(ix) => Ref::filter_map(self.remote.borrow(), |rows| rows.get(ix)).ok(),
         }
     }
 
     pub(crate) fn row_id(&self, key: &RowKey) -> Option<RowId> {
         match key {
             RowKey::Local(id) => self.find_local(id).map(RowId::Local),
-            RowKey::Remote(id) => self
-                .remote
-                .borrow()
-                .iter()
-                .position(|row| row.key.task_id() == id)
-                .map(RowId::Remote),
         }
     }
 
@@ -257,13 +244,7 @@ impl TaskStore {
             .as_ref()
             .is_some_and(|bound| Rc::ptr_eq(bound, categories));
         if !bound {
-            let counts = SidebarCounts::compute(
-                self.local
-                    .borrow()
-                    .iter()
-                    .chain(self.remote.borrow().iter()),
-                categories,
-            );
+            let counts = SidebarCounts::compute(self.local.borrow().iter(), categories);
             *self.bound_counts.borrow_mut() = BoundCounts {
                 categories: Some(Rc::clone(categories)),
                 counts,
@@ -357,30 +338,6 @@ impl TaskStore {
         self.reset_changes();
         self.rebuild_aggregates(&rows);
         *self.local.borrow_mut() = rows;
-        if same_rows {
-            self.bump();
-        } else {
-            self.bump_structure();
-        }
-    }
-
-    pub(crate) fn replace_remote(&self, rows: Vec<DownloadTaskView>) {
-        self.invalidate_view_fields();
-        let same_rows = same_row_keys(&self.remote.borrow(), &rows);
-        self.reset_changes();
-        {
-            // 远程行很少：只调整它们对已绑定计数的贡献，不触发本地大表重算。
-            let mut bound = self.bound_counts.borrow_mut();
-            if let Some(categories) = bound.categories.clone() {
-                for old in self.remote.borrow().iter() {
-                    bound.counts.remove(old, &categories);
-                }
-                for new in &rows {
-                    bound.counts.add(new, &categories);
-                }
-            }
-        }
-        *self.remote.borrow_mut() = rows;
         if same_rows {
             self.bump();
         } else {
@@ -534,7 +491,6 @@ fn same_view_fields(left: &DownloadTaskView, right: &DownloadTaskView) -> bool {
         && left.created_at_secs == right.created_at_secs
         && left.group_id == right.group_id
         && left.save_dir == right.save_dir
-        && left.to_device == right.to_device
         && left.seeding_status == right.seeding_status
         && left.file_missing == right.file_missing
         && left.category_override == right.category_override
@@ -571,10 +527,7 @@ mod tests {
     }
 
     fn assert_counts_match_rescan(store: &TaskStore, categories: &Rc<CategoryIndex>) {
-        let expected = SidebarCounts::compute(
-            store.local().iter().chain(store.remote().iter()),
-            categories,
-        );
+        let expected = SidebarCounts::compute(store.local().iter(), categories);
         let actual = store.sidebar_counts(categories);
         let mut category_ids: Vec<Option<String>> = vec![None, Some("missing".to_owned())];
         category_ids.extend(
@@ -675,26 +628,6 @@ mod tests {
             }
             assert_counts_match_rescan(&store, &categories);
         }
-    }
-
-    #[test]
-    fn replacing_remote_rows_adjusts_bound_counts_without_a_local_rescan() {
-        let categories = Rc::new(CategoryIndex::from_dtos(
-            CustomCategoryDto::builtin_defaults(),
-        ));
-        let store = TaskStore::default();
-        store.replace_local(vec![row("a", 1, "q0", "a.zip"), row("b", 3, "q1", "b.zip")]);
-        assert_counts_match_rescan(&store, &categories);
-        let mut remote = row("r", 2, "", "r.zip");
-        remote.key = crate::model::RowKey::Remote("r".into());
-        remote.source = crate::model::TaskSource::Remote;
-        remote.to_device = "device".into();
-        store.replace_remote(vec![remote.clone()]);
-        assert_counts_match_rescan(&store, &categories);
-        assert_eq!(store.sidebar_counts(&categories).device("device"), 1);
-        store.replace_remote(Vec::new());
-        assert_counts_match_rescan(&store, &categories);
-        assert_eq!(store.sidebar_counts(&categories).device("device"), 0);
     }
 
     #[test]

@@ -35,7 +35,7 @@ fluxdown-agent  ---- HTTPS/SSE ----> FluxCloud
 - `fluxdown_engine` 只执行下载领域行为；agent 不直接依赖或调用 engine，必须经 daemon 协议。
 - UI 只管理表单草稿、选择、路由、滚动、窗口等展示状态；关闭全部 UI 后 daemon 与 agent 的后台状态机仍可继续（是否继续由 agent 的驻留策略决定，UI 不自建托盘或常驻逻辑）。
 - 进程退出分两种且不得混用：完全退出走 `system.shutdown`（agent 先关停 daemon，连接以 `service-quit` 关闭，客户端不得重拉）；SIGTERM 只退出收到信号的进程。
-- 下载设置云同步由 agent 协调，但最终值必须先由 daemon 校验、持久化和应用；禁止 agent 与 daemon 各存一份可独立修改的下载设置。
+- 下载设置只由 daemon 校验、持久化和应用；禁止 agent 与 daemon 各存一份可独立修改的下载设置。
 
 ## 协议与传输
 

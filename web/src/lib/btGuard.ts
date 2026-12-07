@@ -1,8 +1,7 @@
-// BT 防吸血的纯逻辑（GPUI `crates/settings` / Android / iOS 的同名判定逐条对齐）：
-// CIDR 校验、时长预设、剩余时长、证据摘要、列表查询、批量分块、上报与云名单状态判定、Peer 处置状态。
+// BT 防吸血的纯逻辑（GPUI `crates/settings` 的同名判定逐条对齐）：
+// CIDR 校验、时长预设、剩余时长、证据摘要、列表查询、批量分块与 Peer 处置状态。
 
 import type {
-  BtGuardCloudStatusDto,
   BtGuardEntriesAddParams,
   BtGuardEntriesListParams,
   BtGuardEntryDto,
@@ -292,32 +291,6 @@ export function removableIds(entries: readonly BtGuardEntryDto[], selected: Read
   return entries.filter((entry) => selected.has(entry.id) && canRemoveEntry(entry)).map((entry) => entry.id)
 }
 
-// ── 云名单 / 上报状态 ──
-
-export type CloudStatusKind = 'disabled' | 'none' | 'stale' | 'rejected' | 'error' | 'ok'
-
-/** 云名单状态卡的主状态（优先级：未启用 > 无文档 > 已过期 > 被拒 > 拉取失败 > 正常）。 */
-export function cloudStatusKind(cloud: BtGuardCloudStatusDto, enabled: boolean): CloudStatusKind {
-  if (!enabled) return 'disabled'
-  if (cloud.sequence === 0) return cloud.rejectedReason ? 'rejected' : cloud.lastError ? 'error' : 'none'
-  if (cloud.stale) return 'stale'
-  if (cloud.rejectedReason) return 'rejected'
-  if (cloud.lastError) return 'error'
-  return 'ok'
-}
-
-export type ReportGate = 'ready' | 'needLogin'
-
-/** 证据上报仅登录用户可用：开关可以开，但未登录时不会实际上报。 */
-export function reportGate(loggedIn: boolean): ReportGate {
-  return loggedIn ? 'ready' : 'needLogin'
-}
-
-/** 实际是否在上报：开关打开且已登录。 */
-export function reportActive(enabled: boolean, loggedIn: boolean): boolean {
-  return enabled && loggedIn
-}
-
 // ── Peer 嫌疑 / 处置 ──
 
 export type PeerSuspicion = 'none' | 'weak' | 'medium' | 'strong'
@@ -425,6 +398,3 @@ export function countdownIntervalMs(secs: readonly (number | undefined)[]): numb
 }
 
 /** 上报开关是否置灰：只在「未开启」时受总开关 / 登录限制；已开启的上报始终可以关闭。 */
-export function reportSwitchDisabled(state: { enabled: boolean; loggedIn: boolean; guardDisabled: boolean }): boolean {
-  return !state.enabled && (state.guardDisabled || !state.loggedIn)
-}

@@ -1,15 +1,12 @@
-//! 侧栏计数：一次扫描得出「状态 × 分类」「队列」「设备」全部桶的任务数。
+//! 侧栏计数：一次扫描得出「状态 × 分类」「队列」全部桶的任务数。
 //!
-//! 侧栏每帧要为每个状态项、分类子项、队列、设备各显示一个数字；逐项扫描全部任务是
-//! O(项数 × 任务数)。这里对全部任务只扫一遍，结果与逐项按 [`DownloadFilter::matches`] /
-//! [`SidebarSelection::device_matches`] 计数逐一相同，调用方按存储 generation 缓存。
+//! 侧栏每帧要为每个状态项、分类子项、队列各显示一个数字；逐项扫描全部任务是
+//! O(项数 × 任务数)。这里对全部任务只扫一遍，结果与逐项按 [`DownloadFilter::matches`]
+//! 计数逐一相同，调用方按存储 generation 缓存。
 
 use std::collections::HashMap;
 
-use super::{
-    CategoryIndex, DownloadFilter, DownloadStatusFilter, DownloadTaskView, SidebarSelection,
-    TaskSource,
-};
+use super::{CategoryIndex, DownloadFilter, DownloadStatusFilter, DownloadTaskView};
 
 #[derive(Default)]
 pub(crate) struct SidebarCounts {
@@ -17,16 +14,12 @@ pub(crate) struct SidebarCounts {
     by_status: [usize; DownloadStatusFilter::COUNT],
     /// 分类 id → 各状态的任务数。只含至少命中过一个任务的分类。
     by_category: HashMap<String, [usize; DownloadStatusFilter::COUNT]>,
-    /// 本地任务按队列。
+    /// 任务按队列。
     by_queue: HashMap<String, usize>,
-    local: usize,
-    remote: usize,
-    /// 远程任务按目标设备。
-    by_device: HashMap<String, usize>,
 }
 
 impl SidebarCounts {
-    /// 扫描全部任务（本地 + 远程）。
+    /// 扫描全部任务。
     pub(crate) fn compute<'a>(
         tasks: impl IntoIterator<Item = &'a DownloadTaskView>,
         categories: &CategoryIndex,
@@ -55,30 +48,16 @@ impl SidebarCounts {
                 self.by_category.insert(id.to_owned(), buckets);
             }
         });
-        match task.source {
-            TaskSource::Local => {
-                self.local += 1;
-                match self.by_queue.get_mut(&task.queue_id) {
-                    Some(count) => *count += 1,
-                    None => {
-                        self.by_queue.insert(task.queue_id.clone(), 1);
-                    }
-                }
-            }
-            TaskSource::Remote => {
-                self.remote += 1;
-                match self.by_device.get_mut(&task.to_device) {
-                    Some(count) => *count += 1,
-                    None => {
-                        self.by_device.insert(task.to_device.clone(), 1);
-                    }
-                }
+        match self.by_queue.get_mut(&task.queue_id) {
+            Some(count) => *count += 1,
+            None => {
+                self.by_queue.insert(task.queue_id.clone(), 1);
             }
         }
     }
 
-    /// 撤销 [`Self::add`] 对同一任务（同一状态 / 分类 / 队列 / 设备）的计入；清零的分类、队列、
-    /// 设备桶一并移除，结果与对剩余任务重新 [`Self::compute`] 相同。
+    /// 撤销 [`Self::add`] 对同一任务（同一状态 / 分类 / 队列）的计入；清零的分类、队列桶
+    /// 一并移除，结果与对剩余任务重新 [`Self::compute`] 相同。
     pub(crate) fn remove(&mut self, task: &DownloadTaskView, categories: &CategoryIndex) {
         let mut statuses = [None; DownloadStatusFilter::COUNT];
         for status in DownloadStatusFilter::ALL {
@@ -99,16 +78,7 @@ impl SidebarCounts {
                 }
             }
         });
-        match task.source {
-            TaskSource::Local => {
-                self.local = self.local.saturating_sub(1);
-                decrement(&mut self.by_queue, &task.queue_id);
-            }
-            TaskSource::Remote => {
-                self.remote = self.remote.saturating_sub(1);
-                decrement(&mut self.by_device, &task.to_device);
-            }
-        }
+        decrement(&mut self.by_queue, &task.queue_id);
     }
 
     /// 与 `tasks.filter(|task| filter.matches(task, categories)).count()` 相同。
@@ -123,20 +93,10 @@ impl SidebarCounts {
         }
     }
 
-    /// 本地任务中属于该队列的数量。
+    /// 任务中属于该队列的数量。
     #[must_use]
     pub(crate) fn queue(&self, queue_id: &str) -> usize {
         self.by_queue.get(queue_id).copied().unwrap_or(0)
-    }
-
-    /// 与 [`SidebarSelection::device_matches`] 逐任务计数相同。
-    #[must_use]
-    pub(crate) fn device(&self, device_id: &str) -> usize {
-        match device_id {
-            SidebarSelection::LOCAL_DEVICE => self.local,
-            SidebarSelection::ALL_DEVICES => self.local + self.remote,
-            id => self.by_device.get(id).copied().unwrap_or(0),
-        }
     }
 }
 
@@ -165,10 +125,7 @@ mod tests {
     use fluxdown_protocol::CustomCategoryDto;
 
     use super::SidebarCounts;
-    use crate::model::{
-        CategoryIndex, DownloadFilter, DownloadStatusFilter, DownloadTaskView, SidebarSelection,
-        TaskSource,
-    };
+    use crate::model::{CategoryIndex, DownloadFilter, DownloadStatusFilter, DownloadTaskView};
 
     fn local(id: usize, name: &str, status: i32, queue: &str) -> DownloadTaskView {
         let dto = serde_json::from_value::<fluxdown_protocol::TaskDto>(serde_json::json!({
@@ -179,13 +136,6 @@ mod tests {
         }))
         .expect("task");
         DownloadTaskView::local(&dto, None, false)
-    }
-
-    fn remote(id: usize, device: &str, status: i32) -> DownloadTaskView {
-        let mut view = local(id, "r.bin", status, "main");
-        view.source = TaskSource::Remote;
-        view.to_device = device.to_owned();
-        view
     }
 
     fn custom(id: &str, mode: &str, extensions: &[&str], pattern: &str) -> CustomCategoryDto {
@@ -227,13 +177,10 @@ mod tests {
                 tasks.push(local(tasks.len(), name, status, queue));
             }
         }
-        tasks.push(remote(900, "dev-a", 1));
-        tasks.push(remote(901, "dev-a", 3));
-        tasks.push(remote(902, "dev-b", 2));
         tasks
     }
 
-    /// 每个桶都与「逐任务调用 `filter.matches` / `device_matches` 再计数」的结果对照。
+    /// 每个桶都与「逐任务调用 `filter.matches` 再计数」的结果对照。
     fn assert_equivalent(categories: &CategoryIndex, tasks: &[DownloadTaskView]) {
         let counts = SidebarCounts::compute(tasks, categories);
         let mut category_ids: Vec<Option<String>> = vec![None, Some("missing".to_owned())];
@@ -257,24 +204,8 @@ mod tests {
             }
         }
         for queue in ["main", "later", "absent"] {
-            let expected = tasks
-                .iter()
-                .filter(|task| task.source == TaskSource::Local && task.queue_id == queue)
-                .count();
+            let expected = tasks.iter().filter(|task| task.queue_id == queue).count();
             assert_eq!(counts.queue(queue), expected, "queue {queue}");
-        }
-        for device in [
-            SidebarSelection::LOCAL_DEVICE,
-            SidebarSelection::ALL_DEVICES,
-            "dev-a",
-            "dev-b",
-            "dev-none",
-        ] {
-            let expected = tasks
-                .iter()
-                .filter(|task| SidebarSelection::device_matches(device, task))
-                .count();
-            assert_eq!(counts.device(device), expected, "device {device}");
         }
     }
 

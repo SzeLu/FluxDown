@@ -291,9 +291,9 @@ describe('RPC connection lifecycle', () => {
     const frame = (sequence: number, data: unknown, previous?: number) =>
       JSON.stringify({
         method: 'service.event',
-        params: { epoch: 'epoch', sequence, ...(previous === undefined ? {} : { previous }), event: { service: 'agent', event: { type: 'syncChanged', data } } },
+        params: { epoch: 'epoch', sequence, ...(previous === undefined ? {} : { previous }), event: { service: 'agent', event: { type: 'gatewayChanged', data } } },
       })
-    const syncOf = () => (rpcStore.peek().snapshot as unknown as { sync?: unknown } | null)?.sync
+    const syncOf = () => (rpcStore.peek().snapshot as unknown as { gateway?: unknown } | null)?.gateway
 
     test('同一时间片内到达的帧成批应用，监听器按序收到全部帧', async () => {
       const ws = start()

@@ -3396,7 +3396,6 @@ dependencies = [
  "blake3",
  "block2 0.6.2",
  "directories",
- "ed25519-dalek",
  "flate2",
  "fluxdown_api",
  "fluxdown_link",

@@ -10,15 +10,15 @@ use serde_json::Value;
 
 use crate::ThemePreference;
 
-/// 云同步目录键：主题模式（`system` | `light` | `dark`）。
+/// 设置目录键：主题模式（`system` | `light` | `dark`）。
 pub const THEME_MODE_KEY: &str = "appearance.theme_mode";
-/// 云同步目录键：`builtin:<wire_name>` 或 `custom:<id>`（本机主题库中的导入主题）。
+/// 设置目录键：`builtin:<wire_name>` 或 `custom:<id>`（本机主题库中的导入主题）。
 pub const DARK_THEME_KEY: &str = "appearance.dark_theme";
-/// 云同步目录键：同 [`DARK_THEME_KEY`]，亮色槽位。
+/// 设置目录键：同 [`DARK_THEME_KEY`]，亮色槽位。
 pub const LIGHT_THEME_KEY: &str = "appearance.light_theme";
-/// 云同步目录键：强调色方案（`blue` | `green` | `violet` | `rose` | `custom`）。
+/// 设置目录键：强调色方案（`blue` | `green` | `violet` | `rose` | `custom`）。
 pub const COLOR_SCHEME_KEY: &str = "appearance.color_scheme";
-/// 云同步目录键：ARGB 整数。
+/// 设置目录键：ARGB 整数。
 pub const CUSTOM_COLOR_KEY: &str = "appearance.custom_color";
 /// 设备本地键：缩放倍率（`0.8` ~ `1.5`）。
 pub const UI_SCALE_KEY: &str = "ui_scale";

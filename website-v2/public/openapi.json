@@ -4650,7 +4650,7 @@
           },
           "saveDir": {
             "type": "string",
-            "description": "组根目录（子任务落盘 = 本值 + 清单条目的相对路径）。"
+            "description": "组根目录（= 基础保存目录 + 成员公共目录；子任务落盘 = 本值 + 去掉公共目录后的相对路径）。"
           },
           "sourceUrl": {
             "type": "string",
@@ -5325,7 +5325,7 @@
       },
       "PathStyle": {
         "type": "string",
-        "description": "设备本地文件路径的书写风格，决定远程下发时保存目录的合法形态。",
+        "description": "设备本地文件路径的书写风格，决定局域网直连下发时保存目录的合法形态。",
         "enum": [
           "windows",
           "posix",
@@ -5574,6 +5574,10 @@
               "type": "string"
             },
             "description": "全部桌面视图声明的网络主机（排序去重）。"
+          },
+          "origin": {
+            "type": "string",
+            "description": "云同步用安装来源：`market` / `private` / `local` / `dev` / `legacy`（旧版安装、来源未知）。\n只有 `market` / `private`（以及市场索引有同 identity 的 `legacy`）可跨设备同步。"
           },
           "packageDir": {
             "type": [
@@ -6639,6 +6643,10 @@
           },
           "required": {
             "type": "boolean"
+          },
+          "sync": {
+            "type": "boolean",
+            "description": "是否随云同步上云；manifest `\"sync\": false` 或 `password` / `folder` 控件为 `false`。"
           },
           "title": {
             "type": "string"

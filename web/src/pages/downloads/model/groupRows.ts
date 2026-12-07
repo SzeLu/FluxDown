@@ -47,7 +47,7 @@ export function contentBucket(view: DownloadTaskView): BucketInfo | null {
   const label = stem.slice(0, match.index).replace(/^[ ._-]+|[ ._-]+$/g, '')
   if (label === '') return null
   const folded = label.toLowerCase()
-  const key = view.source === 'remote' ? `content:remote:${view.toDevice}\u0000${folded}` : `content:local:${folded}`
+  const key = `content:local:${folded}`
   return { key, label, order: 0 }
 }
 
@@ -243,7 +243,7 @@ export function buildVisibleRows(input: VisibleRowsInput): VisibleRows {
   const byGroup = new Map<string, TaskRow[]>()
   for (const row of rows) {
     const view = row.view
-    if (view.source === 'local' && view.groupId !== '' && known.has(view.groupId)) {
+    if (view.groupId !== '' && known.has(view.groupId)) {
       const list = byGroup.get(view.groupId)
       if (list === undefined) byGroup.set(view.groupId, [row])
       else list.push(row)

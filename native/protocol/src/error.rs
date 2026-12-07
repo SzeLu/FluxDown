@@ -62,50 +62,10 @@ pub enum ErrorReason {
     PluginPackageInvalid,
     /// 市场安装：最新可装版本与用户确认时看到的版本不一致（需刷新目录后重新确认权限）。
     MarketVersionChanged,
-    /// FluxCloud：账号或密码错误。
-    InvalidCredentials,
-    /// FluxCloud：邮箱验证码错误或已过期。
-    InvalidVerificationCode,
-    /// FluxCloud：修改密码时提供的当前密码不正确。
-    WrongPassword,
-    /// FluxCloud：请求过于频繁（发码 / 登录 / 校验限流）。
-    RateLimited,
-    /// FluxCloud：邮箱已被注册。
-    EmailTaken,
-    /// FluxCloud：目标 Origin ID 已被占用。
-    OriginIdTaken,
-    /// FluxCloud：当前权益不允许自助修改 Origin ID。
-    OriginIdChangeNotAllowed,
-    /// FluxCloud：Origin ID 的一次修改机会已使用。
-    OriginIdAlreadyChanged,
-    /// FluxCloud：账号已被停用。
-    AccountDisabled,
-    /// FluxCloud：服务端关闭了注册。
-    RegistrationClosed,
-    /// FluxCloud：账号注册未完成（需先完成邮箱验证）。
-    RegistrationIncomplete,
-    /// FluxCloud：服务端未配置邮件发送，无法下发验证码。
-    MailNotConfigured,
-    /// FluxCloud：账号设备数已达套餐上限。
-    DeviceLimit,
-    /// FluxCloud：账号同时在线设备数已达套餐上限（本设备保持登录，可在线列表中手动下线其他设备）。
-    OnlineDeviceLimit,
-    /// FluxCloud：本设备不在账号的受信任设备中（已被移除 / 被替换）。
-    DeviceUntrusted,
     /// FluxCloud：登录会话已失效（被撤销 / 刷新令牌过期）。
     SessionExpired,
-    /// FluxCloud：账号密码已被修改或重置，本设备会话随之失效。
-    PasswordChanged,
-    /// FluxCloud：无法连接云服务（网络 / DNS / TLS / 代理）。
-    CloudUnreachable,
-    /// 远程任务：目标设备当前离线，指令无法送达。
-    TargetDeviceOffline,
     /// 远程任务：任务当前状态不允许该操作（如已结束）。
     TaskStateConflict,
-    /// 远程任务：只有目标设备可以上报该任务状态。
-    TaskDeviceMismatch,
-    /// 远程任务：FluxCloud 已没有这条记录（已被其他设备删除或过期清理）；agent 已把它从投影移除。
-    RemoteTaskGone,
     /// 保存目录在目标设备上不可用（路径风格不符 / 非绝对路径 / 无法创建）。
     SaveDirUnavailable,
     /// 删除任务：文件正被其他程序占用，无法删除；任务记录已保留。
@@ -164,62 +124,8 @@ pub enum ErrorReason {
     GatewayPortInUse,
     /// API 服务切换：新服务未通过启动验证或配置无法保存，已保留原服务。
     GatewayRestartFailed,
-    /// 云端推送：渠道数已达套餐上限。
-    NotifyChannelLimit,
-    /// 云端推送：当前套餐（含用户级覆盖）未开通云端推送。
-    NotifyDisabled,
-    /// 云端推送：渠道配置无效（Device Key / 主题 / 机器人地址不合法，或该种类暂不可用）。
-    NotifyTargetInvalid,
     /// 提示音试听：文件缺失、格式不受支持或系统无可用播放器。
     SoundUnplayable,
-    /// 套餐购买：云端未开放支付。
-    PaymentDisabled,
-    /// 套餐购买：支付网关建单失败（可稍后重试）。
-    PaymentGatewayFailed,
-    /// 套餐购买：目标套餐已下架或不可购买。
-    PlanNotPurchasable,
-    /// 套餐购买：已持有该套餐。
-    PlanAlreadyOwned,
-    /// 套餐购买：已付金额不低于目标套餐价格（买断制差价升级不成立）。
-    PlanNotUpgrade,
-    /// 套餐购买：已持有同档或更高档套餐（买断制只升不降）。
-    PlanTierNotHigher,
-    /// 套餐购买：已有另一张生效中的周期会员卡。
-    SubscriptionConflict,
-    /// 推介：邀请码无效（不存在 / 功能未开启）。
-    ReferralCodeInvalid,
-    /// 推介：不能使用自己的邀请码。
-    ReferralSelfUse,
-    /// 推介：本账号已使用过邀请码（每人终生一次）。
-    ReferralAlreadyUsed,
-    /// 推介：目标套餐不参与推介。
-    ReferralPlanExcluded,
-    /// 推介：自定义推荐码已被占用。
-    ReferralCodeTaken,
-    /// 云端对象存储未启用 / 未配置（如头像上传）。
-    StorageUnavailable,
-    /// AI 助手：本日提问次数已用完（套餐每日上限）。每分钟限频仍是 [`ErrorReason::RateLimited`]。
-    AssistantQuotaExceeded,
-    /// AI 助手：工具确认窗口已过期，该调用未执行。
-    AssistantConfirmExpired,
-    /// AI 助手：本会话提问次数已达套餐上限，须开始新对话。
-    AssistantSessionLimit,
-    /// 主题市场：分享的文件不是有效的 GPUI 主题（格式、`meta.id` / `meta.name` 或大小不合规）。
-    CloudThemeInvalid,
-    /// 主题市场：分享内容与该主题已通过审核的修订相同。
-    CloudThemeUnchanged,
-    /// 主题市场：本人待审的分享已达上限，须等审核后再分享。
-    CloudThemePendingLimit,
-    /// 主题市场：名称与另一个已公开主题相同（忽略大小写与多余空白）。
-    CloudThemeNameTaken,
-    /// 主题市场：配色与另一个已公开主题雷同（超过 80% 的颜色参数相同）。
-    CloudThemeTooSimilar,
-    /// 云同步补填：请求头格式不正确（须为「名称: 值」行或字符串值的 JSON 对象）。
-    SyncInvalidHeaders,
-    /// 云同步补填：缺少必填的凭据，`field` 为缺少的字段名。
-    SyncCredentialRequired,
-    /// 云同步补填：本设备的下载服务不支持该类内容（版本过旧或功能未编入），无法创建。
-    SyncFeatureMissing,
     /// 对端发送了本端不认识的原因。
     #[serde(other)]
     Unknown,

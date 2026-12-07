@@ -198,9 +198,6 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
                 open_queue_manager: Some(Rc::new(|_, cx| {
                     crate::windows::queue_manager::open(cx);
                 })),
-                open_add_device: None,
-                rename_linked_device: None,
-                unpair_linked_device: None,
                 open_file_conflicts: Some(Rc::new(|window, cx| {
                     crate::windows::file_conflict::open_from_window(window, cx);
                 })),

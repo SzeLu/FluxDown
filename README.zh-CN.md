@@ -38,7 +38,7 @@
 - **一套引擎，多种客户端** —— 原生 GPUI 桌面、React Web 管理界面与 CLI
 - **浏览器集成** —— Chrome / Edge / Firefox 扩展，三层下载拦截引擎，另有用户脚本
 - **AI 智能体就绪** —— 内置 MCP（Model Context Protocol）服务器，Claude、Cursor 等 AI 客户端可直接管理下载
-- **自动化与远程管理** —— RSS 订阅、定时队列、Webhook、插件，以及可选的 FluxCloud 设备协同
+- **自动化与远程管理** —— RSS 订阅、定时队列、Webhook、插件，以及局域网设备直连
 - **本地优先** —— 免费开源、无广告，本地下载无需账号，续传状态默认保存在本地
 
 桌面端或 Web 端可按「剧集名称」折叠下载任务，不移动文件。支持 `剧名.S01E100`、`剧名第05话` 等命名；末尾的 ` - 05` 也可识别无扩展名、视频、常见字幕和 `.nfo` 文件。支持 `v2`、`END`、`[1080p]` 等发布后缀。字幕可以保留正片扩展名、语言和用途标记，例如 `剧名 - 05.mkv.zh_CN.forced.srt`。已有任务组和种子合集保留原来的结构。
@@ -62,11 +62,10 @@
 | **批量导出 TXT** | 在下载列表多选或全选，或在新建下载的链接批次与解析出的文件清单中，选择「导出任务信息（.txt）」。支持桌面与 Web；解析后的插件清单同样在两端提供。 |
 | **RSS 与自动化** | 订阅过滤、无人值守下载、JavaScript 插件、受管 FFmpeg/yt-dlp 组件与任务事件 Webhook |
 | **种子雷达** | 桌面与 Web 端被动采集 DHT 上出现的种子并浏览（默认关闭）。每累计 1000 条新发现的种子（可配置）会复制为可重新导入的 gzip JSON，放在应用数据目录下的 `dht_radar_archive/`；副本不会被自动删除 |
-| **远程设备** | 可选的 FluxCloud 账户、设置同步与远程任务管理，以及局域网设备配对和直连 |
+| **远程设备** | 局域网设备配对与直连，无需账号 |
 | **API 与 CLI** | REST/OpenAPI、aria2 兼容 JSON-RPC、含 12 个工具的 MCP，以及用于脚本或独立下载的 CLI |
 
-下载列表可同时导出选中的当前主机任务与 FluxCloud 远程任务，也支持仅导出远程任务。
-FluxCloud 远程任务的来源设备开启「包含下载地址」后，导出文件才包含这些任务的链接。
+下载列表可导出选中的当前主机任务。
 
 导出文件为 UTF-8 文本，依次为名称、链接、字节大小三列，列之间用制表符分隔。表头跟随应用当前界面语言（中文为 `名称`、`链接`、`大小（字节）`），解析时请按列位置而非表头文字。分列后从左到右一次性将 `\\`、`\t`、`\r`、`\n` 还原为反斜杠、制表符、回车和换行。未知值留空；插件清单不提供单个文件的直链。桌面和 Web 的剪贴板操作另会为忽略前导空白后以公式标记或引号开头的文本加单引号前缀，TXT 文件不加此前缀。
 
@@ -76,7 +75,7 @@ FluxCloud 远程任务的来源设备开启「包含下载地址」后，导出�
 
 **种子雷达归档：** 雷达列表保留全部发现的条目；归档只写副本，不会从列表删除条目。每累计 1000 条新发现的种子（自动归档步长，`0` 关闭），FluxDown 会在应用数据目录下的 `dht_radar_archive/` 写一个可重新导入的 gzip JSON，文件名 `dht-radar-chunk-<Unix 秒>.json.gz`：Windows 安装版 `%LOCALAPPDATA%\FluxDown\`，便携版 `<exe 所在目录>\portable_data\`，Linux `$XDG_DATA_HOME/fluxdown/`（通常为 `~/.local/share/fluxdown/`），macOS `~/Library/Application Support/fluxdown/`；服务器部署使用挂载的数据卷。归档文件不会自动删除；不需要时请手动清理旧的 `dht-radar-chunk-*.json.gz`。旧版本写出的 `dht-radar-<Unix 秒>.json.gz` 原样保留。
 
-**隐私说明：** 本地下载不需要 FluxCloud 账号，云功能按需使用。匿名安装和每日活跃统计受 `analytics_enabled` 设置控制，可关闭，不采集下载或任务信息。CDN 加速网络（`cdn_crowd_enabled`，默认开启）会匿名共享直连 HTTPS 下载的节点测速数据（域名、CDN 节点 IP、速度，绝不含链接路径、文件名或账号信息），可在 设置 → 下载 → 连接 中关闭，详见[隐私政策](https://fluxdown.com/zh/privacy/#cdn-network)；本项目并非零遥测应用。
+**隐私说明：** 本地下载不需要账号。匿名安装和每日活跃统计受 `analytics_enabled` 设置控制，可关闭，不采集下载或任务信息。CDN 加速网络（`cdn_crowd_enabled`，默认开启）会匿名共享直连 HTTPS 下载的节点测速数据（域名、CDN 节点 IP、速度，绝不含链接路径、文件名或账号信息），可在 设置 → 下载 → 连接 中关闭，详见[隐私政策](https://fluxdown.com/zh/privacy/#cdn-network)；本项目并非零遥测应用。
 
 ## FluxDown vs. IDM
 
@@ -216,7 +215,7 @@ flowchart TD
 ```
 
 - **daemon 拥有下载事实：** 引擎、下载数据库、队列、RSS、插件与 Webhook。
-- **agent 负责外部集成：** UI 网关、FluxCloud 账户与同步、设备协同、浏览器捕获、桌面托盘与生命周期管理。
+- **agent 负责外部集成：** UI 网关、局域网设备直连、浏览器捕获、桌面托盘与生命周期管理。
 - **共用协议契约：** `native/protocol` 定义传输无关的 DTO、方法与事件；`native/api` 通过 `ApiHost` 提供 REST、aria2 与 MCP，不依赖引擎。
 - **引擎独立：** 通过 `EventSink` 与 `HostSelection` 对接宿主。同一数据目录只允许一个引擎写入；图中展示可选宿主，并非多个宿主同时写同一数据库。
 

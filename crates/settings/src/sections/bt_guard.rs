@@ -1,35 +1,31 @@
-//! BT 防吸血：设置页签（总开关 / 规则 / 阈值 / 处置 / 豁免 / 云名单 / 过滤文件 / 证据上报 / 今日统计），
+//! BT 防吸血：设置页签（总开关 / 规则 / 阈值 / 处置 / 豁免 / 过滤文件 / 今日统计），
 //! 以及封禁名单与事件日志两个页签的入口行（列表面板见 `bt_guard_bans` / `bt_guard_events`）。
 //!
 //! 总览（`daemon.bt.guard.state`）存放在 [`SettingsStore`]：行在渲染期按需加载，`BtGuardChanged`
 //! 事件后重新放行。所有键名、范围与枚举以 `fluxdown_protocol` 目录为准。
 
-use fluxdown_protocol::{BtGuardCloudStatusDto, BtGuardFilterSourceDto};
-use fluxdown_ui_components::{ButtonVariant, DialogIntent, dialog_title};
+use fluxdown_protocol::BtGuardFilterSourceDto;
+use fluxdown_ui_components::ButtonVariant;
 use fluxdown_ui_theme::active_theme;
 use gpui::{
-    App, Div, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    App, Div, Entity, IntoElement as _, ParentElement as _, SharedString, Styled as _, div,
+    prelude::FluentBuilder as _,
 };
-use gpui_component::{Disableable as _, WindowExt as _, h_flex, switch::Switch, v_flex};
+use gpui_component::{h_flex, v_flex};
 
 use super::{
     SectionContext, bt_guard_bans, bt_guard_client_rules, bt_guard_events,
     subscription::{self, ListFormat, format_unix},
 };
-use crate::model::bt_guard::{attribution_url, format_bytes};
+use crate::model::bt_guard::format_bytes;
 use crate::store::{BT_GUARD_STATE_LOAD, SettingsStore};
 use crate::ui::{
-    Control, SettingsRow, SettingsSection, SettingsTab, body_text, meta_text, row_loading_button,
-    tone_chip,
+    SettingsRow, SettingsSection, SettingsTab, body_text, meta_text, row_loading_button, tone_chip,
 };
-
-const REPORT_KEY: &str = "bt_guard_report_enabled";
 
 /// 防吸血的三个页签：设置、封禁名单、事件日志。
 pub(crate) fn tabs(ctx: &SectionContext, cx: &mut App) -> Vec<SettingsTab> {
     let enabled = ctx.store.read(cx).daemon_bool("bt_guard_enabled");
-    let cloud_enabled = ctx.store.read(cx).daemon_bool("bt_guard_cloud_enabled");
     let fingerprint_on = ctx
         .store
         .read(cx)
@@ -45,9 +41,7 @@ pub(crate) fn tabs(ctx: &SectionContext, cx: &mut App) -> Vec<SettingsTab> {
             thresholds_section(ctx, enabled),
             actions_section(ctx, enabled),
             exemptions_section(ctx, enabled),
-            cloud_section(ctx, enabled, cloud_enabled),
             filter_section(ctx, enabled),
-            report_section(ctx),
         ]),
         SettingsTab::new("guardBans", ctx.t("btGuardTabBans"))
             .section(bt_guard_bans::section(ctx))
@@ -354,178 +348,6 @@ fn exemptions_section(ctx: &SectionContext, enabled: bool) -> SettingsSection {
         )
 }
 
-// ───────────────────────── 云名单 ─────────────────────────
-
-fn cloud_section(ctx: &SectionContext, enabled: bool, cloud_enabled: bool) -> SettingsSection {
-    SettingsSection::new()
-        .title(ctx.t("btGuardSectionCloud"))
-        .row(
-            ctx.item(
-                "btGuardCloudEnabled",
-                Some("btGuardCloudEnabledDesc"),
-                ctx.daemon_switch("bt_guard_cloud_enabled"),
-            )
-            .disabled(!enabled),
-        )
-        .row(
-            ctx.item(
-                "btGuardCloudMode",
-                None,
-                ctx.daemon_enum_dropdown("bt_guard_cloud_mode", "btGuardMode"),
-            )
-            .disabled(!enabled || !cloud_enabled),
-        )
-        .row(cloud_status_row(ctx, cloud_enabled))
-}
-
-/// 云名单状态行的各行文案（纯数据，渲染与测试分离）。
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum CloudLine {
-    Plain(String),
-    Warning(String),
-    Error(String),
-}
-
-/// 状态卡内容：序号 / 条目数 / 更新与过期时间 / 过期 / 最近错误 / 被拒原因。
-pub(crate) fn cloud_lines(
-    cloud: &BtGuardCloudStatusDto,
-    translator: &fluxdown_ui_i18n::Translator,
-    time: impl Fn(i64) -> String,
-) -> Vec<CloudLine> {
-    let mut lines = Vec::new();
-    if cloud.sequence == 0 && cloud.updated_at <= 0 {
-        lines.push(CloudLine::Plain(
-            translator.text("btGuardCloudNone").to_owned(),
-        ));
-    } else {
-        lines.push(CloudLine::Plain(translator.text_with(
-            "btGuardCloudSequence",
-            &[("n", &cloud.sequence.to_string())],
-        )));
-        lines.push(CloudLine::Plain(translator.text_with(
-            "btGuardCloudEntries",
-            &[
-                ("entries", &cloud.entries.to_string()),
-                ("rules", &cloud.client_rules.to_string()),
-            ],
-        )));
-        if cloud.updated_at > 0 {
-            lines.push(CloudLine::Plain(translator.text_with(
-                "btGuardCloudUpdatedAt",
-                &[("time", &time(cloud.updated_at))],
-            )));
-        }
-        if cloud.expires_at > 0 {
-            lines.push(CloudLine::Plain(translator.text_with(
-                "btGuardCloudExpiresAt",
-                &[("time", &time(cloud.expires_at))],
-            )));
-        }
-    }
-    if cloud.stale {
-        lines.push(CloudLine::Warning(
-            translator.text("btGuardCloudStale").to_owned(),
-        ));
-    }
-    if let Some(error) = cloud
-        .last_error
-        .as_deref()
-        .map(str::trim)
-        .filter(|e| !e.is_empty())
-    {
-        lines.push(CloudLine::Error(
-            translator.text_with("btGuardCloudLastError", &[("error", error)]),
-        ));
-    }
-    if let Some(reason) = cloud
-        .rejected_reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|r| !r.is_empty())
-    {
-        lines.push(CloudLine::Warning(
-            translator.text_with("btGuardCloudRejected", &[("reason", reason)]),
-        ));
-    }
-    lines
-}
-
-fn cloud_status_row(ctx: &SectionContext, cloud_enabled: bool) -> SettingsRow {
-    let store = ctx.store();
-    let translator = ctx.translator.clone();
-    let disabled_text = ctx.t("btGuardCloudDisabled");
-    let attribution_title = ctx.t("btGuardCloudAttribution");
-    let loading = ctx.t("btGuardLoading");
-    SettingsRow::custom(move |_, _, _, cx: &mut App| {
-        ensure_state(&store, cx);
-        let theme = active_theme(cx);
-        let tokens = theme.tokens();
-        let extended = theme.extended();
-        let Some(state) = store.read(cx).bt_guard_state().cloned() else {
-            return meta_text(cx).child(loading.clone()).into_any_element();
-        };
-        if !cloud_enabled {
-            return meta_text(cx)
-                .child(disabled_text.clone())
-                .into_any_element();
-        }
-        let mut column = v_flex().w_full().gap(tokens.spacing.xxs);
-        for line in cloud_lines(&state.cloud, &translator, format_unix) {
-            column = column.child(match line {
-                CloudLine::Plain(text) => meta_text(cx).child(SharedString::from(text)),
-                CloudLine::Warning(text) => meta_text(cx)
-                    .text_color(extended.colors.warning)
-                    .child(SharedString::from(text)),
-                CloudLine::Error(text) => meta_text(cx)
-                    .text_color(tokens.colors.destructive)
-                    .child(SharedString::from(text)),
-            });
-        }
-        if !state.cloud.attribution.is_empty() {
-            column = column.child(
-                v_flex()
-                    .pt(tokens.spacing.xs)
-                    .gap(tokens.spacing.xxs)
-                    .child(
-                        meta_text(cx)
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(attribution_title.clone()),
-                    )
-                    .children(
-                        state
-                            .cloud
-                            .attribution
-                            .iter()
-                            .enumerate()
-                            .map(|(index, line)| attribution_line(index, line, cx)),
-                    ),
-            );
-        }
-        column.into_any_element()
-    })
-    .keywords([
-        ctx.t("btGuardSectionCloud"),
-        ctx.t("btGuardCloudAttribution"),
-    ])
-}
-
-/// 署名行：含 http(s) 链接时整行可点击打开（署名文本来自已验签的文档）。
-fn attribution_line(index: usize, line: &str, cx: &App) -> gpui::AnyElement {
-    let accent = active_theme(cx).tokens().colors.primary;
-    let text = SharedString::from(line.to_owned());
-    match attribution_url(line).map(str::to_owned) {
-        Some(url) => meta_text(cx)
-            .id(SharedString::from(format!("bt-guard-attribution-{index}")))
-            .cursor_pointer()
-            .text_color(accent)
-            .hover(|style| style.underline())
-            .on_click(move |_, _, cx| cx.open_url(&url))
-            .child(text)
-            .into_any_element(),
-        None => meta_text(cx).child(text).into_any_element(),
-    }
-}
-
 // ───────────────────────── 过滤文件订阅 ─────────────────────────
 
 fn filter_section(ctx: &SectionContext, enabled: bool) -> SettingsSection {
@@ -650,122 +472,6 @@ fn filter_status_row(ctx: &SectionContext) -> SettingsRow {
     .keywords([ctx.t("btGuardFilterUrls")])
 }
 
-// ───────────────────────── 证据上报 ─────────────────────────
-
-fn report_section(ctx: &SectionContext) -> SettingsSection {
-    SettingsSection::new()
-        .title(ctx.t("btGuardSectionReport"))
-        .row(ctx.item(
-            "btGuardReportEnabled",
-            Some("btGuardReportEnabledDesc"),
-            report_switch(ctx),
-        ))
-        .row(report_notes_row(ctx))
-}
-
-/// 上报开关：开启需要已登录并先经显式同意；关闭随时可用。
-fn report_switch(ctx: &SectionContext) -> Control {
-    let store = ctx.store();
-    let translator = ctx.translator.clone();
-    Control::custom(move |disabled, key, _window: &mut Window, cx: &mut App| {
-        let snapshot = store.read(cx);
-        let on = snapshot.daemon_bool(REPORT_KEY);
-        let signed_in = snapshot.session().is_some();
-        let click_store = store.clone();
-        let translator = translator.clone();
-        Switch::new(SharedString::from(format!("{key}-switch")))
-            .checked(on)
-            .disabled(disabled || (!on && !signed_in))
-            .on_click(move |checked: &bool, window, cx| {
-                if *checked {
-                    confirm_report(click_store.clone(), &translator, window, cx);
-                } else {
-                    click_store.update(cx, |store, cx| {
-                        store.set_daemon_bool(REPORT_KEY, false, cx);
-                    });
-                }
-            })
-    })
-}
-
-/// 开启上报前的显式同意：说明上报与不上报的内容，确认后才写入设置。
-fn confirm_report(
-    store: Entity<SettingsStore>,
-    translator: &fluxdown_ui_i18n::Translator,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let title = SharedString::from(translator.text("btGuardReportConsentTitle").to_owned());
-    let body = SharedString::from(translator.text("btGuardReportConsentBody").to_owned());
-    let cancel = SharedString::from(translator.text("cancel").to_owned());
-    let confirm = SharedString::from(translator.text("btGuardReportConsentConfirm").to_owned());
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let store = store.clone();
-        alert
-            .title(dialog_title(title.clone(), cx))
-            .description(body.clone())
-            .footer(fluxdown_ui_components::dialog_footer(
-                Some(cancel.clone()),
-                confirm.clone(),
-                DialogIntent::Confirm,
-                cx,
-            ))
-            .on_ok(move |_, _, cx| {
-                store.update(cx, |store, cx| store.set_daemon_bool(REPORT_KEY, true, cx));
-                true
-            })
-    });
-}
-
-/// 登录提示（未登录时）与上报内容说明。
-fn report_notes_row(ctx: &SectionContext) -> SettingsRow {
-    let store = ctx.store();
-    let login = ctx.t("btGuardReportLoginRequired");
-    let title = ctx.t("btGuardReportContentsTitle");
-    let contents = ctx.t("btGuardReportContents");
-    SettingsRow::custom(move |_, _, _, cx: &mut App| {
-        let theme = active_theme(cx);
-        let tokens = theme.tokens();
-        let signed_in = store.read(cx).session().is_some();
-        notes(
-            v_flex().w_full().gap(tokens.spacing.sm),
-            signed_in,
-            &login,
-            &title,
-            &contents,
-            cx,
-        )
-        .into_any_element()
-    })
-    .keywords([ctx.t("btGuardReportContentsTitle")])
-}
-
-fn notes(
-    column: Div,
-    signed_in: bool,
-    login: &SharedString,
-    title: &SharedString,
-    contents: &SharedString,
-    cx: &App,
-) -> Div {
-    let warning = active_theme(cx).extended().colors.warning;
-    column
-        .when(!signed_in, |column| {
-            column.child(meta_text(cx).text_color(warning).child(login.clone()))
-        })
-        .child(
-            v_flex()
-                .gap(active_theme(cx).tokens().spacing.xxs)
-                .child(
-                    meta_text(cx)
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child(title.clone()),
-                )
-                .child(meta_text(cx).child(contents.clone())),
-        )
-}
-
-/// `{prefix}{CamelValue}` 的翻译；目录里没有该值（旧客户端遇到新枚举）时显示原始值。
 pub(crate) fn label_or_raw(
     translator: &fluxdown_ui_i18n::Translator,
     prefix: &str,
@@ -796,10 +502,10 @@ pub(crate) fn action_chip(action: &str, label: SharedString, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use fluxdown_protocol::{BtGuardCloudStatusDto, BtGuardFilterSourceDto};
+    use fluxdown_protocol::BtGuardFilterSourceDto;
     use fluxdown_ui_i18n::I18nCatalog;
 
-    use super::{CloudLine, cloud_lines, filter_source_status};
+    use super::filter_source_status;
 
     fn translator() -> fluxdown_ui_i18n::Translator {
         let catalog = I18nCatalog::load_embedded().unwrap_or_else(|e| panic!("{e}"));
@@ -808,67 +514,6 @@ mod tests {
 
     fn time(secs: i64) -> String {
         format!("T{secs}")
-    }
-
-    #[test]
-    fn empty_cloud_shows_only_the_placeholder() {
-        let lines = cloud_lines(&BtGuardCloudStatusDto::default(), &translator(), time);
-        assert_eq!(
-            lines,
-            vec![CloudLine::Plain("No blocklist has been loaded yet".into())]
-        );
-    }
-
-    #[test]
-    fn loaded_cloud_lists_version_counts_and_times() {
-        let cloud = BtGuardCloudStatusDto {
-            sequence: 42,
-            updated_at: 100,
-            expires_at: 200,
-            entries: 1500,
-            client_rules: 7,
-            ..BtGuardCloudStatusDto::default()
-        };
-        let lines = cloud_lines(&cloud, &translator(), time);
-        assert_eq!(
-            lines,
-            vec![
-                CloudLine::Plain("Version 42".into()),
-                CloudLine::Plain("1500 IP entries · 7 client rules".into()),
-                CloudLine::Plain("Updated T100".into()),
-                CloudLine::Plain("Valid until T200".into()),
-            ]
-        );
-    }
-
-    #[test]
-    fn stale_error_and_rejection_are_flagged_separately() {
-        let cloud = BtGuardCloudStatusDto {
-            sequence: 1,
-            updated_at: 5,
-            stale: true,
-            last_error: Some("  timeout ".into()),
-            rejected_reason: Some("sequence rollback".into()),
-            ..BtGuardCloudStatusDto::default()
-        };
-        let lines = cloud_lines(&cloud, &translator(), time);
-        assert!(lines.contains(&CloudLine::Warning(
-            "Expired — the cloud layer is paused until a new list arrives".into()
-        )));
-        assert!(lines.contains(&CloudLine::Error("Last refresh failed: timeout".into())));
-        assert!(lines.contains(&CloudLine::Warning(
-            "The latest list was rejected: sequence rollback".into()
-        )));
-        // 空白错误文本不产生空行。
-        let blank = BtGuardCloudStatusDto {
-            last_error: Some("   ".into()),
-            ..cloud
-        };
-        assert!(
-            !cloud_lines(&blank, &translator(), time)
-                .iter()
-                .any(|line| matches!(line, CloudLine::Error(_)))
-        );
     }
 
     #[test]

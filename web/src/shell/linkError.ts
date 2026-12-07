@@ -1,7 +1,7 @@
 // 局域网配对 RPC 错误 → 可展示的 i18n 键。只覆盖配对链路；其余按应用错误码回退。
 
-import { RpcError } from '../../../../lib/rpc'
-import type { ErrorReason } from '../../../../lib/rpc'
+import { RpcError } from '../lib/rpc'
+import type { ErrorReason } from '../lib/rpc'
 
 /** reason → 文案键；未列出的 reason 回退按码。 */
 const REASON_KEYS: Partial<Record<ErrorReason, string>> = {
@@ -41,7 +41,7 @@ function codeKey(error: RpcError): string {
 
 /** 配对场景的错误文案：`invalidArgument` 优先按地址 / 配对码语义提示。 */
 export function linkErrorKey(error: unknown, context: 'generic' | 'pairing' = 'generic'): string {
-  if (!(error instanceof RpcError)) return 'accountErrorUnknown'
+  if (!(error instanceof RpcError)) return 'localServiceActionFailed'
   const byReason = error.reason ? REASON_KEYS[error.reason] : undefined
   if (byReason) return byReason
   if (context === 'pairing' && error.appCode === 'invalidArgument') return 'localPairingAddressInvalid'

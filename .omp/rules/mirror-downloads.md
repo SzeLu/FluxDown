@@ -1,9 +1,9 @@
 ---
-description: GPUI 下载页纯模型（新建/菜单/排序/任务组/来源构成/设备/做种等）改动须同步 Web 镜像
+description: GPUI 下载页纯模型（新建/菜单/排序/任务组/来源构成/做种等）改动须同步 Web 镜像
 condition: '[\s\S]'
 scope: "tool:edit, tool:write"
 globs:
-  - '**/crates/downloads/src/model/{new_download,url_range,aria2c,save_dir_history,speed_limit_recent,dispatch,mod,view_prefs,row_order,group_tree,directory_tree,series_title,source_composition,devices,file_rescan,bt_trackers,file_hash}.rs'
+  - '**/crates/downloads/src/model/{new_download,url_range,aria2c,save_dir_history,speed_limit_recent,mod,view_prefs,row_order,group_tree,directory_tree,series_title,source_composition,file_rescan,bt_trackers,file_hash}.rs'
   - '**/crates/downloads/src/components/{task_table,task_table_groups,task_table_directories,selection_bar}.rs'
   - '**/crates/downloads/src/model/manifest.rs'
   - '**/crates/downloads/src/pages/{task_edit,task_verify,task_detail,task_detail_ed2k}.rs'
@@ -73,7 +73,7 @@ interruptMode: never
 
 ## `crates/downloads/src/model/series_title.rs`（剧集名称提取，桌面端分组与建议下载子目录共用）
 
-→ Web `web/src/pages/downloads/model/groupRows.ts::contentBucket` 保持同一规则；两端共用 `crates/downloads/tests/fixtures/series_title_cases.json`。分组按设备隔离，不展开已有任务组来重新归类。
+→ Web `web/src/pages/downloads/model/groupRows.ts::contentBucket` 保持同一规则；两端共用 `crates/downloads/tests/fixtures/series_title_cases.json`。不展开已有任务组来重新归类。
 
 ## `crates/downloads/src/components/task_table.rs` 宽松密度列表视图（`relaxed_meta` 副标题；宽松不合并列、状态列同舒适，行高 = max(64, 舒适)）
 
@@ -82,10 +82,6 @@ interruptMode: never
 ## `crates/downloads/src/model/source_composition.rs`（详情常规页「来源构成」区块：P2P 判定 / 超额按比例缩放 / 行纳入规则 / 百分比格式；常规页信息列 300 + 来源区块 360 按可用宽度折行）
 
 → `web/src/pages/downloads/model/sourceComposition.ts` + `detail/GeneralTab.tsx` / `SourcesSection.tsx`（逐条对齐，`sourceComposition.test.ts` 复用同一组用例）；数据源 `tasks.src_{cdn,proxy,nic}_bytes` 只记加速路径，源站 = 已下载 − 三者之和，进度复位时同步清零
-
-## `crates/downloads/src/model/devices.rs::other_devices`（云设备 + 直连设备合并：`cloud_device_id` 命中云名册即挂接为一条、在线取任一、直连在线优先走直连下发、revoked 排除、合并后同名消歧；侧栏云条目可选中筛选，独立直连条目排在其后、点击打开新建下载并预选该设备、右键下发 / 重命名 / 解除配对；设备区默认可见性按其他设备总数含独立直连）
-
-→ Web `web/src/pages/downloads/model/devices.ts` + `dialogs/target.ts` + `sidebar/Sidebar.tsx` 逐条对齐，各端测试覆盖同一组行为；直连设备不注册 FluxCloud、不计入云设备数 / 在线名额
 
 ## 文件跟踪重扫节流（`crates/downloads/src/model/file_rescan.rs::RescanThrottle`）
 

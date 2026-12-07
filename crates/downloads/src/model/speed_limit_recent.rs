@@ -1,6 +1,6 @@
 //! 状态栏限速「最近自定义值」：最新在前、去重、封顶，单位 KB/s。
 //!
-//! 偏好值为整数数组（设备本地，不进云同步）；规则与 Web
+//! 偏好值为整数数组（设备本地，设备本地）；规则与 Web
 //! `web/src/lib/speedLimitRecent.ts` 逐条对齐，两端共用
 //! `crates/downloads/tests/fixtures/speed_limit_recent_cases.json`。
 

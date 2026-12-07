@@ -38,14 +38,6 @@ interruptMode: never
 
 → Web `web/src/pages/plugins/contributions.ts`（同纳入条件、活动栏 id `plugin:<identity>:<view>` 同 GPUI 并进 `chromeCatalog.ts`）+ `web/src/pages/settings/sections/extensions/logic.ts::{riskOf, consentMatches, postInstallConsent}`，Rust 与 TS 共用 `crates/extensions/tests/fixtures/consent_cases.json`；引擎 `PluginManifest::risk()` 是同一规则的服务端事实源
 
-## 插件市场排序 / 收藏筛选（`crates/extensions/src/market.rs::{MarketSort, arrange_market}`；收藏数据经 agent `agent.pluginFavorite.{list,set}` 读写 FluxCloud `/api/v1/plugins/favorites*`）
-
-→ `web/src/pages/settings/sections/extensions/logic.ts::arrangeMarket` 逐条对齐，Rust 与 TS 共用 `crates/extensions/tests/fixtures/market_sort_cases.json`（改规则先改用例）；DTO `PluginFavorites*` ↔ `web/src/lib/rpc/protocol/agent.ts`
-
-## 私有扩展商店（FluxCloud `/api/v1/private-plugins*`；`native/protocol` 的 `agent.privatePlugin.{list,install}` / `daemon.plugin.{installPrivate,revokePrivate}`、`MarketEntryDto.{channel,expiresAt}`、`PluginDto.source`、`PrivatePlugin*Dto`；设计稿 `docs/private-plugin-store-design.md`）
-
-→ `web/src/lib/rpc/protocol/{agent,plugin,method}.ts` + `methods/agent.ts::privatePlugin` 手写镜像；GPUI `crates/extensions/src/{controller,market}.rs`、`pages/plugins.rs`（「专属插件」分区）↔ Web `web/src/pages/settings/sections/extensions/{PrivateSection,MarketSection,logic}.tsx|ts` 同一行为：未登录 = 登录提示、已登录无条目 = 整区隐藏、加载 / 错误 = 标题 + 条 + 重试；安装 / 更新走与公开市场同一套 consent（`consent_cases.json`），区别只在调用 `agent.privatePlugin.install`；`source === "private"` 的已装插件不得显示 / 使用公开市场的更新、撤回信息（`market_action` / `installed_version_yanked` ↔ `logic.ts` 对应函数，两侧测试同步）。引擎侧来源标记 `plugin.<identity>.source = private`（`PluginManager::{install_private_checked,is_private_source,apply_private_revocations}`、`market::install_private_package`）：`MarketClient::install_entry` 拒绝私有来源、`apply_market_revocations` 跳过私有来源；`daemon.plugin.{installPrivate,revokePrivate}` 为 agent 专用（Gateway `internal_daemon_method` 拒绝透传）；`revokePrivate` 的可选 `scope`（`PluginRevokePrivateParams.scope`，缺省 = 旧云端 = 只增不清）对应云端 `GET /private-plugins` 的 `scope`，仅在 agent ↔ daemon 之间流动，Web TS 镜像无需同步；下载票据路径由 `fluxdown_logfile::SANITIZE_PATTERNS` 脱敏
-
 ## 插件作者反馈（`website-v2/src/pages/api/feedback.ts`、`website-v2/src/lib/plugin-feedback.ts`）
 
 → GPUI `crates/extensions/src/components/plugin_feedback.rs` / `crates/app/src/agent_client.rs` ↔ Web `web/src/pages/settings/sections/extensions/PluginFeedbackDialog.tsx`。同步预查询披露（打开时 GET 发送插件标识；GPUI 不使用应用内代理设置）、公开提交与 409 重新确认、不可用时的通用反馈回退、标题和描述限制以及默认不附带诊断。主动提交的反馈不属于后台遥测；部署变量 `PLUGIN_FEEDBACK_APP_ID`、`PLUGIN_FEEDBACK_PRIVATE_KEY_BASE64` 见 `website-v2/README.md`。

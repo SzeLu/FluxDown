@@ -1,6 +1,6 @@
 //! 下载事件提示音：设备本地偏好键、取值语法与试听参数。
 //!
-//! 提示音只在桌面宿主由 agent 播放（见 `agent.sound.preview`）；偏好是设备本地键（不进云同步目录），
+//! 提示音只在桌面宿主由 agent 播放（见 `agent.sound.preview`）；偏好是设备本地键（设备本地），
 //! 值为字符串：[`SOUND_VALUE_OFF`]（缺省）、[`SOUND_VALUE_SYSTEM`] 或 `file:<绝对路径>`。
 
 use serde::{Deserialize, Serialize};

@@ -1,10 +1,10 @@
-// 侧栏计数（对应 crates/downloads/src/model/counts.rs）：一次扫描得出「状态 × 分类」「队列」「设备」
+// 侧栏计数（对应 crates/downloads/src/model/counts.rs）：一次扫描得出「状态 × 分类」「队列」
 // 全部桶的任务数。逐项按 `filterMatches` 计数是 O(项数 × 任务数)；这里每个任务只算一次状态位与分类命中，
 // 再累加进各桶，结果与逐项计数逐一相同。行引擎（`rowEngine.ts`）对任务的增删改走 `add` / `remove`
 // 增量维护，不必为一条进度帧重扫全表。
 
 import type { CategoryIndex } from './categories'
-import { LOCAL_DEVICE, STATUS_FILTERS, statusMatches } from './filters'
+import { STATUS_FILTERS, statusMatches } from './filters'
 import type { DownloadFilter } from './filters'
 import { isSeeding } from './task'
 import type { DownloadTaskView, TaskState } from './task'
@@ -29,10 +29,8 @@ export class SidebarCounts {
   private byStatus: number[] = STATUS_FILTERS.map(() => 0)
   /** 分类 id → 各状态的任务数；只含至少命中过一个任务的分类（减到 0 的分类保留空桶，读数同为 0）。 */
   private byCategory = new Map<string, number[]>()
-  /** 本地任务按队列。 */
+  /** 任务按队列。 */
   private byQueue = new Map<string, number>()
-  /** 本机（`LOCAL_DEVICE`）与远程任务的目标设备。 */
-  private byDevice = new Map<string, number>()
 
   constructor(
     views: readonly DownloadTaskView[],
@@ -51,13 +49,12 @@ export class SidebarCounts {
     this.tally(view, -1)
   }
 
-  /** 深拷贝：桶数量只与状态 / 分类 / 队列 / 设备数有关，与任务数无关。 */
+  /** 深拷贝：桶数量只与状态 / 分类 / 队列数有关，与任务数无关。 */
   clone(): SidebarCounts {
     const copy = new SidebarCounts([], this.categories)
     copy.byStatus = this.byStatus.slice()
     for (const [id, buckets] of this.byCategory) copy.byCategory.set(id, buckets.slice())
     copy.byQueue = new Map(this.byQueue)
-    copy.byDevice = new Map(this.byDevice)
     return copy
   }
 
@@ -72,12 +69,7 @@ export class SidebarCounts {
       }
       for (const slot of slots) buckets[slot] = (buckets[slot] as number) + delta
     })
-    if (view.source === 'local') {
-      bump(this.byQueue, view.queueId, delta)
-      bump(this.byDevice, LOCAL_DEVICE, delta)
-    } else {
-      bump(this.byDevice, view.toDevice, delta)
-    }
+    bump(this.byQueue, view.queueId, delta)
   }
 
   /** 与 `views.filter((view) => filterMatches(filter, view, categories)).length` 相同。 */
@@ -89,10 +81,6 @@ export class SidebarCounts {
 
   queue(queueId: string): number {
     return this.byQueue.get(queueId) ?? 0
-  }
-
-  device(deviceId: string): number {
-    return this.byDevice.get(deviceId) ?? 0
   }
 }
 

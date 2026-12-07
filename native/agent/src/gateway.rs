@@ -3776,6 +3776,8 @@ mod tests {
                     .any(|prefix| name.starts_with(prefix))
             })
             .filter(|name| !name.starts_with("agent.cloud."))
+            // 局域网直连（配对 / 下发）分区不在本轮删除范围内：直连服务仍由 agent 装配。
+            .filter(|name| !name.starts_with("agent.link."))
             .enumerate()
         {
             // 版本检查会真的访问官方站点；用非法渠道让它在触网前返回 InvalidArgument。

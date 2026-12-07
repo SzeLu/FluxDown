@@ -9,7 +9,7 @@ use fluxdown_protocol::{PowerAction, PowerLowSpeedCondition};
 use serde::Deserialize as _;
 use serde_json::Value;
 
-/// 本机偏好：状态栏上次选中的电源操作（设备本地，不进云同步）。
+/// 本机偏好：状态栏上次选中的电源操作（设备本地，设备本地）。
 pub(crate) const POWER_ACTION_PREF: &str = "download.power_action";
 pub(crate) const POWER_LOW_SPEED_KBPS_PREF: &str = "download.power_low_speed_kbps";
 pub(crate) const POWER_LOW_SPEED_MINUTES_PREF: &str = "download.power_low_speed_minutes";

@@ -5,7 +5,7 @@ import type { SetTaskBtLimitsParams } from '../../../lib/rpc'
 import { MAX_TASK_SEGMENTS } from '../../../lib/threadsRisk'
 import type { DownloadTaskView } from './task'
 
-type EditFacts = Pick<DownloadTaskView, 'source' | 'state' | 'url'>
+type EditFacts = Pick<DownloadTaskView, 'state' | 'url'>
 
 function hasPrefix(url: string, prefixes: readonly string[]): boolean {
   const lower = url.toLowerCase()
@@ -34,12 +34,13 @@ const TASK_PROXY_SCHEMES: Record<string, true> = {
 }
 
 /** 本地未完成 HTTP/FTP 下载；插件 / HLS / DASH HTTP 源依 URL 判定，排除 BT 与 eD2K。 */
-export function canEditTaskProxy(view: Pick<DownloadTaskView, 'source' | 'state' | 'url' | 'protocol'>): boolean {
-  return view.source === 'local'
-    && view.state !== 'completed'
-    && view.protocol !== 'bt'
-    && view.protocol !== 'ed2k'
-    && isReplaceableUrl(view.url)
+export function canEditTaskProxy(view: Pick<DownloadTaskView, 'state' | 'url' | 'protocol'>): boolean {
+  return (
+    view.state !== 'completed' &&
+    view.protocol !== 'bt' &&
+    view.protocol !== 'ed2k' &&
+    isReplaceableUrl(view.url)
+  )
 }
 
 /** 允许继承全局、直连 / 系统哨兵，或支持的代理 URL；限制 URL 成分与 daemon 解析保持一致。 */
@@ -68,13 +69,12 @@ export function isValidTaskProxyUrl(value: string): boolean {
  * BT 落盘名由完成布局决定、做种期间持有句柄，`bt-unsupported`）。eD2K 与 HTTP 同以 `<名>.fdownloading` 续传，可改名。
  */
 export function canRename(view: EditFacts & Pick<DownloadTaskView, 'preparing'>): boolean {
-  return view.source === 'local' && view.state !== 'downloading' && !view.preparing && !isBtUrl(view.url)
+  return view.state !== 'downloading' && !view.preparing && !isBtUrl(view.url)
 }
 
 /** 「更换链接」：本地任务，暂停 / 失败 / 等待（引擎拒绝下载中与已完成），源为 http(s) / ftp。 */
 export function canChangeUrl(view: EditFacts): boolean {
   return (
-    view.source === 'local' &&
     (view.state === 'paused' || view.state === 'failed' || view.state === 'pending') &&
     isReplaceableUrl(view.url)
   )
@@ -82,12 +82,12 @@ export function canChangeUrl(view: EditFacts): boolean {
 
 /** 「修改线程数」：本地非 BT、未完成的任务（下载中也可，引擎静默暂停后恢复）。 */
 export function canChangeSegments(view: EditFacts): boolean {
-  return view.source === 'local' && view.state !== 'completed' && !isBtUrl(view.url)
+  return view.state !== 'completed' && !isBtUrl(view.url)
 }
 
 /** 「完整性校验」：本地已完成的 BT 任务且目标文件未丢失（镜像 GPUI `can_verify_integrity`；调用方保证单选）。 */
 export function canVerifyIntegrity(view: EditFacts & Pick<DownloadTaskView, 'fileMissing'>): boolean {
-  return view.source === 'local' && view.state === 'completed' && isBtUrl(view.url) && !view.fileMissing
+  return view.state === 'completed' && isBtUrl(view.url) && !view.fileMissing
 }
 
 /** 下载顺序：全部非顺序 = 最稀有（默认）；全部顺序 = 按顺序；混选或空选 = 两项都不点亮。 */
@@ -95,7 +95,7 @@ export type PieceOrder = 'rarest' | 'sequential' | 'mixed'
 
 /** 「选片方式」：全部为本地、未完成的 BT 任务（多选取交集）。 */
 export function canSetPiecePicking(views: readonly EditFacts[]): boolean {
-  return views.length > 0 && views.every((view) => view.source === 'local' && view.state !== 'completed' && isBtUrl(view.url))
+  return views.length > 0 && views.every((view) => view.state !== 'completed' && isBtUrl(view.url))
 }
 
 /** 所选任务的下载顺序。空选与混选都不点亮。 */
@@ -132,12 +132,12 @@ export function canForceRecheck(views: readonly EditFacts[]): boolean {
 
 /** 恰好一个本地 BT 任务（任意状态，含已完成 / 做种）。 */
 export function singleLocalBt(views: readonly EditFacts[]): boolean {
-  return views.length === 1 && views[0]!.source === 'local' && isBtUrl(views[0]!.url)
+  return views.length === 1 && isBtUrl(views[0]!.url)
 }
 
 /** 「移动到…」：恰好一个本地任务（任意协议、任意状态）。BT 走 BT 会话搬移，其余协议由 daemon 转统一编辑的搬移。 */
 export function canMoveStorage(views: readonly EditFacts[]): boolean {
-  return views.length === 1 && views[0]!.source === 'local'
+  return views.length === 1
 }
 
 /** 「任务限速…」：恰好一个本地 BT 任务。 */
@@ -147,7 +147,7 @@ export function canSetTaskLimits(views: readonly EditFacts[]): boolean {
 
 /** 「超级做种」：选区非空且全部为本地 BT 任务（交集语义，可多选）。 */
 export function canSetSuperSeeding(views: readonly EditFacts[]): boolean {
-  return views.length > 0 && views.every((view) => view.source === 'local' && isBtUrl(view.url))
+  return views.length > 0 && views.every((view) => isBtUrl(view.url))
 }
 
 /** 超级做种勾选态：全部已开才勾上（混合视为未勾）。 */

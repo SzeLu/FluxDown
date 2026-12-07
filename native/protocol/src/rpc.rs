@@ -9,10 +9,10 @@ use crate::error::{ApplicationErrorCode, RpcErrorData, RpcErrorObject};
 pub const JSONRPC_VERSION: &str = "2.0";
 /// 当前本机服务协议版本；v4 增加托盘驻留（`ShellChanged`）与完成后关机（`PowerChanged`）事件，
 /// v5 增加静默捕获建任务通知（`CaptureTasksStarted`），v6 增加局域网配对请求 / 发现事件
-/// （`LinkPairingRequestsChanged` / `LinkDiscoveredChanged`），v7 增加 CloudConnectionChanged，
+/// （`LinkPairingRequestsChanged` / `LinkDiscoveredChanged`），v7 增加云任务连接状态（已随云账号移除），
 /// v8 增加应用内更新状态（`UpdateChanged` / `AgentSnapshot.update`），v9 增加「文件已存在」
-/// 交互选择（`SelectionKind::FileExists` / `SelectionOutcome::FileExists`），v10 增加云端推送
-/// （`DaemonEvent::TaskNotice`、`CloudNotifyChanged` / `AgentSnapshot.cloud_notify`），v11 增加
+/// 交互选择（`SelectionKind::FileExists` / `SelectionOutcome::FileExists`），v10 增加任务语义事件
+/// （`DaemonEvent::TaskNotice`；云端推送部分已移除，现供本机通知消费），v11 增加
 /// 批量建任务（`daemon.task.createMany`）与批量任务事实事件（`DaemonEvent::TasksChanged`），
 /// v12 增加批量删除事实事件（`DaemonEvent::TasksDeleted`），
 /// v13 增加插件可移植视图事件（`DaemonEvent::PluginViewFrame` / `PluginViewClosed` /
@@ -24,22 +24,14 @@ pub const JSONRPC_VERSION: &str = "2.0";
 /// v17 取消全量任务单帧：快照与替换事件只带任务总数（`DaemonSnapshot.taskTotal` /
 /// `queueTotal`），任务表经 `system.taskPage` 分页载入（`DaemonEvent::TablesReloading`），
 /// `TaskDto` 默认值字段不再上线（反序列化须容忍缺省），v18–v24 曾承载的临时文件分享协议已整体移除，
-/// v25 增加周期会员卡：`CloudPlan.billingPeriodDays`、`CloudProfile` / `AgentSessionDto.activeSubscription`、
-/// `ErrorReason::SubscriptionConflict`，v26 增加 BT 防吸血：`daemon.bt.guard.*` 方法、
+/// v25 增加周期会员卡（已随云账号整体移除），v26 增加 BT 防吸血：`daemon.bt.guard.*` 方法、
 /// `DaemonEvent::{BtGuardChanged, BtGuardCloudRefreshWanted, BtGuardEvidenceReady}` 与 `BtPeerDto` 嫌疑字段，
 /// v27 增加定时睡眠与无任务定时：`PowerArmParams.action` / `PowerStatusDto.action`
 /// （纯增量，旧客户端忽略未知字段与方法），v28 增加 eD2K 实况与网络检测：
 /// `daemon.task.ed2kStatus`、`daemon.ed2k.idCheck`、`daemon.ed2k.kadBootstrap`、
 /// `daemon.ed2k.nodesSubscription.refresh` 与只读配置键 `ed2k_nodes_dat_count` /
 /// `ed2k_nodes_dat_updated_at`（纯增量），v29 增加 `PowerAction::Quit`（旧版不能解码），
-/// v30 增加 AI 助手（`agent.assistant.*`、`AgentEvent::AssistantChanged` / `AgentSnapshot.assistant`）
-/// 与网络诊断（`daemon.net.interfaces` / `daemon.net.measureRoutes`），v31 扩展 AI 助手：
-/// `agent.assistant.{renameSession,exportSession,attachment}`、会话搜索、重新生成 / 编辑重发、
-/// 确认预览、执行失败原因、单会话提问上限（`sessionLimit` / `questionsUsed`）与
-/// `ErrorReason::{AssistantQuotaExceeded,AssistantConfirmExpired,AssistantSessionLimit}`（纯增量），
-/// v32 增加云端主题市场：`agent.cloudTheme.{list,get,share,mine}` 与
-/// `ErrorReason::{CloudThemeInvalid,CloudThemeUnchanged,CloudThemePendingLimit,CloudThemeNameTaken,
-/// CloudThemeTooSimilar}`（纯增量）。
+/// v30 起曾在 v30–v32 增加的云账号 / 配置同步 / AI 助手 / 云端主题市场接口已整体移除。
 pub const PROTOCOL_VERSION: u32 = 32;
 /// 旧客户端不能解析 v19 起的协议语义，必须在握手时拒绝混用。
 pub const MIN_PROTOCOL_VERSION: u32 = 19;

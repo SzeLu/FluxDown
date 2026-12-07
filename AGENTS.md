@@ -23,7 +23,7 @@
 |架构全图、顶层目录树、版本来源|`.omp/knowledge/README.md`|
 |状态码 / DB 表与字段语义、6 种协议、引擎子系统、插件系统、受管组件|`.omp/knowledge/engine.md`|
 |HTTP API 路由与鉴权、agent / cli / nmh / updater、headless env 与路由、本机端口、空闲静默|`.omp/knowledge/hosts-and-api.md`|
-|GPUI、主题兼容、云同步、扩展、用户脚本、Web SPA、官网|`.omp/knowledge/clients.md`|
+|GPUI、主题兼容、扩展、用户脚本、Web SPA、官网|`.omp/knowledge/clients.md`|
 |日志系统、发布 / 打包流水线、仓库维护自动化、域名与站点、设计文档实现状态|`.omp/knowledge/ops.md`|
 |**「要加 X 改哪里」全表 —— 动手前先查**|`.omp/knowledge/extension-points.md`|
 |按领域收拢的已验证踩坑 —— **改某领域前先读对应小节**，修复新坑同回合补一条（带坐标）|`.omp/knowledge/pitfalls.md`|
@@ -61,7 +61,6 @@ cargo check -p <crate> --lib          # 验证编译按 crate（不要整 worksp
 cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings   # 提交前必过；含测试目标
 git config core.hooksPath .githooks   # 每个 clone 一次：pre-commit 拒收未 rustfmt 的暂存 .rs，失败就 cargo fmt 后重新 add，禁止 --no-verify
 python3 scripts/lint-changed.py       # 改动行严格 lint 棘轮（字符边界切片 / panic! / dbg! 阻断）
-python3 .github/scripts/check_ci_paths.py   # ci.yml 路径过滤覆盖自检
 # omp 会话内 `/verify [范围]` 按改动范围串行跑全部门禁并报告（.omp/commands/verify.md）
 
 # ── 测试（按 crate/过滤，禁止 --workspace）──
@@ -92,7 +91,7 @@ cd fluxDown && npm run dev            # 扩展（Chrome）；dev:firefox / build
 |`ApiHost`|`native/api/src/service.rs`|客户端→引擎|REST / aria2 / MCP 能力面；必需方法 + 可默认降级方法|
 
 - 生产链路：GPUI 与 headless 共用 agent + daemon。`fluxdown_api` 只依赖 `&dyn ApiHost`（agent 侧 `AgentApiHost` 转发 daemon RPC）；CLI 默认 HTTP，`add --local` 内嵌引擎。
-- 服务边界：daemon = 纯下载核心；agent = 账户 / 云同步 / 设备协同、官方 UI Gateway 与系统外壳（托盘、关闭 UI 后驻留）；两者共享 `native/protocol` 的 JSON-RPC 语义（细则 `rule://local-service-architecture`）。
+- 服务边界：daemon = 纯下载核心；agent = 官方 UI Gateway、局域网直连与系统外壳（托盘、关闭 UI 后驻留），只经 RPC 调 daemon；两者共享 `native/protocol` 的 JSON-RPC 语义（细则 `rule://local-service-architecture`）。
 - 并发：current_thread tokio actor 串行化写；每个下载独立 task + CancellationToken；插件 resolve 永不阻塞 actor（off-actor spawn + 通道回流）。
 - 客户端捕获三条前端（扩展、用户脚本、桌面）汇入 agent 同一捕获队列。架构图见 `.omp/knowledge/README.md`。
 
@@ -127,9 +126,9 @@ cd fluxDown && npm run dev            # 扩展（Chrome）；dev:firefox / build
 - **空闲静默（NAS 硬盘休眠）**：无活动任务 / 做种 / 到期 RSS / 客户端请求时，daemon / agent 不得周期性读写 save_dir 或 data_dir；新周期任务须事件驱动、受空闲门控，或长周期且仅内容变化时写。
 - **宿主自身下载只走统一出口**（更新、受管组件、插件包、规则包、tracker / server.met 订阅等）：daemon / engine 用 `fluxdown_engine::egress`，agent 经 `daemon.egress.plan` + `native/agent/src/egress.rs`，禁止裸 `reqwest::Client::builder()`；仅有独立来源哈希 / 签名的载荷可交插件改写，失败回退原地址。
 - 引擎学习 / 遥测类 config 键（`cdn_node_health`、`auto_route_health`、`cdn_pending_reports`、`domain_conn_caps`）UI 不读写。
-- **遥测只有两条匿名部署事件**（`app_installed` 一次 + `app_active` 每日，`analytics_enabled` 门控），绝不采集下载 / 任务信息，不新增其他遥测点。**例外一：BT 防吸血证据**（用户 2026-10-31 决定）——只报命中检测规则的对端证据（IP 组 IPv4 /32、IPv6 /64，信号类型，送达量 / 种子体积等计量，时间段，客户端特征），不含文件名 / 路径 / 种子名 / 其他任务；infohash 只在 FluxCloud 以服务端密钥加盐散列后存储；私有种子不报；独立开关、默认关、须 UI 显式同意，与 `analytics_enabled` 无关（口径见 `ops.md` 防吸血条，上线时同改官网隐私政策）。**例外二：CDN 加速网络**（用户 2026-11-30 决定）——`cdn_crowd_enabled` 默认开、设置可关、与 `analytics_enabled` 无关；只报直连 HTTPS 下载的 `(host, 节点 IP, connect_ms, 吞吐, ok, IP 来源标签)`，不含 URL path/query/文件名/账号；采样只在 `native/engine/src/cdn/`（`telemetry.rs` + `NodePool::record_sys_sample`），关闭即清空待上报数据；隐私政策 `#cdn-network`。**云端推送不是遥测**：本设备上报默认关、须 UI 显式同意、与 `analytics_enabled` 无关；默认只发文件名 / 大小 / 状态 / 错误 / 队列名，下载地址与保存目录各自单独开关（默认关）；`TaskNotice` 只由 agent 消费。**AI 助手对话不是遥测**（用户 2026-11-28 决定）：只在用户主动提问时，把问题 / 图片与助手为回答调用的本机只读工具结果（任务名、主目录换成 `~` 的路径、去凭据的地址、脱敏设置 / 日志）经 FluxCloud 发给模型服务商；不提问不发送，写入 / 连接用户指定地址或第三方的工具须 UI 确认；官网隐私政策披露（`clients.md` AI 助手条）。
+- **遥测只有两条匿名部署事件**（`app_installed` 一次 + `app_active` 每日，`analytics_enabled` 门控），绝不采集下载 / 任务信息，不新增其他遥测点。**例外一：BT 防吸血证据**（用户 2026-10-31 决定，客户端上报已随云账号移除）：agent 不再上报证据或拉取云名单，只保留本机检测与规则执行；私有种子不检测。**例外二：CDN 加速网络**（用户 2026-11-30 决定，上报已随云账号移除）：agent 只从公开端点拉取 `/api/v1/cdn/config` 节点提示（免登录），不再向云端上报任何样本；引擎侧历史采样管道待后续清理。`TaskNotice` 只由 agent 消费，用于本机通知与提示音。
 - **插件页面脚本只经浏览器 `userScripts` API 执行**：扩展任何位置禁止 `eval` / `new Function` / 远程或拼接的 `<script>`；每个插件首次启用须用户在选项页显式确认；扩展不保存脚本源码副本；`fluxdown` 桥能力窄且固定。
-- 以上各条的落点、阻碍项与背景见 `hosts-and-api.md`（端口 / 凭据 / 空闲静默）、`ops.md`（云端推送）、`engine.md`（egress / naming / 做种）、`clients.md`（userScripts）、`pitfalls.md`。
+- 以上各条的落点、阻碍项与背景见 `hosts-and-api.md`（端口 / 凭据 / 空闲静默）、`ops.md`（发布与仓库自动化）、`engine.md`（egress / naming / 做种）、`clients.md`（userScripts）、`pitfalls.md`。
 - 命名歧义：`tracker_subscription.rs` / `ed2k/server_subscription.rs` 是 tracker / `server.met` 订阅，与 `rss/` 无关；官网 `api/webhooks/github` 是 GitHub 接收器，与 `engine/src/webhook.rs` 无关。
 
 ---
@@ -145,7 +144,7 @@ cd fluxDown && npm run dev            # 扩展（Chrome）；dev:firefox / build
 |`rule://mirror-category-route`|分类目录路由、新建下载分类选择器、一键分类目录名推导（四端）|
 |`rule://mirror-engine-logic`|RSS 过滤、Content-Disposition / 字符集、Webhook 事件与端点、线程数风险档、代理直连名单归一化（engine ↔ agent）、站点代理规则宽松解析与路由标签（engine ↔ 四端）、防吸血名字规则宽松解析（engine ↔ GPUI / Web / FluxCloud）|
 |`rule://mirror-theme-shell`|主题 token 注册表、文件图标包、chrome 布局|
-|`rule://mirror-settings-account`|访问密钥策略（含 LuCI）、开机自启、应用更新 / 更新说明、云端推送、套餐购买|
+|`rule://mirror-settings-account`|访问密钥策略（含 LuCI）、开机自启、应用更新 / 更新说明|
 |`rule://mirror-plugins`|插件 manifest、视图协议、贡献点授权、市场排序、嗅探规则层、页面脚本、扩展规则（含 FluxCloud 云端检查器）|
 |`rule://api-openapi-sync` · `rule://i18n-baseline-zh-en` · `rule://dual-client-parity`|`native/api` ↔ OpenAPI；UI 文案 en + zh 基线；Web 设置归属以 GPUI 为准|
 
@@ -154,8 +153,9 @@ cd fluxDown && npm run dev            # 扩展（Chrome）；dev:firefox / build
 ## 6. git · 分支 · 发布
 
 - 授权门槛、分支模型、tag 规则是粘性红线，见 `.omp/RULES.md`（每次请求都在）；`guard.ts` 在执行前硬拦截。
-- 主干门禁 = `.github/workflows/ci.yml`：按变更触发 fmt、workspace clippy、按 crate 分组 nextest、Web / 官网 / 扩展构建与「发布对齐」检查；只在发布才走的路径必须在这里有 check 级覆盖。路径过滤由 `ci-paths` job 对照源码自检。
-- 发布 = 组件变更检测 + 统一 release；稳定版先跑全量 CI + `rehearsal` 演练，推 tag 时晋升同一提交的演练产物（不重新编译）。细节见 `.omp/knowledge/ops.md` 与 `release` skill。
+- 本仓库不运行 GitHub Actions（fork 已移除全部工作流）：提交前在本地串行跑 `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、按 crate 分组测试、`python3 scripts/lint-changed.py`，以及 Web / 官网 / 扩展构建。
+- 发布 = 组件变更检测 + 统一 release；稳定版先做 `rehearsal` 演练，推 tag 时晋升同一提交的演练产物（不重新编译）。细节见 `.omp/knowledge/ops.md` 与 `release` skill。
+- 上游同步：`upstream` = `zerx-lab/FluxDown`。合并上游时**账户相关改动一律不回并**（云账号 / 配置同步 / 云设备与远程任务 / AI 助手 / 云端推送 / 套餐与推介 / 私有插件商店与收藏 / 客户端主题市场 / 会员令牌 / CDN 上报 / 防吸血证据上报），冲突以本 fork 删除为准；其余核心下载与公共能力正常合并。细则见 `.omp/RULES.md` 与 `.omp/knowledge/ops.md`「上游同步」。
 
 ---
 

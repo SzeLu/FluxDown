@@ -10,7 +10,7 @@ use fluxdown_protocol::TaskNoticeDto;
 use tokio::sync::mpsc;
 
 /// 设备本地偏好：下载失败时发系统通知（缺省开启）。设置页（`crates/settings/src/sections/notify.rs`）
-/// 重复声明同名键；不在云同步目录内（每台设备各自决定是否被打扰）。
+/// 重复声明同名键；为设备本地（每台设备各自决定是否被打扰）。
 pub(crate) const NOTIFY_ON_FAIL_PREF: &str = "desktop.notify_on_fail";
 pub(crate) const NOTIFY_ON_FAIL_DEFAULT: bool = true;
 

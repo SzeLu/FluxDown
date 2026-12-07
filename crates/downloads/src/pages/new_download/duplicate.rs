@@ -104,7 +104,7 @@ impl NewDownloadView {
     /// Ignore unrelated task deltas so progress elsewhere never scans the download table.
     #[must_use]
     pub fn duplicate_hint_needs_refresh(&self, event: &DaemonEvent) -> bool {
-        let Some(entry) = self.entries.first().filter(|_| !self.is_remote()) else {
+        let Some(entry) = self.entries.first() else {
             return false;
         };
         let current = self.duplicate_hint.task.as_ref();
@@ -177,7 +177,6 @@ impl NewDownloadView {
         let Some((entry, (tasks, default_dir))) = self
             .entries
             .first()
-            .filter(|_| !self.is_remote())
             .and_then(|entry| Some((entry, (self.duplicate_hint.scope)(cx)?)))
         else {
             self.duplicate_hint.task_url.clear();

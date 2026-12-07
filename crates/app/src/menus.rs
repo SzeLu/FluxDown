@@ -22,7 +22,7 @@ use crate::{
 
 const WEBSITE_URL: &str = "https://fluxdown.com";
 
-/// 设备本地偏好：Windows / Linux 标题栏是否显示应用菜单栏（缺省隐藏）。不在云同步目录内，
+/// 设备本地偏好：Windows / Linux 标题栏是否显示应用菜单栏（缺省隐藏）。为设备本地，
 /// 写入走 `sync:false`，只影响本机；macOS 走原生菜单，不读此键。
 pub(crate) const SHOW_MENU_BAR_PREF: &str = "ui.show_menu_bar";
 

@@ -30,7 +30,7 @@ export function GroupOverview({ groupId }: { groupId: string }) {
     if (tasksLoading) return null
     let found: string | null = null
     for (const view of allViews()) {
-      if (view.source !== 'local' || view.groupId !== groupId) continue
+      if (view.groupId !== groupId) continue
       if (found === null) found = view.queueId
       else if (found !== view.queueId) return null
     }

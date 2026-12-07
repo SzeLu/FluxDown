@@ -1,10 +1,10 @@
 // 下载页任务行投影（移植 crates/downloads/src/model/mod.rs 的 DownloadTaskView）。
-// 本地任务来自 daemon 快照 + 引擎 taskProgress 的实时速度；远程任务来自 agent.remoteTasks。
+// 任务来自 daemon 快照 + 引擎 taskProgress 的实时速度。
 
 import { byteUnit, type FileSizeUnits } from '../../../lib/fileSizeUnits'
 import { fileKindOf } from '../../../lib/icon-pack'
 import type { FileKind } from '../../../lib/icon-pack'
-import type { RemoteTaskDto, TaskDto, TaskRuntimeDto } from '../../../lib/rpc'
+import type { TaskDto, TaskRuntimeDto } from '../../../lib/rpc'
 
 export type TaskState = 'pending' | 'downloading' | 'paused' | 'completed' | 'failed'
 
@@ -27,13 +27,10 @@ export const PROTOCOL_LABEL: Record<TaskProtocol, string> = {
   hls: 'HLS',
 }
 
-export type TaskSource = 'local' | 'remote'
-
-/** 稳定行身份：`l:<taskId>`（本地）/ `r:<taskId>`（远程）。选中集合与详情用它。 */
+/** 稳定行身份：`l:<taskId>`。选中集合与详情用它。 */
 export type RowKey = string
 
 export const localKey = (taskId: string): RowKey => `l:${taskId}`
-export const remoteKey = (taskId: string): RowKey => `r:${taskId}`
 export const isLocalKey = (key: RowKey): boolean => key.startsWith('l:')
 export const taskIdOfKey = (key: RowKey): string => key.slice(2)
 
@@ -42,7 +39,6 @@ export const PLUGIN_ERROR_PREFIX = '[插件]'
 
 export interface DownloadTaskView {
   key: RowKey
-  source: TaskSource
   taskId: string
   queueId: string
   name: string
@@ -94,11 +90,7 @@ export interface DownloadTaskView {
   nameFold: string
   /** 搜索用的小写「名称 / url / 站点」拼接；'' = 尚未计算（首次搜索时惰性填入，之后每次搜索只做一次 `includes`）。 */
   searchFold: string
-  /** 远程任务目标设备 id（本地任务为空）。 */
-  toDevice: string
-  /** 远程任务的云端状态（云端命令是否可用的门控依据）；本地任务为 null。 */
-  remoteStatus: RemoteTaskDto['status'] | null
-  /** 本地任务原始 DTO（详情 / 重新下载需要）；远程任务为 undefined。 */
+  /** 原始 DTO（详情 / 重新下载需要）。 */
   dto: TaskDto | undefined
 }
 
@@ -152,27 +144,26 @@ export function stateOfStatus(status: number): TaskState {
 }
 
 /** 做种相关判定所需的视图字段。 */
-type SeedingFacts = Pick<DownloadTaskView, 'source' | 'state' | 'seedingStatus' | 'fileMissing'>
+type SeedingFacts = Pick<DownloadTaskView, 'state' | 'seedingStatus' | 'fileMissing'>
 
 /** 本地已完成任务正在做种或排队等做种槽（seeding_status 1 / 8）；归入「做种中」文件夹，可暂停。 */
-export function isSeeding(view: Pick<SeedingFacts, 'source' | 'state' | 'seedingStatus'>): boolean {
-  return view.source === 'local' && view.state === 'completed' && (view.seedingStatus === 1 || view.seedingStatus === 8)
+export function isSeeding(view: Pick<SeedingFacts, 'state' | 'seedingStatus'>): boolean {
+  return view.state === 'completed' && (view.seedingStatus === 1 || view.seedingStatus === 8)
 }
 
 /** 「暂停」适用：下载中 / 排队 / 做种中，以及本地失败任务（撤销等待中的自动重试，#947）。 */
-export function canPause(view: Pick<SeedingFacts, 'source' | 'state' | 'seedingStatus'>): boolean {
+export function canPause(view: Pick<SeedingFacts, 'state' | 'seedingStatus'>): boolean {
   return (
     view.state === 'downloading' ||
     view.state === 'pending' ||
     isSeeding(view) ||
-    (view.source === 'local' && view.state === 'failed')
+    view.state === 'failed'
   )
 }
 
 /** 本地已完成任务因停止原因（seeding_status 2..=7）未在做种且文件仍在：可恢复做种。其余完成态任务不可继续（#935）。 */
 export function canResumeSeeding(view: SeedingFacts): boolean {
   return (
-    view.source === 'local' &&
     view.state === 'completed' &&
     view.seedingStatus >= 2 &&
     view.seedingStatus <= 7 &&
@@ -180,20 +171,8 @@ export function canResumeSeeding(view: SeedingFacts): boolean {
   )
 }
 
-const REMOTE_STATUS: Record<RemoteTaskDto['status'], number> = {
-  pending: 0,
-  accepted: 0,
-  downloading: 1,
-  paused: 2,
-  completed: 3,
-  failed: 4,
-  canceled: 4,
-  unknown: 0,
-}
-
 /**
- * 时间戳 → Unix 秒：本地任务是 Unix 秒字符串，远程任务（FluxCloud `DateTime<Utc>`）是 RFC3339；
- * 纯数字串按数值，否则按日期解析，都失败为 0。
+ * 时间戳 → Unix 秒：Unix 秒字符串按数值，否则按日期解析，都失败为 0。
  */
 export function parseTimestampSecs(value: string): number {
   const text = value.trim()
@@ -225,7 +204,6 @@ export function buildLocalView(
   const base = compute(task.fileName, task.totalBytes, task.downloadedBytes, live)
   return {
     key: localKey(task.taskId),
-    source: 'local',
     taskId: task.taskId,
     queueId: task.queueId,
     name: task.fileName,
@@ -263,58 +241,7 @@ export function buildLocalView(
     queueKey,
     nameFold: task.fileName.toLowerCase(),
     searchFold: '',
-    toDevice: '',
-    remoteStatus: null,
     dto: task,
-  }
-}
-
-export function buildRemoteView(task: RemoteTaskDto): DownloadTaskView {
-  const speed = Math.max(0, task.speed)
-  const base = compute(task.fileName, task.totalBytes ?? 0, task.downloadedBytes, speed)
-  return {
-    key: remoteKey(task.id),
-    source: 'remote',
-    taskId: task.id,
-    queueId: '',
-    name: task.fileName,
-    sizeBytes: base.sizeBytes,
-    downloadedBytes: base.downloaded,
-    speed,
-    uploadSpeed: null,
-    runtime: undefined,
-    runtimeConnected: false,
-    etaSeconds: base.etaSeconds,
-    createdAtSecs: parseTimestampSecs(task.createdAt),
-    completedAtSecs: 0,
-    kind: fileKindOf(task.fileName),
-    protocol: detectProtocol(task.url, task.fileName),
-    progress: base.progress,
-    state: stateOfStatus(REMOTE_STATUS[task.status] ?? 0),
-    metadataPending: task.fileName.trim() === '',
-    url: task.url,
-    originUrl: '',
-    site: urlHost(task.url),
-    referrer: '',
-    saveDir: task.saveDir ?? '',
-    groupId: '',
-    errorMessage: task.error ?? '',
-    fileMissing: false,
-    btSequential: false,
-    btFirstLastPiecesFirst: false,
-    btSuperSeeding: false,
-    fileHash: '',
-    seedingStatus: 0,
-    uploadedBytes: 0,
-    boosted: false,
-    preparing: false,
-    queueOrder: 0,
-    queueKey: null,
-    nameFold: task.fileName.toLowerCase(),
-    searchFold: '',
-    toDevice: task.toDevice,
-    remoteStatus: task.status,
-    dto: undefined,
   }
 }
 
@@ -349,9 +276,9 @@ export function sourcePageUrl(view: Pick<DownloadTaskView, 'referrer'>): string 
   return (scheme === 'http' || scheme === 'https') && urlHost(view.referrer) !== '' ? view.referrer : null
 }
 
-/** 本地任务实时并发连接数（远程 / 未连接为 null）。 */
+/** 本地任务实时并发连接数（未连接为 null）。 */
 export function activeTransfers(view: DownloadTaskView): number | null {
-  if (!view.runtimeConnected || view.source !== 'local') return null
+  if (!view.runtimeConnected) return null
   if (view.state !== 'downloading') return 0
   return view.runtime?.activeTransfers ?? null
 }

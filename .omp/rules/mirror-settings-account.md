@@ -1,5 +1,5 @@
 ---
-description: 访问密钥策略、开机自启、应用更新/更新说明、云端推送、套餐购买判定须与 Web / LuCI 镜像一致
+description: 访问密钥策略、开机自启、应用更新/更新说明须与 Web / LuCI 镜像一致
 condition: '[\s\S]'
 scope: "tool:edit, tool:write"
 globs:
@@ -10,14 +10,10 @@ globs:
   - '**/crates/settings/src/{update_view,version_button}.rs'
   - '**/web/src/lib/{update,releaseNotes,diagnosticInfo}.ts'
   - '**/crates/settings/src/sections/about.rs'
-  - '**/crates/settings/src/model/cloud_notify.rs'
-  - '**/web/src/pages/webhooks/cloudLogic.ts'
-  - '**/crates/account/src/billing.rs'
-  - '**/web/src/pages/settings/sections/account/billing.ts'
 interruptMode: never
 ---
 
-你正在改动设置与账户相关判定的一侧。下列条目里，标题是事实源一侧、「→」后是必须同回合同步的镜像端：改任一侧都要把另一侧过一遍；有共享夹具的先改夹具用例，再改两侧实现，两侧测试都要跑（`/verify` 第 3 步）。只改了一侧就交付 = 不完整。
+你正在改动设置相关判定的一侧。下列条目里，标题是事实源一侧、「→」后是必须同回合同步的镜像端：改任一侧都要把另一侧过一遍；有共享夹具的先改夹具用例，再改两侧实现，两侧测试都要跑（`/verify` 第 3 步）。只改了一侧就交付 = 不完整。
 
 ## `agent/src/server_mode.rs::validate_access_key`
 
@@ -39,10 +35,6 @@ interruptMode: never
 
 → `web/src/lib/releaseNotes.ts` 逐条对齐，`releaseNotes.test.ts` 与 Rust 测试为同一组用例；Web 不引入 Markdown 渲染器，`releaseNoteBlocks` 只拆标题 / 列表 / 段落
 
-## 云端推送界面判定（`crates/settings/src/model/cloud_notify.rs`：catalog 开关与标签可见性、卡片状态优先级、用量 0 = 不限 / 满额与重置时间、隐私摘要、默认标签）
+## 已移除：云端推送与套餐购买
 
-→ `web/src/pages/webhooks/cloudLogic.ts`：逐条对齐（`cloudLogic.test.ts` 与 model 测试共用同组样例）。云端只有 email / telegram（依赖 FD 的 SMTP 与官方机器人）；不依赖 FD 基础设施的推送服务一律做成引擎自托管 Webhook 预设（`engine/src/webhook.rs::Preset`），不进云端
-
-## 套餐购买与推介判定（`crates/account/src/billing.rs`：金额格式化、生效价 / 可购买过滤、卡片状态优先级 Current > TierBlocked > CreditBlocked、应付与划线价、倒计时、订单轮询动作、推荐码规范化与创建校验、validate reason / 购买类 `ErrorReason` → 文案键；当前套餐以 `user.plan` 为准）
-
-→ `web/src/pages/settings/sections/account/billing.ts`：逐条对齐（`billing.test.ts` 与 Rust 测试为同一组用例）。推介页入口 = 设备本地偏好 `ui.show_settings_referral`（不进同步目录，缺省 false）且已登录，GPUI 设置侧栏与 Web `categories.ts` 同位（紧随「账户」）
+云账号体系（含云端推送 catalog、套餐购买、推介）已整体移除；这两个分区不再有 GPUI / Web 镜像要求，恢复时必须重新补规则。

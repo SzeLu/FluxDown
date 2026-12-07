@@ -2,7 +2,6 @@
 
 import { describe, expect, test } from 'bun:test'
 import {
-  normalizeAgentEvent,
   normalizeAgentSnapshot,
   normalizeDaemonEvent,
   normalizeFrame,
@@ -151,7 +150,6 @@ describe('入口归一化', () => {
     expect(normalizeDaemonEvent(event)).toBe(event)
     const engine: DaemonEvent = { type: 'engine', data: { type: 'queuesChanged', queues: [] } }
     expect(normalizeDaemonEvent(engine)).toBe(engine)
-    expect(normalizeAgentEvent({ type: 'syncChanged', data: {} as never })).toMatchObject({ type: 'syncChanged' })
   })
 
   test('agent 转发（嵌套两层）与帧：帧头原样保留', () => {

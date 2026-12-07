@@ -58,8 +58,6 @@ export interface RowEngineInput {
   queuePositions: readonly QueuePositionDto[]
   runtimes: Readonly<Record<string, TaskRuntimeDto>>
   connected: boolean
-  /** 已按设备过滤、建好视图的远程任务。 */
-  remote: readonly DownloadTaskView[]
   selection: SidebarSelection
   /** 已 trim + 小写的搜索词。 */
   query: string
@@ -260,7 +258,6 @@ function countsDiffer(left: DownloadTaskView, right: DownloadTaskView): boolean 
   return (
     left.state !== right.state ||
     left.queueId !== right.queueId ||
-    left.toDevice !== right.toDevice ||
     left.name !== right.name
   )
 }
@@ -302,7 +299,6 @@ export class RowEngine {
   private prevSpeeds: Readonly<Record<string, number>> = {}
   private prevUploads: Readonly<Record<string, number>> = {}
   private prevRuntimes: Readonly<Record<string, TaskRuntimeDto>> = {}
-  private prevRemote: readonly DownloadTaskView[] = []
   private speeds: Readonly<Record<string, number>> = {}
   private uploads: Readonly<Record<string, number>> = {}
   private runtimes: Readonly<Record<string, TaskRuntimeDto>> = {}
@@ -431,7 +427,6 @@ export class RowEngine {
       if (entry === undefined || entry.born === this.frame || entry.task === undefined) continue
       this.refresh(entry, replaced.get(taskId) ?? entry.task)
     }
-    this.syncRemote(input.remote)
 
     const membership = this.removedEntries.length > 0 || this.addedEntries.length > 0
     const content = membership || this.updates.length > 0
@@ -629,20 +624,6 @@ export class RowEngine {
     for (; j < next.length; j += 1) this.addLocal(next[j] as TaskDto)
   }
 
-  private syncRemote(next: readonly DownloadTaskView[]): void {
-    const prev = this.prevRemote
-    if (prev === next) return
-    this.prevRemote = next
-    const seen = new Set<RowKey>()
-    for (const view of next) {
-      seen.add(view.key)
-      const entry = this.entries.get(view.key)
-      if (entry === undefined) this.addEntry(view, undefined)
-      else if (entry.view !== view) this.pushUpdate(entry, view)
-    }
-    for (const old of prev) if (!seen.has(old.key)) this.removeEntry(old.key)
-  }
-
   // ---- 行的增删改 ----
 
   private addLocal(task: TaskDto): void {
@@ -746,14 +727,14 @@ export class RowEngine {
       if (delta === 1) this.countsLive.add(view)
       else this.countsLive.remove(view)
     }
-    if (view.source === 'local' && view.groupId !== '') {
+    if (view.groupId !== '') {
       this.tallyDirty = true
       this.tally(view, delta)
     }
   }
 
   private tally(view: DownloadTaskView, delta: 1 | -1): void {
-    if (view.source !== 'local' || view.groupId === '') return
+    if (view.groupId === '') return
     let tally = this.tallies.get(view.groupId)
     if (tally === undefined) {
       tally = { total: 0, completed: 0, failed: 0, downloading: 0, pending: 0, paused: 0, downloaded: 0, totalBytes: 0, speed: 0 }

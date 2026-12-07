@@ -83,7 +83,6 @@ pub(crate) struct DownloadStrings {
     pub(crate) open_folder: SharedString,
     /// 右键「复制文件」：把产物以文件写入系统剪贴板。
     pub(crate) copy_file: SharedString,
-    pub(crate) remote_tasks: SharedString,
     pub(crate) directory_default: SharedString,
     pub(crate) directory_external: SharedString,
     pub(crate) directory_unknown: SharedString,
@@ -207,15 +206,6 @@ pub(crate) struct DownloadStrings {
     pub(crate) search_tasks_placeholder: SharedString,
     pub(crate) unsupported_drop_hint: SharedString,
     pub(crate) sidebar_status: SharedString,
-    pub(crate) sidebar_devices: SharedString,
-    pub(crate) device_download_to_this: SharedString,
-    pub(crate) linked_device_rename: SharedString,
-    pub(crate) linked_device_unpair: SharedString,
-    pub(crate) device_presence_unknown: SharedString,
-    pub(crate) this_device: SharedString,
-    pub(crate) all_devices: SharedString,
-    pub(crate) add_device: SharedString,
-    pub(crate) status_canceled: SharedString,
     pub(crate) status_file_missing: SharedString,
     pub(crate) conflict_pending: SharedString,
     pub(crate) conflict_pending_tooltip: SharedString,
@@ -312,7 +302,6 @@ impl DownloadStrings {
             open_file: shared(translator.text("openFile")),
             open_folder: shared(translator.text("openFolder")),
             copy_file: shared(translator.text("copyFileAction")),
-            remote_tasks: shared(translator.text("remoteTasksGroup")),
             directory_default: shared(translator.text("viewDirectoryDefault")),
             directory_external: shared(translator.text("viewDirectoryExternal")),
             directory_unknown: shared(translator.text("viewDirectoryUnknown")),
@@ -420,15 +409,6 @@ impl DownloadStrings {
             search_tasks_placeholder: shared(translator.text("searchTasksPlaceholder")),
             unsupported_drop_hint: shared(translator.text("unsupportedDropHint")),
             sidebar_status: shared(translator.text(keys::SIDEBAR_STATUS)),
-            sidebar_devices: shared(translator.text("deviceSection")),
-            device_download_to_this: shared(translator.text("deviceDownloadToThis")),
-            linked_device_rename: shared(translator.text("linkedDeviceRename")),
-            linked_device_unpair: shared(translator.text("localDeviceUnpair")),
-            device_presence_unknown: shared(translator.text("devicePresenceUnknown")),
-            this_device: shared(translator.text("thisDevice")),
-            all_devices: shared(translator.text("allDevices")),
-            add_device: shared(translator.text("addDeviceEntry")),
-            status_canceled: shared(translator.text("statusCanceled")),
             status_file_missing: shared(translator.text("statusFileMissing")),
             conflict_pending: shared(translator.text("fileConflictPending")),
             conflict_pending_tooltip: shared(translator.text("fileConflictPendingTooltip")),
@@ -840,25 +820,6 @@ pub(crate) struct NewDownloadStrings {
     start_tooltip: SharedString,
     pub(crate) main_queue: SharedString,
     pub(crate) later_queue: SharedString,
-    pub(crate) download_to: SharedString,
-    pub(crate) download_to_hint: SharedString,
-    pub(crate) this_device: SharedString,
-    pub(crate) device_online: SharedString,
-    pub(crate) device_offline: SharedString,
-    pub(crate) device_presence_unknown: SharedString,
-    pub(crate) device_lan_tag: SharedString,
-    pub(crate) target_offline_hint: SharedString,
-    pub(crate) target_paired_offline_hint: SharedString,
-    pub(crate) remote_options_hint: SharedString,
-    pub(crate) remote_dir_hint: SharedString,
-    remote_dir_default: SharedString,
-    pub(crate) remote_dir_use_default: SharedString,
-    path_invalid: SharedString,
-    dispatched: SharedString,
-    dispatched_offline: SharedString,
-    link_dispatched: SharedString,
-    dispatch_partial: SharedString,
-    pub(crate) dispatch_failed: SharedString,
     import_cancelled: SharedString,
     import_partial: SharedString,
 }
@@ -965,25 +926,6 @@ impl NewDownloadStrings {
             start_tooltip: shared(translator.text("startIntoQueueTooltip")),
             main_queue: shared(translator.text(keys::MAIN_QUEUE)),
             later_queue: shared(translator.text(keys::LATER_QUEUE)),
-            download_to: shared(translator.text("downloadTo")),
-            download_to_hint: shared(translator.text("downloadToHint")),
-            this_device: shared(translator.text("thisDevice")),
-            device_online: shared(translator.text("deviceOnline")),
-            device_offline: shared(translator.text("deviceOffline")),
-            device_presence_unknown: shared(translator.text("devicePresenceUnknown")),
-            device_lan_tag: shared(translator.text("deviceLocalTag")),
-            target_offline_hint: shared(translator.text("downloadToOfflineHint")),
-            target_paired_offline_hint: shared(translator.text("errReasonPeerOffline")),
-            remote_options_hint: shared(translator.text("downloadToRemoteOptionsIgnored")),
-            remote_dir_hint: shared(translator.text("downloadToRemoteDirHint")),
-            remote_dir_default: shared(translator.text("downloadToRemoteDirDefault")),
-            remote_dir_use_default: shared(translator.text("downloadToRemoteDirUseDefault")),
-            path_invalid: shared(translator.text("downloadToPathInvalid")),
-            dispatched: shared(translator.text("downloadToDispatched")),
-            dispatched_offline: shared(translator.text("downloadToDispatchedOffline")),
-            link_dispatched: shared(translator.text("linkDispatchedToDevice")),
-            dispatch_partial: shared(translator.text("downloadToPartial")),
-            dispatch_failed: shared(translator.text("dispatchFailed")),
             import_cancelled: shared(translator.text("importCancelled")),
             import_partial: shared(translator.text("importPartial")),
         }
@@ -1074,56 +1016,6 @@ impl NewDownloadStrings {
         }
     }
 
-    /// 远端保存目录输入框占位：目标设备自报的默认目录（无则「目标设备默认目录」）。
-    pub(crate) fn remote_dir_placeholder(&self, default_dir: Option<&str>) -> SharedString {
-        match default_dir {
-            Some(dir) => SharedString::from(self.remote_dir_default.replace("{dir}", dir)),
-            None => self.remote_dir_use_default.clone(),
-        }
-    }
-
-    /// 保存目录不是目标路径风格的绝对路径时的错误提示（带该风格的示例）。
-    pub(crate) fn path_invalid_text(
-        &self,
-        style: Option<fluxdown_protocol::PathStyle>,
-    ) -> SharedString {
-        let example = match style {
-            Some(fluxdown_protocol::PathStyle::Windows) => r"C:\Downloads",
-            _ => "/home/user/Downloads",
-        };
-        SharedString::from(self.path_invalid.replace("{example}", example))
-    }
-
-    /// 下发成功提示；目标离线（云设备）时说明上线后才执行；直连下发是一次性投递，
-    /// 提示进度要在目标设备上查看。
-    pub(crate) fn format_dispatched(
-        &self,
-        count: usize,
-        device: &str,
-        offline: bool,
-        direct: bool,
-    ) -> String {
-        if direct {
-            return self.link_dispatched.replace("{device}", device);
-        }
-        let template = if offline {
-            &self.dispatched_offline
-        } else {
-            &self.dispatched
-        };
-        template
-            .replace("{count}", &count.to_string())
-            .replace("{device}", device)
-    }
-
-    /// 部分成功 / 部分失败提示。
-    pub(crate) fn format_partial(&self, ok: usize, failed: usize, device: &str) -> String {
-        self.dispatch_partial
-            .replace("{ok}", &ok.to_string())
-            .replace("{failed}", &failed.to_string())
-            .replace("{device}", device)
-    }
-
     /// 已取消导入：`已取消导入：已添加 {added} / 共 {total}`。
     pub(crate) fn format_import_cancelled(&self, added: usize, total: usize) -> String {
         self.import_cancelled
@@ -1152,20 +1044,14 @@ pub(crate) fn error_text(
 ) -> String {
     use fluxdown_protocol::{ApplicationErrorCode, ErrorReason};
     let reason_key = error.reason.and_then(|reason| match reason {
-        ErrorReason::TargetDeviceOffline => Some("errReasonTargetDeviceOffline"),
-        ErrorReason::RemoteTaskGone => Some("errReasonRemoteTaskGone"),
         ErrorReason::TaskStateConflict => Some("errReasonTaskStateConflict"),
-        ErrorReason::TaskDeviceMismatch => Some("errReasonTaskDeviceMismatch"),
         ErrorReason::SaveDirUnavailable => Some("errReasonSaveDirUnavailable"),
         ErrorReason::TaskFilesInUse => Some("errReasonTaskFilesInUse"),
         ErrorReason::TaskFilesNotDeleted => Some("errReasonTaskFilesNotDeleted"),
         ErrorReason::TaskFileClearPending => Some("errReasonTaskFileClearPending"),
         ErrorReason::BrowserRequestRequired => Some("taskErrorPostOnlyResume"),
         ErrorReason::TaskRestartTimeout => Some("errReasonTaskRestartTimeout"),
-        ErrorReason::CloudUnreachable => Some("accountErrorNetwork"),
         ErrorReason::SessionExpired => Some("errReasonSessionExpired"),
-        ErrorReason::DeviceUntrusted => Some("accountSessionRevokedUntrusted"),
-        ErrorReason::PasswordChanged => Some("accountSessionRevokedPasswordChanged"),
         ErrorReason::PeerNotPaired => Some("errReasonPeerNotPaired"),
         ErrorReason::PeerOffline => Some("errReasonPeerOffline"),
         ErrorReason::PeerOutdated => Some("errReasonPeerOutdated"),

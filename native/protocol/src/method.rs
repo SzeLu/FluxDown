@@ -307,82 +307,11 @@ pub const DAEMON_MIGRATION_LINK_ACK: &str = "daemon.migration.linkAck";
 pub const DAEMON_MIGRATION_GATEWAY_EXPORT: &str = "daemon.migration.gatewayExport";
 pub const DAEMON_MIGRATION_GATEWAY_ACK: &str = "daemon.migration.gatewayAck";
 
-pub const AGENT_SESSION_GET: &str = "agent.session.get";
-pub const AGENT_AUTH_REGISTER: &str = "agent.auth.register";
-pub const AGENT_AUTH_REGISTER_VERIFY: &str = "agent.auth.registerVerify";
-pub const AGENT_AUTH_LOGIN: &str = "agent.auth.login";
-pub const AGENT_AUTH_LOGIN_VERIFY: &str = "agent.auth.loginVerify";
-pub const AGENT_AUTH_SEND_CODE: &str = "agent.auth.sendCode";
-pub const AGENT_AUTH_VERIFY_CODE: &str = "agent.auth.verifyCode";
-pub const AGENT_AUTH_LOGOUT: &str = "agent.auth.logout";
-pub const AGENT_AUTH_REFRESH_PROFILE: &str = "agent.auth.refreshProfile";
-pub const AGENT_AUTH_SEND_PASSWORD_RESET_CODE: &str = "agent.auth.sendPasswordResetCode";
-pub const AGENT_AUTH_RESET_PASSWORD: &str = "agent.auth.resetPassword";
-pub const AGENT_PROFILE_SEND_EMAIL_CODE: &str = "agent.profile.sendEmailCode";
-pub const AGENT_PROFILE_SEND_NEW_EMAIL_CODE: &str = "agent.profile.sendNewEmailCode";
-pub const AGENT_PROFILE_CHANGE_EMAIL: &str = "agent.profile.changeEmail";
-pub const AGENT_PROFILE_RANDOM_ORIGIN_ID: &str = "agent.profile.randomOriginId";
-pub const AGENT_PROFILE_CHECK_ORIGIN_ID: &str = "agent.profile.checkOriginId";
-pub const AGENT_PROFILE_CHANGE_ORIGIN_ID: &str = "agent.profile.changeOriginId";
-pub const AGENT_PROFILE_CHANGE_NICKNAME: &str = "agent.profile.changeNickname";
-/// 参数 [`crate::ProfileAvatarSetParams`]；agent 规范化图片后上传 FluxCloud，结果为更新后的 [`crate::AgentSessionDto`]。
-pub const AGENT_PROFILE_SET_AVATAR: &str = "agent.profile.setAvatar";
-/// 无参数；移除头像，结果为更新后的 [`crate::AgentSessionDto`]。
-pub const AGENT_PROFILE_CLEAR_AVATAR: &str = "agent.profile.clearAvatar";
-pub const AGENT_PROFILE_SEND_PASSWORD_CODE: &str = "agent.profile.sendPasswordCode";
-pub const AGENT_PROFILE_CHANGE_PASSWORD: &str = "agent.profile.changePassword";
-pub const AGENT_PROFILE_SEND_DELETE_CODE: &str = "agent.profile.sendDeleteCode";
-pub const AGENT_PROFILE_DELETE_ACCOUNT: &str = "agent.profile.deleteAccount";
-
 pub const AGENT_GATEWAY_GET: &str = "agent.gateway.get";
 pub const AGENT_GATEWAY_PATCH: &str = "agent.gateway.patch";
 /// 仅供本机官方 UI 展示/复制用户 token；结果 `{ "userToken": "..." }`（未配置为空串）。
 pub const AGENT_GATEWAY_REVEAL_TOKEN: &str = "agent.gateway.revealToken";
-pub const AGENT_DEVICE_LIST: &str = "agent.device.list";
-/// 请求立即重连任务 SSE；返回 `{ "accepted": true }` 不表示已经连接成功。
-pub const AGENT_REMOTE_RECONNECT: &str = "agent.remote.reconnect";
-pub const AGENT_DEVICE_RENAME: &str = "agent.device.rename";
-pub const AGENT_DEVICE_DELETE: &str = "agent.device.delete";
-/// `{ "id": "<设备 id>" }`：让同账号的另一台在线设备下线释放在线名额（不删除设备）；
-/// 不能对本机调用。成功响应 `{ "ok": true }`。
-pub const AGENT_DEVICE_DISCONNECT: &str = "agent.device.disconnect";
 pub const AGENT_PREFERENCES_PATCH: &str = "agent.preferences.patch";
-pub const AGENT_SYNC_GET: &str = "agent.sync.get";
-pub const AGENT_SYNC_ENABLE: &str = "agent.sync.enable";
-pub const AGENT_SYNC_DISABLE: &str = "agent.sync.disable";
-pub const AGENT_SYNC_NOW: &str = "agent.sync.now";
-/// `SyncLocalOnlyParams` → `SyncStatusDto`：把同步目录键设为本设备专属 / 恢复同步。
-pub const AGENT_SYNC_SET_LOCAL_ONLY: &str = "agent.sync.setLocalOnly";
-/// 无参 → `SyncStatusDto`：确认当前同步目录代次，新代次引入的项按目录默认值加入同步。
-pub const AGENT_SYNC_ACK_GENERATION: &str = "agent.sync.ackGeneration";
-/// 无参 → `SyncScopeDto`：同步范围树（组 → 项 → 成员），不含任何设置值。
-pub const AGENT_SYNC_SCOPE: &str = "agent.sync.scope";
-/// `SyncCollectionPolicyParams` → `SyncStatusDto`：集合的入站 / 删除策略。
-pub const AGENT_SYNC_SET_COLLECTION_POLICY: &str = "agent.sync.setCollectionPolicy";
-/// 无参 → `Vec<SyncPendingDto>`：待处理项（待补填凭据、等待授权、需要插件、批量删除待确认）。
-pub const AGENT_SYNC_PENDING: &str = "agent.sync.pending";
-/// `SyncAcceptPendingParams` → `SyncStatusDto`：处理一条待处理项（补填值 / 确认删除 / 保留）。
-pub const AGENT_SYNC_ACCEPT_PENDING: &str = "agent.sync.acceptPending";
-/// `SyncPendingIdParams` → `SyncStatusDto`：忽略一条待处理项（成员改为本机专属）。
-pub const AGENT_SYNC_DISMISS_PENDING: &str = "agent.sync.dismissPending";
-/// `SyncBulkParams` → `SyncBulkPlanDto`：以本机覆盖云端；`dryRun` 只返回清单。
-pub const AGENT_SYNC_OVERWRITE_CLOUD: &str = "agent.sync.overwriteCloud";
-/// `SyncBulkParams` → `SyncBulkPlanDto`：以云端恢复本机；`dryRun` 只返回清单。
-pub const AGENT_SYNC_RESTORE_FROM_CLOUD: &str = "agent.sync.restoreFromCloud";
-/// 无参 → `Vec<SyncHistoryEntryDto>`：最近应用到本机的云端变更（最多 100 条，不含值）。
-pub const AGENT_SYNC_HISTORY: &str = "agent.sync.history";
-/// `SyncHistoryRevertParams` → `SyncStatusDto`：撤销一条变更记录（恢复变更前的本机值并推送）。
-pub const AGENT_SYNC_REVERT: &str = "agent.sync.revert";
-/// FluxCloud 服务地址读取；正式构建 `editable=false`，地址恒为构建期固定值。
-pub const AGENT_CLOUD_ENDPOINT_GET: &str = "agent.cloud.endpointGet";
-/// 仅调试构建可用：覆盖/恢复 FluxCloud 服务地址，立即生效。
-pub const AGENT_CLOUD_ENDPOINT_SET: &str = "agent.cloud.endpointSet";
-pub const AGENT_REMOTE_LIST: &str = "agent.remote.list";
-pub const AGENT_REMOTE_DISPATCH: &str = "agent.remote.dispatch";
-pub const AGENT_REMOTE_COMMAND: &str = "agent.remote.command";
-/// 批量远程指令（`RemoteCommandManyParams` → `RemoteCommandManyResult`）；宿主声明
-/// [`CAPABILITY_AGENT_REMOTE_BATCH`] 时可用，旧宿主逐条回退 `agent.remote.command`。
-pub const AGENT_REMOTE_COMMAND_MANY: &str = "agent.remote.commandMany";
 /// 局域网直连（L1）：展示本机配对码并开始广播 → `LinkPairingCodeDto`。
 pub const AGENT_LINK_PAIRING_CODE: &str = "agent.link.pairingCode";
 /// 停止展示配对码 / 停止配对广播。
@@ -408,93 +337,6 @@ pub const AGENT_LINK_REFRESH: &str = "agent.link.refresh";
 pub const AGENT_LINK_CONTROL_CREDENTIAL: &str = "agent.link.controlCredential";
 /// `LinkDispatchParams` → `LinkDispatchResult`：下发下载到已配对设备。
 pub const AGENT_LINK_DISPATCH: &str = "agent.link.dispatch";
-
-pub const AGENT_PLAN_LIST: &str = "agent.plan.list";
-pub const AGENT_ORDER_CREATE: &str = "agent.order.create";
-pub const AGENT_ORDER_GET: &str = "agent.order.get";
-pub const AGENT_ORDER_LIST: &str = "agent.order.list";
-pub const AGENT_REFERRAL_SUMMARY: &str = "agent.referral.summary";
-pub const AGENT_REFERRAL_LIST_CODES: &str = "agent.referral.listCodes";
-pub const AGENT_REFERRAL_CREATE_CODE: &str = "agent.referral.createCode";
-pub const AGENT_REFERRAL_DELETE_CODE: &str = "agent.referral.deleteCode";
-pub const AGENT_REFERRAL_LIST_RECORDS: &str = "agent.referral.listRecords";
-pub const AGENT_REFERRAL_VALIDATE: &str = "agent.referral.validate";
-/// 插件市场收藏：公开计数 + （已登录时）本人收藏 → `PluginFavoritesDto`。
-pub const AGENT_PLUGIN_FAVORITE_LIST: &str = "agent.pluginFavorite.list";
-/// 收藏 / 取消收藏单个插件 → `PluginFavoriteResultDto`。
-pub const AGENT_PLUGIN_FAVORITE_SET: &str = "agent.pluginFavorite.set";
-/// FluxCloud 私有插件商店：当前账号被授权的条目 → `PrivatePluginListDto`（未登录不发云请求）。
-/// 成功后 agent 把撤回清单（`yanked=malicious`）与 `scope` 经 `daemon.plugin.revokePrivate` 交给 daemon 禁用 / 解封已装私有插件。
-pub const AGENT_PRIVATE_PLUGIN_LIST: &str = "agent.privatePlugin.list";
-/// `PrivatePluginInstallRequest` → `InstalledPlugin`：download 票据 → 拉包 → sha256 钉住 →
-/// daemon blob → `daemon.plugin.installPrivate`。
-pub const AGENT_PRIVATE_PLUGIN_INSTALL: &str = "agent.privatePlugin.install";
-/// FluxCloud 主题市场：已上架主题 → `CloudThemeListDto`（公开，免登录）。
-pub const AGENT_CLOUD_THEME_LIST: &str = "agent.cloudTheme.list";
-/// `CloudThemeGetParams` → `CloudThemeContentDto`：已上架主题与其原文（公开，免登录）。
-pub const AGENT_CLOUD_THEME_GET: &str = "agent.cloudTheme.get";
-/// `CloudThemeShareParams` → `CloudThemeSubmissionDto`：把主题文件分享到云端（需登录，进入待审）。
-pub const AGENT_CLOUD_THEME_SHARE: &str = "agent.cloudTheme.share";
-/// 本人的分享与审核状态 → `CloudThemeMineDto`（未登录不发云请求）。
-pub const AGENT_CLOUD_THEME_MINE: &str = "agent.cloudTheme.mine";
-
-/// 云端推送状态 → `CloudNotifyStateDto`（读本机缓存；过期时后台刷新并经 `CloudNotifyChanged` 推送）。
-pub const AGENT_CLOUD_NOTIFY_GET: &str = "agent.cloudNotify.get";
-/// 立即向 FluxCloud 拉取概览 → `CloudNotifyStateDto`。
-pub const AGENT_CLOUD_NOTIFY_REFRESH: &str = "agent.cloudNotify.refresh";
-/// `CloudNotifyReportingParams` → `CloudNotifyStateDto`：本设备上报开关（设备本地）。
-pub const AGENT_CLOUD_NOTIFY_SET_REPORTING: &str = "agent.cloudNotify.setReporting";
-/// `CloudNotifyPrivacyParams` → `CloudNotifyStateDto`：上报附带字段（设备本地）。
-pub const AGENT_CLOUD_NOTIFY_SET_PRIVACY: &str = "agent.cloudNotify.setPrivacy";
-/// `CloudNotifyChannelCreateParams` → `CloudNotifyChannelDto`。
-pub const AGENT_CLOUD_NOTIFY_CREATE_CHANNEL: &str = "agent.cloudNotify.createChannel";
-/// `CloudNotifyChannelUpdateParams` → `CloudNotifyChannelDto`。
-pub const AGENT_CLOUD_NOTIFY_UPDATE_CHANNEL: &str = "agent.cloudNotify.updateChannel";
-/// `CloudNotifyChannelIdParams` → `{ "ok": true }`。
-pub const AGENT_CLOUD_NOTIFY_DELETE_CHANNEL: &str = "agent.cloudNotify.deleteChannel";
-/// `CloudNotifyChannelIdParams` → `CloudNotifyTestResult`（不计入额度）。
-pub const AGENT_CLOUD_NOTIFY_TEST_CHANNEL: &str = "agent.cloudNotify.testChannel";
-/// → `CloudNotifyTelegramBindDto`：生成一次性 Telegram 绑定码。
-pub const AGENT_CLOUD_NOTIFY_TELEGRAM_BIND_START: &str = "agent.cloudNotify.telegramBindStart";
-/// `CloudNotifyTelegramBindStatusParams` → `CloudNotifyTelegramBindStatusDto`。
-pub const AGENT_CLOUD_NOTIFY_TELEGRAM_BIND_STATUS: &str = "agent.cloudNotify.telegramBindStatus";
-/// `CloudNotifyDeliveriesParams` → `CloudNotifyDeliveriesPage`。
-pub const AGENT_CLOUD_NOTIFY_DELIVERIES: &str = "agent.cloudNotify.deliveries";
-/// `CloudNotifyEmailCodeParams` → `CloudNotifyEmailCodeResult`：向非账号邮箱发通知渠道验证码。
-pub const AGENT_CLOUD_NOTIFY_SEND_EMAIL_CODE: &str = "agent.cloudNotify.sendEmailCode";
-/// `CloudNotifyEmailVerifyParams` → `{ "ok": true }`：校验验证码，把地址记为本账号已验证的通知邮箱。
-pub const AGENT_CLOUD_NOTIFY_VERIFY_EMAIL: &str = "agent.cloudNotify.verifyEmail";
-
-/// `{}` → `AssistantStateDto`：AI 助手本机状态（读缓存；配置过期时后台刷新并经 `AssistantChanged` 推送）。
-pub const AGENT_ASSISTANT_GET: &str = "agent.assistant.get";
-/// 立即向 FluxCloud 拉取助手配置 → `AssistantStateDto`。
-pub const AGENT_ASSISTANT_REFRESH: &str = "agent.assistant.refresh";
-/// `AssistantSessionsParams` → `AssistantSessionPage`：本人的云端会话，最近更新在前。
-pub const AGENT_ASSISTANT_SESSIONS: &str = "agent.assistant.sessions";
-/// `AssistantSessionIdParams` → `AssistantSessionDetail`。
-pub const AGENT_ASSISTANT_SESSION: &str = "agent.assistant.session";
-/// `AssistantSessionIdParams` → `{ "ok": true }`：删除会话（进行中的执行先取消）。只在用户侧隐藏，云端保留数据。
-pub const AGENT_ASSISTANT_DELETE_SESSION: &str = "agent.assistant.deleteSession";
-/// 无参数 → `AssistantClearedSessions`：清空本人全部会话（同样只在用户侧隐藏，进行中的执行先取消）。
-pub const AGENT_ASSISTANT_CLEAR_SESSIONS: &str = "agent.assistant.clearSessions";
-/// `AssistantAskParams` → `AssistantAskResult`：提问；执行经 `AssistantChanged` 推送。
-pub const AGENT_ASSISTANT_ASK: &str = "agent.assistant.ask";
-/// `AssistantSessionIdParams` → `{ "ok": true }`：取消会话中进行中的执行。
-pub const AGENT_ASSISTANT_CANCEL: &str = "agent.assistant.cancel";
-/// `AssistantConfirmParams` → `{ "ok": true }`：批准 / 拒绝一次非只读客户端工具调用。
-pub const AGENT_ASSISTANT_CONFIRM: &str = "agent.assistant.confirm";
-/// `AssistantRateParams` → `{ "ok": true }`。
-pub const AGENT_ASSISTANT_RATE: &str = "agent.assistant.rate";
-/// `AssistantIssueParams` → `AssistantIssueDto`：确认提交云端起草的问题单（`failed` 的问题单可再次确认重试）。
-pub const AGENT_ASSISTANT_CONFIRM_ISSUE: &str = "agent.assistant.confirmIssue";
-/// `AssistantIssueParams` → `{ "ok": true }`：放弃云端起草的问题单。
-pub const AGENT_ASSISTANT_DISCARD_ISSUE: &str = "agent.assistant.discardIssue";
-/// `AssistantRenameParams` → `AssistantSessionDto`：给会话改名。
-pub const AGENT_ASSISTANT_RENAME_SESSION: &str = "agent.assistant.renameSession";
-/// `AssistantExportParams` → `AssistantExportResult`：导出会话（云端生成 Markdown / JSON）。
-pub const AGENT_ASSISTANT_EXPORT_SESSION: &str = "agent.assistant.exportSession";
-/// `AssistantAttachmentParams` → `AssistantAttachmentResult`：读取本人会话里的提问图片。
-pub const AGENT_ASSISTANT_ATTACHMENT: &str = "agent.assistant.attachment";
 
 pub const AGENT_PLATFORM_OPEN_TASK: &str = "agent.platform.openTask";
 pub const AGENT_PLATFORM_REVEAL_TASK: &str = "agent.platform.revealTask";
@@ -567,13 +409,6 @@ pub const CAPABILITY_DAEMON_WEBHOOKS: &str = "daemon.webhooks";
 pub const CAPABILITY_DAEMON_SELECTIONS: &str = "daemon.selections";
 pub const CAPABILITY_DAEMON_FILES: &str = "daemon.files";
 pub const CAPABILITY_AGENT_GATEWAY: &str = "agent.gateway";
-pub const CAPABILITY_AGENT_AUTH: &str = "agent.auth";
-pub const CAPABILITY_AGENT_SYNC: &str = "agent.sync";
-pub const CAPABILITY_AGENT_REMOTE_TASKS: &str = "agent.remoteTasks";
-/// 宿主支持 `agent.remote.commandMany`（批量远程指令）与 `remoteTaskGone` 原因。
-pub const CAPABILITY_AGENT_REMOTE_BATCH: &str = "agent.remoteBatch";
-pub const CAPABILITY_AGENT_BILLING: &str = "agent.billing";
-pub const CAPABILITY_AGENT_REFERRALS: &str = "agent.referrals";
 pub const CAPABILITY_AGENT_DEVICE_LINK: &str = "agent.deviceLink";
 pub const CAPABILITY_AGENT_EXTERNAL_CAPTURE: &str = "agent.externalCapture";
 /// 本连接可调用 `agent.platform.openTask` / `revealTask`，在 agent 所在主机上打开 / 定位任务
@@ -760,60 +595,10 @@ pub const ALL_METHODS: &[&str] = &[
     DAEMON_MIGRATION_LINK_ACK,
     DAEMON_MIGRATION_GATEWAY_EXPORT,
     DAEMON_MIGRATION_GATEWAY_ACK,
-    AGENT_SESSION_GET,
-    AGENT_AUTH_REGISTER,
-    AGENT_AUTH_REGISTER_VERIFY,
-    AGENT_AUTH_LOGIN,
-    AGENT_AUTH_LOGIN_VERIFY,
-    AGENT_AUTH_SEND_CODE,
-    AGENT_AUTH_VERIFY_CODE,
-    AGENT_AUTH_LOGOUT,
-    AGENT_AUTH_REFRESH_PROFILE,
-    AGENT_AUTH_SEND_PASSWORD_RESET_CODE,
-    AGENT_AUTH_RESET_PASSWORD,
-    AGENT_PROFILE_SEND_EMAIL_CODE,
-    AGENT_PROFILE_SEND_NEW_EMAIL_CODE,
-    AGENT_PROFILE_CHANGE_EMAIL,
-    AGENT_PROFILE_RANDOM_ORIGIN_ID,
-    AGENT_PROFILE_CHECK_ORIGIN_ID,
-    AGENT_PROFILE_CHANGE_ORIGIN_ID,
-    AGENT_PROFILE_CHANGE_NICKNAME,
-    AGENT_PROFILE_SET_AVATAR,
-    AGENT_PROFILE_CLEAR_AVATAR,
-    AGENT_PROFILE_SEND_PASSWORD_CODE,
-    AGENT_PROFILE_CHANGE_PASSWORD,
-    AGENT_PROFILE_SEND_DELETE_CODE,
-    AGENT_PROFILE_DELETE_ACCOUNT,
     AGENT_GATEWAY_GET,
     AGENT_GATEWAY_PATCH,
     AGENT_GATEWAY_REVEAL_TOKEN,
-    AGENT_DEVICE_LIST,
-    AGENT_REMOTE_RECONNECT,
-    AGENT_DEVICE_RENAME,
-    AGENT_DEVICE_DELETE,
-    AGENT_DEVICE_DISCONNECT,
     AGENT_PREFERENCES_PATCH,
-    AGENT_SYNC_GET,
-    AGENT_SYNC_ENABLE,
-    AGENT_SYNC_DISABLE,
-    AGENT_SYNC_NOW,
-    AGENT_SYNC_SET_LOCAL_ONLY,
-    AGENT_SYNC_ACK_GENERATION,
-    AGENT_SYNC_SCOPE,
-    AGENT_SYNC_SET_COLLECTION_POLICY,
-    AGENT_SYNC_PENDING,
-    AGENT_SYNC_ACCEPT_PENDING,
-    AGENT_SYNC_DISMISS_PENDING,
-    AGENT_SYNC_OVERWRITE_CLOUD,
-    AGENT_SYNC_RESTORE_FROM_CLOUD,
-    AGENT_SYNC_HISTORY,
-    AGENT_SYNC_REVERT,
-    AGENT_CLOUD_ENDPOINT_GET,
-    AGENT_CLOUD_ENDPOINT_SET,
-    AGENT_REMOTE_LIST,
-    AGENT_REMOTE_DISPATCH,
-    AGENT_REMOTE_COMMAND,
-    AGENT_REMOTE_COMMAND_MANY,
     AGENT_LINK_PAIRING_CODE,
     AGENT_LINK_STOP_PAIRING,
     AGENT_LINK_DISCOVERY_SET,
@@ -826,52 +611,6 @@ pub const ALL_METHODS: &[&str] = &[
     AGENT_LINK_REFRESH,
     AGENT_LINK_CONTROL_CREDENTIAL,
     AGENT_LINK_DISPATCH,
-    AGENT_PLAN_LIST,
-    AGENT_ORDER_CREATE,
-    AGENT_ORDER_GET,
-    AGENT_ORDER_LIST,
-    AGENT_REFERRAL_SUMMARY,
-    AGENT_REFERRAL_LIST_CODES,
-    AGENT_REFERRAL_CREATE_CODE,
-    AGENT_REFERRAL_DELETE_CODE,
-    AGENT_REFERRAL_LIST_RECORDS,
-    AGENT_REFERRAL_VALIDATE,
-    AGENT_PLUGIN_FAVORITE_LIST,
-    AGENT_PLUGIN_FAVORITE_SET,
-    AGENT_PRIVATE_PLUGIN_LIST,
-    AGENT_PRIVATE_PLUGIN_INSTALL,
-    AGENT_CLOUD_THEME_LIST,
-    AGENT_CLOUD_THEME_GET,
-    AGENT_CLOUD_THEME_SHARE,
-    AGENT_CLOUD_THEME_MINE,
-    AGENT_CLOUD_NOTIFY_GET,
-    AGENT_CLOUD_NOTIFY_REFRESH,
-    AGENT_CLOUD_NOTIFY_SET_REPORTING,
-    AGENT_CLOUD_NOTIFY_SET_PRIVACY,
-    AGENT_CLOUD_NOTIFY_CREATE_CHANNEL,
-    AGENT_CLOUD_NOTIFY_UPDATE_CHANNEL,
-    AGENT_CLOUD_NOTIFY_DELETE_CHANNEL,
-    AGENT_CLOUD_NOTIFY_TEST_CHANNEL,
-    AGENT_CLOUD_NOTIFY_TELEGRAM_BIND_START,
-    AGENT_CLOUD_NOTIFY_TELEGRAM_BIND_STATUS,
-    AGENT_CLOUD_NOTIFY_DELIVERIES,
-    AGENT_CLOUD_NOTIFY_SEND_EMAIL_CODE,
-    AGENT_CLOUD_NOTIFY_VERIFY_EMAIL,
-    AGENT_ASSISTANT_GET,
-    AGENT_ASSISTANT_REFRESH,
-    AGENT_ASSISTANT_SESSIONS,
-    AGENT_ASSISTANT_SESSION,
-    AGENT_ASSISTANT_DELETE_SESSION,
-    AGENT_ASSISTANT_CLEAR_SESSIONS,
-    AGENT_ASSISTANT_ASK,
-    AGENT_ASSISTANT_CANCEL,
-    AGENT_ASSISTANT_CONFIRM,
-    AGENT_ASSISTANT_RATE,
-    AGENT_ASSISTANT_CONFIRM_ISSUE,
-    AGENT_ASSISTANT_DISCARD_ISSUE,
-    AGENT_ASSISTANT_RENAME_SESSION,
-    AGENT_ASSISTANT_EXPORT_SESSION,
-    AGENT_ASSISTANT_ATTACHMENT,
     AGENT_PLATFORM_OPEN_TASK,
     AGENT_PLATFORM_REVEAL_TASK,
     AGENT_PLATFORM_COPY_TASK_FILES,
@@ -999,12 +738,6 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
 /// 仅向本机来源或显式授权连接下发，服务级基线 hello 并不无条件包含它们。
 pub const AGENT_CAPABILITIES: &[&str] = &[
     CAPABILITY_AGENT_GATEWAY,
-    CAPABILITY_AGENT_AUTH,
-    CAPABILITY_AGENT_SYNC,
-    CAPABILITY_AGENT_REMOTE_TASKS,
-    CAPABILITY_AGENT_REMOTE_BATCH,
-    CAPABILITY_AGENT_BILLING,
-    CAPABILITY_AGENT_REFERRALS,
     CAPABILITY_AGENT_DEVICE_LINK,
     CAPABILITY_AGENT_EXTERNAL_CAPTURE,
     CAPABILITY_AGENT_OPEN_TASK_FILES,

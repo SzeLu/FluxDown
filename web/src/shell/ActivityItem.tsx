@@ -35,9 +35,6 @@ export function RouteItem({ entry, orientation = 'horizontal', side }: WidgetPro
   )
 }
 
-/** 历史 AI 助手面板仍在源码树中引用此属性名（面板入口已移除）；待该模块删除后一并清理。 */
-export const ASSISTANT_PANEL_TRIGGER_ATTR = 'data-assistant-trigger'
-
 /** 插件活动页入口：标签是插件视图标题原文，图标为插件声明的 SVG（未声明时 Sparkles）。 */
 export function PluginItem({ entry, orientation = 'horizontal', side }: WidgetProps & { entry: PluginActivityEntry }) {
   const { pathname } = useLocation()

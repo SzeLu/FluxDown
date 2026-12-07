@@ -72,12 +72,12 @@ export function SpeedLimitControl({
   /** 把自定义值记入最近列表（设备本地偏好，尽力而为）。 */
   const remember = (kbps: number) => {
     const next = pushRecent(recent, kbps)
-    if (next) void rpc.agent.preferences.patch({ values: { [recentPref]: next }, sync: false }).catch(toastRpcError)
+    if (next) void rpc.agent.preferences.patch({ values: { [recentPref]: next } }).catch(toastRpcError)
   }
 
   const clearRecent = (close: () => void) => {
     close()
-    void rpc.agent.preferences.patch({ values: { [recentPref]: null }, sync: false }).catch(toastRpcError)
+    void rpc.agent.preferences.patch({ values: { [recentPref]: null } }).catch(toastRpcError)
   }
 
   const apply = (close: () => void) => {

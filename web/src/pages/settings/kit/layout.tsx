@@ -7,7 +7,6 @@ import type { ReactNode } from 'react'
 import { useT } from '../../../i18n'
 import { cn } from '../../../lib/cn'
 import { Card, Icon, SegmentedTabs, Tooltip, useIsCoarsePointer, useIsMobile } from '../../../ui'
-import { SyncRowMark } from './SyncRowMark'
 import { SETTINGS_ERROR_KEYS, clearSettingsError, useSettingsError, useSettingsReadOnly } from './writeStore'
 
 export interface SettingsTabDef {
@@ -111,7 +110,7 @@ export function SettingsSection({
  * 鼠标悬浮图标即显示完整说明。触屏无 hover，改为点击图标原地展开。
  * 对齐 GPUI `SettingsRow` 的单行说明规则。
  */
-function RowLabel({ title, description, help, syncKey }: { title: ReactNode; description?: ReactNode; help: string | undefined; syncKey: string | undefined }) {
+function RowLabel({ title, description, help }: { title: ReactNode; description?: ReactNode; help: string | undefined }) {
   const coarse = useIsCoarsePointer()
   const [open, setOpen] = useState(false)
   const [overflows, setOverflows] = useState(false)
@@ -138,7 +137,6 @@ function RowLabel({ title, description, help, syncKey }: { title: ReactNode; des
     <div className="flex min-w-0 flex-col gap-0.5">
       <div className="flex items-center gap-1 text-sm text-foreground">
         <span className="min-w-0">{title}</span>
-        {syncKey !== undefined ? <SyncRowMark syncKey={syncKey} /> : null}
         {expandable ? (
           <Tooltip content={details}>
             <button
@@ -181,7 +179,6 @@ export function SettingsRow({
   compact = false,
   disabled = false,
   className,
-  syncKey,
 }: {
   title: ReactNode
   description?: ReactNode
@@ -194,10 +191,8 @@ export function SettingsRow({
   compact?: boolean
   disabled?: boolean
   className?: string
-  /** 此行绑定的同步目录键：同步中的行在标题旁显示云标记，点击切换该键（无键 / 目录外 / 未登录同步时不显示）。 */
-  syncKey?: string | undefined
 }) {
-  const label = <RowLabel title={title} description={description} help={help} syncKey={syncKey} />
+  const label = <RowLabel title={title} description={description} help={help} />
   const stacked = vertical
   const row = (
     <div

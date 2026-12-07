@@ -5,7 +5,7 @@ import { useT } from '../../../../i18n'
 import { useAgent } from '../../../../lib/rpc'
 import { Switch } from '../../../../ui'
 import { HIDE_TASK_SOURCE_PREF } from '../../../downloads/model/viewPrefs'
-import { PrefSwitchRow, SettingsPage, SettingsRow, SettingsSection, setPref, usePrefRaw, prefSyncKey } from '../../kit'
+import { PrefSwitchRow, SettingsPage, SettingsRow, SettingsSection, setPref, usePrefRaw } from '../../kit'
 
 /** `ui.show_sidebar_devices` 三态：未设置 = 有其他直连设备时自动显示；开关显示有效值。 */
 function SidebarDevicesRow() {
@@ -14,7 +14,7 @@ function SidebarDevicesRow() {
   const hasOtherDevices = useAgent((snapshot) => snapshot.linkedDevices.some((device) => !device.revoked), false)
   const checked = typeof raw === 'boolean' ? raw : hasOtherDevices
   return (
-    <SettingsRow title={t('showSidebarDevice')} description={t('showSidebarDeviceDesc')} compact syncKey={prefSyncKey('ui.show_sidebar_devices')}>
+    <SettingsRow title={t('showSidebarDevice')} description={t('showSidebarDeviceDesc')} compact>
       <Switch checked={checked} onCheckedChange={(next) => setPref('ui.show_sidebar_devices', next)} aria-label={t('showSidebarDevice')} />
     </SettingsRow>
   )

@@ -24,7 +24,7 @@ use crate::supervisor::DaemonSupervisor;
 
 pub type AgentResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
-/// agent tokio runtime 的 worker 数。agent 只做网关转发、云同步与系统外壳这类 IO 等待型工作，
+/// agent tokio runtime 的 worker 数。agent 只做网关转发、偏好投影与系统外壳这类 IO 等待型工作，
 /// 下载数据面在 daemon；默认按 CPU 核数开 worker 时，每个 worker 各自的分配器线程堆在空闲时
 /// 也常驻（10 核机实测 12 → 4 线程省约 2MB），2 个足够且在单核机上不超订。
 const AGENT_WORKER_THREADS: usize = 2;

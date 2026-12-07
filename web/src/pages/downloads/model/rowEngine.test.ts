@@ -1,16 +1,16 @@
 import { describe, expect, test } from 'bun:test'
 import { applyDaemonEvents, installTasks } from '../../../lib/rpc/apply'
-import type { DaemonEvent, DaemonSnapshot, QueuePositionDto, RemoteTaskDto, TaskDto, TaskRuntimeDto } from '../../../lib/rpc'
+import type { DaemonEvent, DaemonSnapshot, QueuePositionDto, TaskDto, TaskRuntimeDto } from '../../../lib/rpc'
 import { CategoryIndex, builtinDefaults } from './categories'
 import { SidebarCounts } from './counts'
-import { FILTER_ALL, LOCAL_DEVICE, STATUS_FILTERS, sameSelection, selectionMatches } from './filters'
+import { FILTER_ALL, STATUS_FILTERS, sameSelection, selectionMatches } from './filters'
 import type { SidebarSelection } from './filters'
 import { RowEngine } from './rowEngine'
 import type { GroupTally, HoldClock, RowEngineInput, RowSnapshot } from './rowEngine'
 import { DYNAMIC_HOLD_MS, POINTER_HOLD_MS, isDynamicSortKey } from './rowOrder'
 import { resolveRowOrder } from './rowOrder.reference'
 import type { OrderState } from './rowOrder.reference'
-import { buildLocalView, buildRemoteView } from './task'
+import { buildLocalView } from './task'
 import type { DownloadTaskView } from './task'
 import { compareViews, matchesQuery } from './viewPrefs'
 import type { SortDir, ViewSortKey } from './viewPrefs'
@@ -47,7 +47,7 @@ class Reference {
         input.connected,
       ),
     )
-    const views = [...local, ...input.remote]
+    const views = local
     const prefs = { sort_key: input.sortKey, sort_dir: input.sortDir }
     const sorted = views
       .filter((view) => selectionMatches(input.selection, view, input.categories) && matchesQuery(view, input.query))
@@ -137,28 +137,9 @@ const SELECTIONS: SidebarSelection[] = [
   { kind: 'download', filter: { status: 'incomplete', category: null } },
   { kind: 'download', filter: { status: 'all', category: 'builtin_video' } },
   { kind: 'queue', queueId: 'later' },
-  { kind: 'device', deviceId: LOCAL_DEVICE },
-  { kind: 'device', deviceId: 'phone' },
 ]
 const NAMES = ['alpha', 'Beta', 'gamma10', 'gamma2', 'delta', 'file01', 'file1', 'zeta']
 const EXTENSIONS = ['zip', 'mp4', 'iso', 'txt']
-
-function remoteTask(id: string, status: RemoteTaskDto['status'], toDevice: string, downloaded: number): RemoteTaskDto {
-  return {
-    id,
-    fromDevice: 'pc',
-    toDevice,
-    fileName: `remote-${id}.mp4`,
-    url: `https://remote.example.com/${id}`,
-    status,
-    downloadedBytes: downloaded,
-    totalBytes: 1000,
-    speed: downloaded,
-    createdAt: '1700000500',
-    saveDir: '/r',
-    error: null,
-  } as unknown as RemoteTaskDto
-}
 
 /** 测试里不涉及「任务组名命中搜索」。 */
 const NO_GROUP_MATCHES: ReadonlySet<string> = new Set()
@@ -170,7 +151,6 @@ interface Scenario {
   queue: QueuePositionDto[]
   boostedId: string | null
   connected: boolean
-  remote: DownloadTaskView[]
   selection: SidebarSelection
   query: string
   categories: CategoryIndex
@@ -187,7 +167,6 @@ function inputOf(scenario: Scenario): RowEngineInput {
     queuePositions: scenario.queue,
     runtimes: scenario.runtimes,
     connected: scenario.connected,
-    remote: scenario.remote,
     selection: scenario.selection,
     query: scenario.query,
     groupMatches: NO_GROUP_MATCHES,
@@ -238,11 +217,10 @@ function expectSame(engine: RowEngine, snapshot: RowSnapshot, scenario: Scenario
     }
   }
   for (const queueId of ['main', 'later']) expect(snapshot.counts.queue(queueId)).toBe(expected.queue(queueId))
-  for (const device of [LOCAL_DEVICE, 'phone', 'tablet']) expect(snapshot.counts.device(device)).toBe(expected.device(device))
 
   const groups = new Map<string, GroupTally>()
   for (const view of reference.views) {
-    if (view.source !== 'local' || view.groupId === '') continue
+    if (view.groupId === '') continue
     const tally = groups.get(view.groupId) ?? { total: 0, completed: 0, failed: 0, downloading: 0, pending: 0, paused: 0, downloaded: 0, totalBytes: 0, speed: 0 }
     tally.total += 1
     if (view.state === 'completed') tally.completed += 1
@@ -286,7 +264,6 @@ function runScenario(seed: number, steps: number, viaApply: boolean): void {
     queue: [],
     boostedId: null,
     connected: true,
-    remote: [],
     selection: SELECTIONS[0] as SidebarSelection,
     query: '',
     categories,
@@ -374,11 +351,6 @@ function runScenario(seed: number, steps: number, viaApply: boolean): void {
     } else if (roll < 0.68) {
       label = 'connected'
       scenario.connected = !scenario.connected
-    } else if (roll < 0.74) {
-      label = 'remote'
-      scenario.remote = Array.from({ length: Math.floor(random() * 4) }, (_, index) =>
-        buildRemoteView(remoteTask(`r${index}`, pick(['pending', 'downloading', 'paused', 'completed', 'failed'] as const), pick(['phone', 'tablet']), Math.floor(random() * 1000))),
-      )
     } else if (roll < 0.8) {
       label = 'selection'
       scenario.selection = pick(SELECTIONS)
@@ -444,7 +416,6 @@ describe('RowEngine 基本语义', () => {
     queuePositions: [],
     runtimes: {},
     connected: true,
-    remote: [],
     selection: SELECTIONS[0] as SidebarSelection,
     query: '',
     groupMatches: NO_GROUP_MATCHES,

@@ -253,7 +253,7 @@ export function TaskCards() {
 
   const onTap = useCallback(
     (view: DownloadTaskView) => {
-      if (selected.size > 0 || view.source !== 'local') ctx.toggleSelected(view.key)
+      if (selected.size > 0) ctx.toggleSelected(view.key)
       else ctx.showDetail(view.taskId)
     },
     [ctx, selected.size],
@@ -283,7 +283,7 @@ export function TaskCards() {
         t={t}
         view={view}
         depth={row.type === 'member' ? row.depth : 0}
-        conflict={view.source === 'local' && conflictTaskIds.has(view.taskId)}
+        conflict={conflictTaskIds.has(view.taskId)}
         selected={selected.has(row.key)}
         anySelected={selected.size > 0}
         onTap={onTap}

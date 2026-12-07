@@ -2,29 +2,22 @@
 
 import type {
   AgentPreferencesDto,
-  AgentSessionDto,
-  CloudConnectionDto,
-  CloudDevice,
   GatewayStatusDto,
   LinkDeviceInfo,
   LinkDiscoveredPeer,
   LinkPairingRequestDto,
   PendingCaptureDto,
   PowerStatusDto,
-  RemoteTaskDto,
   ShellStatusDto,
-  SyncStatusDto,
   UpdateStatusDto,
 } from './agent';
-import type { ErrorReason } from './error';
 import type { DaemonConfigSnapshot, DaemonRuntimeStatsDto } from './config';
 import type { ComponentStatusDto, PluginDto } from './plugin';
 import type { GroupDto, QueueDto, QueuePositionDto } from './queue';
 import type { RssSourceDto } from './rss';
 import type { SelectionRequestDto } from './selection';
 import type { TaskActivityDto, TaskDto, TaskRuntimeDto } from './task';
-import type { CloudNotifyStateDto, TaskNoticeDto } from './cloudNotify';
-import type { AssistantStateDto } from './assistant';
+import type { TaskNoticeDto } from './taskNotice';
 import type { PluginViewFrameDto } from './pluginView';
 import type { WebhookDeliveryDto } from './webhook';
 import type { WsServerMsg } from './ws';
@@ -62,25 +55,15 @@ export interface DaemonSnapshot {
 export interface AgentSnapshot {
   daemon: DaemonSnapshot;
   daemonConnected: boolean;
-  session: AgentSessionDto | null;
-  sync: SyncStatusDto;
-  /** 旧快照缺失时视为 disconnected。 */
-  cloudConnection?: CloudConnectionDto;
   update: UpdateStatusDto;
   preferences: AgentPreferencesDto;
   gateway: GatewayStatusDto;
-  cloudDevices: CloudDevice[];
   linkedDevices: LinkDeviceInfo[];
-  remoteTasks: RemoteTaskDto[];
   pendingCaptures: PendingCaptureDto[];
   linkPairingRequests?: LinkPairingRequestDto[];
   linkDiscovered?: LinkDiscoveredPeer[];
   shell: ShellStatusDto;
   power: PowerStatusDto;
-  /** 旧快照缺失时视为默认（上报关、无概览）。 */
-  cloudNotify?: CloudNotifyStateDto;
-  /** AI 助手配置与进行中 / 最近结束的执行；旧快照缺失时视为空状态（`EMPTY_ASSISTANT_STATE`）。 */
-  assistant?: AssistantStateDto;
 }
 
 /** `system.snapshot` 主体（`role` 相邻标记，`snapshot` 为内容）。 */
@@ -145,30 +128,19 @@ export type AgentEvent =
   /** 载荷永远是头（语义同 `snapshotReplaced`）。 */
   | { type: 'daemonSnapshotReplaced'; data: DaemonSnapshot }
   | { type: 'daemonConnectionChanged'; data: boolean }
-  /** 会话被撤销（一次性通知，不进快照；随后是 `sessionChanged(null)`；主动登出 / 删本设备不发）。 */
-  | { type: 'sessionRevoked'; data: ErrorReason }
-  | { type: 'sessionChanged'; data: AgentSessionDto | null }
-  | { type: 'syncChanged'; data: SyncStatusDto }
-  | { type: 'cloudConnectionChanged'; data: CloudConnectionDto }
   | { type: 'updateChanged'; data: UpdateStatusDto }
   | { type: 'preferencesChanged'; data: AgentPreferencesDto }
   | { type: 'gatewayChanged'; data: GatewayStatusDto }
-  | { type: 'cloudDevicesChanged'; data: CloudDevice[] }
   | { type: 'linkedDevicesChanged'; data: LinkDeviceInfo[] }
   | { type: 'linkPairingRequestsChanged'; data: LinkPairingRequestDto[] }
   | { type: 'linkDiscoveredChanged'; data: LinkDiscoveredPeer[] }
-  | { type: 'remoteTasksChanged'; data: RemoteTaskDto[] }
   | { type: 'pendingCapturesChanged'; data: PendingCaptureDto[] }
   | { type: 'shellChanged'; data: ShellStatusDto }
   | { type: 'powerChanged'; data: PowerStatusDto }
   /** 外部来源未经确认直接建成的任务 ID（含插件页面脚本新建；一次性通知，不进快照）。 */
   | { type: 'captureTasksStarted'; data: string[] }
   /** 外部来源恢复的已有任务 ID（插件页面脚本恢复；一次性通知，不进快照）。 */
-  | { type: 'captureTasksResumed'; data: string[] }
-  /** 云端推送状态整体替换。 */
-  | { type: 'cloudNotifyChanged'; data: CloudNotifyStateDto }
-  /** AI 助手状态整体替换。 */
-  | { type: 'assistantChanged'; data: AssistantStateDto };
+  | { type: 'captureTasksResumed'; data: string[] };
 
 /** `service.event` 事件主体（`service` + `event` 相邻标记）。 */
 export type ServiceEvent =

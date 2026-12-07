@@ -27,7 +27,7 @@ interruptMode: never
 
 ## `native/protocol` 的 DTO / 方法 / 事件 / `ErrorReason`（`agent.rs`、`event.rs`、`error.rs`、`method.rs`、`rpc.rs` 版本）
 
-→ `web/src/lib/rpc/protocol/*.ts` 手写镜像 + `apply.ts`；新增严格事件枚举升协议版本；`settings.rs` 同步目录变化会被 Web `syncGroups.test.ts` 核对
+→ `web/src/lib/rpc/protocol/*.ts` 手写镜像 + `apply.ts`；新增严格事件枚举升协议版本（云账号 / 配置同步相关 DTO 已整体移除）
 
 ## `native/protocol/src/{event.rs,table_sync.rs}` 的**任务表分页载入**（`DaemonSnapshot.{task_total,queue_total}`、`DaemonEvent::TablesReloading`、`TABLE_INLINE_LIMIT`、`method::SYSTEM_TASK_PAGE` = `system.taskPage`、`TablePage*` / `TableSync`；`TaskDto` 默认值字段 `skip_serializing_if`，`daemon.task.list` 无参超 5000 任务即拒绝、带 `{cursor,limit}` 分页）。**快照与整表替换永远不内嵌任务表**：`system.snapshot` / `SnapshotReplaced` / `DaemonSnapshotReplaced` 只带头，`Engine(TasksSnapshot)` / `QueuePositionsChanged` 超过 2000 行在广播边界（`DaemonEvent::into_wire`，daemon `event_hub.rs` 与 agent `event_hub.rs` 的 `publish` 各一处）转成 `TablesReloading`，服务端投影内部仍存完整表；游标 = 任务 id / 队列 `order`，与翻页期间增删无关
 

@@ -38,7 +38,7 @@
 - **One engine, multiple clients** — native GPUI desktop, React Web UI and CLI
 - **Browser integration** — Chrome / Edge / Firefox extension with a 3-layer interception engine, plus a userscript
 - **AI-agent ready** — built-in MCP (Model Context Protocol) server: let Claude, Cursor & other AI clients manage your downloads
-- **Automation & remote management** — RSS subscriptions, scheduled queues, webhooks, plugins and optional FluxCloud device collaboration
+- **Automation & remote management** — RSS subscriptions, scheduled queues, webhooks, plugins and LAN device direct connections
 - **Local-first** — free and open source, no ads, no account required for local downloads; resumable state stored locally by default
 
 In Desktop or Web, group downloads by **Series title** to fold individual episodes together without moving files. Names like `Show.S01E100` and `剧名第05话` are recognised. A trailing ` - 05` also works for extensionless names, videos, common subtitle files and `.nfo` files. Release suffixes like `v2`, `END` and `[1080p]` are supported. Subtitles can include language tags, flags and the video extension, as in `Show - 05.mkv.pt_BR.forced.srt`. Existing task groups and torrent bundles keep their own structure.
@@ -62,11 +62,10 @@ Desktop RSS only collects history on the first fetch. **Download all eligible** 
 | **Batch TXT Export** | Select tasks or select all in the download list, or use **Export task information (.txt)** from the new-download batch or resolved file list. Available in desktop and Web; resolved plugin lists are available in desktop and Web. |
 | **RSS & Automation** | Feed filters, unattended downloads, JavaScript plugins, managed FFmpeg/yt-dlp components and task-event webhooks |
 | **Torrent Radar** | Desktop and Web passively collect torrents announced on the DHT and let you browse them (off by default). Every 1,000 newly discovered entries (configurable) are copied into re-importable gzip JSON under `dht_radar_archive/` in the app data directory; copies are kept until you delete them |
-| **Remote Devices** | Optional FluxCloud account, settings sync and remote task management, plus LAN device pairing and direct connections |
+| **Remote Devices** | LAN device pairing and direct connections, no account required |
 | **APIs & CLI** | REST/OpenAPI, aria2-compatible JSON-RPC, MCP with 12 tools, and a CLI for scripts or standalone downloads |
 
-Download-list exports include selected tasks from the current host and selected FluxCloud remote tasks, even when only remote tasks are selected.
-The URL column for a FluxCloud remote task is available only if its source device shares download URLs.
+Download-list exports include selected tasks from the current host.
 
 Task exports are UTF-8 text with three tab-separated columns: name, URL, and size in bytes. The header row uses the app's current UI language (English: `Name`, `URL`, `Size (bytes)`), so parse columns by position, not by header text. Decode `\\`, `\t`, `\r`, and `\n` as a backslash, tab, carriage return, and line feed respectively, in a single pass after splitting fields. Unknown values are blank; resolved plugin lists do not expose direct per-file URLs. The desktop and Web clipboard action additionally prefixes text starting with spreadsheet formula markers or a quote (after leading whitespace) with an apostrophe; TXT files do not add that prefix.
 
@@ -77,7 +76,7 @@ Resolved plugin lists export only checked files, including checked files hidden 
 
 **Torrent Radar archives:** the radar list keeps every discovered entry; archiving only writes copies and never removes entries from the list. Once 1,000 new entries have been discovered and saved (the auto-archive step; `0` disables it), FluxDown writes a re-importable gzip JSON file named `dht-radar-chunk-<unix-seconds>.json.gz` under `dht_radar_archive/` in the app data directory: `%LOCALAPPDATA%\FluxDown\` for the Windows installer, `<exe folder>\portable_data\` for the portable build, `$XDG_DATA_HOME/fluxdown/` (usually `~/.local/share/fluxdown/`) on Linux, and `~/Library/Application Support/fluxdown/` on macOS; server deployments use the mounted data volume. Copies are never deleted automatically; remove old `dht-radar-chunk-*.json.gz` files yourself when you no longer need them. Legacy `dht-radar-<unix-seconds>.json.gz` files written by older versions are left untouched.
 
-**Privacy:** local downloads do not require a FluxCloud account. Cloud features are optional. Anonymous installation and daily-active statistics are controlled by `analytics_enabled` and can be disabled; they do not collect download/task information. The CDN acceleration network (`cdn_crowd_enabled`, on by default) anonymously shares node speed measurements for direct HTTPS downloads (domain, CDN node IP, speed — never URL paths, file names or account details) and can be disabled in Settings → Download → Connection; see the [privacy policy](https://fluxdown.com/privacy/#cdn-network). This is not a zero-telemetry application.
+**Privacy:** local downloads do not require any account. Anonymous installation and daily-active statistics are controlled by `analytics_enabled` and can be disabled; they do not collect download/task information. The CDN acceleration network (`cdn_crowd_enabled`, on by default) anonymously shares node speed measurements for direct HTTPS downloads (domain, CDN node IP, speed — never URL paths, file names or account details) and can be disabled in Settings → Download → Connection; see the [privacy policy](https://fluxdown.com/privacy/#cdn-network). This is not a zero-telemetry application.
 
 ## FluxDown vs. IDM
 
@@ -217,7 +216,7 @@ flowchart TD
 ```
 
 - **Daemon owns downloads:** engine, download database, queues, RSS, plugins and webhooks.
-- **Agent owns integration:** UI gateway, FluxCloud account/sync, device collaboration, browser capture and desktop tray/lifecycle.
+- **Agent owns integration:** UI gateway, LAN device links, browser capture and desktop tray/lifecycle.
 - **Shared contracts:** `native/protocol` defines transport-independent DTOs, methods and events; `native/api` exposes REST, aria2 and MCP through `ApiHost`, without depending on the engine.
 - **Engine independence:** `EventSink` and `HostSelection` connect the engine to hosts. Only one engine may write to a data directory at a time; the diagram shows alternative hosts, not concurrent writers.
 

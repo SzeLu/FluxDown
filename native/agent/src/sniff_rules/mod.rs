@@ -1,7 +1,7 @@
 //! 嗅探规则包存储：磁盘缓存 + 按需后台刷新。
 //!
 //! 规则包只从 FluxCloud 的 `${base}/api/v1/sniff-rules/{official|community|revocations}` 拉取，
-//! `base` 是 CloudClient 当前生效的服务地址（调试构建改过端点后自动跟随）。响应体就是载荷 JSON
+//! `base` 由运行时给出（`FLUXCLOUD_BASE_URL` 或编译期缺省地址），每次拉取时现取。响应体就是载荷 JSON
 //! 本身，不带签名：信任来自 HTTPS，本模块再用 sequence 防回滚（不接受比已持有更旧的文档）；
 //! 服务端 503 / 网络失败都保留已接受的缓存，只按退避重试。
 //!

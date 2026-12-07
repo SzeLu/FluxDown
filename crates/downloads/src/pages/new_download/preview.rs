@@ -148,7 +148,7 @@ impl NewDownloadView {
                 self.context
                     .category_route
                     .clone()
-                    .filter(|_| self.routes_by_category(cx) && !self.is_remote()),
+                    .filter(|_| self.routes_by_category(cx)),
                 self.context.save_dir.clone(),
                 submit,
                 back,

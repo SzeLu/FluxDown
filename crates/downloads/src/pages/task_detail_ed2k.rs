@@ -327,7 +327,7 @@ enum GlobalToggle {
 }
 
 impl GlobalToggle {
-    /// 云同步目录键（`ed2k_enable_upnp` / `ed2k_enable_kad` 的同步名）。
+    /// 设置目录键（`ed2k_enable_upnp` / `ed2k_enable_kad` 的同步名）。
     fn key(self) -> &'static str {
         match self {
             Self::Upnp => "ed2k.enable_upnp",
@@ -1033,10 +1033,11 @@ impl TaskDetailView {
         });
         cx.notify();
         let generation = self.ed2k.generation;
-        let write = self.port.execute(DownloadsCommand::SetSyncedPreference {
-            key: toggle.key(),
-            value: serde_json::Value::Bool(value),
-        });
+        let mut values = std::collections::BTreeMap::new();
+        values.insert(toggle.key().replace('.', "_"), value.to_string());
+        let write = self
+            .port
+            .execute(DownloadsCommand::PatchDaemonConfig { values });
         cx.spawn_in(window, async move |this, cx| {
             let result = write.await;
             let Ok(()) = this.update_in(cx, |this, window, cx| {

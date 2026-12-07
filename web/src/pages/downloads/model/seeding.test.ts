@@ -5,7 +5,7 @@ import { canResumeSeeding, isSeeding } from './task'
 import type { DownloadTaskView, TaskState } from './task'
 
 const view = (patch: Partial<DownloadTaskView>): DownloadTaskView =>
-  ({ source: 'local', state: 'completed', seedingStatus: 0, fileMissing: false, ...patch }) as unknown as DownloadTaskView
+  ({ state: 'completed', seedingStatus: 0, fileMissing: false, ...patch }) as unknown as DownloadTaskView
 
 const categories = new CategoryIndex([])
 const inFolder = (folder: 'seeding' | 'completed', item: DownloadTaskView) =>
@@ -28,20 +28,18 @@ describe('做种判定', () => {
     }
   })
 
-  test('非完成态与远程任务不属于做种中', () => {
+  test('非完成态任务不属于做种中', () => {
     for (const state of ['pending', 'downloading', 'paused', 'failed'] as TaskState[]) {
       expect(isSeeding(view({ state, seedingStatus: 1 }))).toBe(false)
     }
-    expect(isSeeding(view({ source: 'remote', seedingStatus: 1 }))).toBe(false)
   })
 
-  test('可恢复做种：完成态 + seeding_status 2..=7 + 文件在；0 / 1 / 8 / 文件缺失 / 远程不可', () => {
+  test('可恢复做种：完成态 + seeding_status 2..=7 + 文件在；0 / 1 / 8 / 文件缺失不可', () => {
     for (const seedingStatus of [2, 3, 4, 5, 6, 7]) {
       expect(canResumeSeeding(view({ seedingStatus }))).toBe(true)
       expect(canResumeSeeding(view({ seedingStatus, fileMissing: true }))).toBe(false)
     }
     for (const seedingStatus of [0, 1, 8]) expect(canResumeSeeding(view({ seedingStatus }))).toBe(false)
     expect(canResumeSeeding(view({ state: 'paused', seedingStatus: 4 }))).toBe(false)
-    expect(canResumeSeeding(view({ source: 'remote', seedingStatus: 4 }))).toBe(false)
   })
 })

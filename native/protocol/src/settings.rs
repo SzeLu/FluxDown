@@ -1,4 +1,4 @@
-//! 云同步设置的稳定 wire 键、所有权与 daemon 映射。
+//! 设置目录的稳定 wire 键、所有权与 daemon 映射。
 
 use serde_json::Value;
 
@@ -8,8 +8,6 @@ pub enum SettingOwner {
     Agent,
     Preferences,
     Excluded,
-    /// 集合范围键（RSS / Webhook / 插件）：成员各自成键，由 agent 的集合同步处理，不经偏好 / daemon 配置。
-    Collection,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,7 +15,7 @@ pub struct SettingSpec {
     pub key: &'static str,
     pub owner: SettingOwner,
     pub storage_key: &'static str,
-    /// 未经用户选择时是否同步；`false` = 设备相关，默认本机专属，用户可在同步范围里开启。
+    /// 设备相关项：`false` = 默认只在当前设备生效。
     pub default_synced: bool,
     /// 引入该项的目录代次（见 [`SYNC_CATALOG_GENERATION`]）。
     pub since_generation: u32,
@@ -78,88 +76,7 @@ macro_rules! spec2 {
     };
 }
 
-/// 同步范围页的分组；由键推导，四端只渲染 agent 下发的结果。
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub enum SyncGroup {
-    Appearance,
-    General,
-    Ui,
-    Download,
-    Notify,
-    Proxy,
-    Bt,
-    BtGuard,
-    Ed2k,
-    Categories,
-    Rss,
-    Webhooks,
-    Plugins,
-}
-
-impl SyncGroup {
-    /// 稳定 wire id。
-    #[must_use]
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Appearance => "appearance",
-            Self::General => "general",
-            Self::Ui => "ui",
-            Self::Download => "download",
-            Self::Notify => "notify",
-            Self::Proxy => "proxy",
-            Self::Bt => "bt",
-            Self::BtGuard => "btGuard",
-            Self::Ed2k => "ed2k",
-            Self::Categories => "categories",
-            Self::Rss => "rss",
-            Self::Webhooks => "webhooks",
-            Self::Plugins => "plugins",
-        }
-    }
-}
-
-/// 目录键所属分组；目录外键为 `None`。
-#[must_use]
-pub fn sync_group(key: &str) -> Option<SyncGroup> {
-    let spec = setting_spec(key)?;
-    let key = spec.key;
-    if key == "download.notify_on_complete"
-        || key == "desktop.notify_on_fail"
-        || key.starts_with("desktop.sound.")
-    {
-        return Some(SyncGroup::Notify);
-    }
-    if key == "custom_categories" {
-        return Some(SyncGroup::Categories);
-    }
-    if key.starts_with("bt.guard.") {
-        return Some(SyncGroup::BtGuard);
-    }
-    Some(match key.split('.').next().unwrap_or_default() {
-        "appearance" => SyncGroup::Appearance,
-        "ui" => SyncGroup::Ui,
-        "download" => SyncGroup::Download,
-        "proxy" => SyncGroup::Proxy,
-        "bt" => SyncGroup::Bt,
-        "ed2k" => SyncGroup::Ed2k,
-        "rss" => SyncGroup::Rss,
-        "webhooks" => SyncGroup::Webhooks,
-        "plugins" => SyncGroup::Plugins,
-        _ => SyncGroup::General,
-    })
-}
-
-/// 值是否只对本设备有意义（不推送、也不被云端值覆盖），如提示音的 `file:<绝对路径>`。
-#[must_use]
-pub fn is_device_value(key: &str, value: &Value) -> bool {
-    crate::sound::SOUND_PREF_KEYS.contains(&key)
-        && value
-            .as_str()
-            .is_some_and(|text| text.starts_with(crate::sound::SOUND_VALUE_FILE_PREFIX))
-}
-
-/// 自定义主题集合的同步范围键：进同步目录只为「在此设备同步的范围」分组与本机专属开关，
-/// 本身从不承载值；每个主题是独立键 `appearance.custom_themes.<编码 id>`（见 [`custom_theme_key`]），
+/// 自定义主题集合键：本身从不承载值；每个主题是独立键 `appearance.custom_themes.<编码 id>`（见 [`custom_theme_key`]），
 /// 值为主题文件原文。逐主题成键让导入 / 删除各自 LWW，并发编辑不会互相覆盖整张列表。
 pub const CUSTOM_THEMES_KEY: &str = "appearance.custom_themes";
 const CUSTOM_THEME_KEY_PREFIX: &str = "appearance.custom_themes.";
@@ -419,10 +336,6 @@ pub const SYNC_SETTING_SPECS: &[SettingSpec] = &[
     spec2!("proxy.protocol_bt", Daemon, "proxy_protocol_bt", false),
     spec2!("proxy.protocol_ed2k", Daemon, "proxy_protocol_ed2k", false),
     spec2!("proxy.rules", Daemon, "proxy_rules", false),
-    spec2!("rss.sources", Collection, true),
-    spec2!("webhooks.endpoints", Collection, true),
-    spec2!("plugins.installed", Collection, true),
-    spec2!("plugins.settings", Collection, true),
 ];
 
 /// 第 2 代 daemon 目录项的值域直接取 daemon 配置目录，不另维护一份范围表。
@@ -487,7 +400,7 @@ pub fn setting_spec(key: &str) -> Option<&'static SettingSpec> {
     SYNC_SETTING_SPECS.iter().find(|spec| spec.key == key)
 }
 
-/// 键的同步范围键：自定义主题键归入 [`CUSTOM_THEMES_KEY`]，其余为自身。本机专属按范围键判定。
+/// 键的同步范围键：自定义主题键归入 [`CUSTOM_THEMES_KEY`]，其余为自身。
 #[must_use]
 pub fn sync_scope_key(key: &str) -> &str {
     if key
@@ -495,8 +408,6 @@ pub fn sync_scope_key(key: &str) -> &str {
         .is_some_and(|encoded| is_segmented(encoded, '.'))
     {
         CUSTOM_THEMES_KEY
-    } else if let Some(scope) = crate::sync_collections::collection_scope_of(key) {
-        scope
     } else {
         key
     }
@@ -565,14 +476,8 @@ pub fn setting_value_kind(key: &str) -> SettingValueKind {
     }
 }
 
-/// 校验同步目录键的值；自定义主题键以其范围键（`setting_spec(key).key`）校验。
+/// 校验目录键的值；自定义主题键以其范围键（`setting_spec(key).key`）校验。
 pub fn validate_value(key: &str, value: &Value) -> Result<(), String> {
-    if let Some(scope) = crate::sync_collections::collection_scope_of(key) {
-        return value
-            .as_object()
-            .map(|_| ())
-            .ok_or_else(|| format!("{scope} member must be an object"));
-    }
     if key == "custom_categories" {
         return validate_custom_categories(value);
     }
@@ -823,8 +728,8 @@ mod tests {
 
     use super::{
         CUSTOM_THEMES_KEY, FILE_ICON_PACK_KEY, MAX_SYNC_VALUE_BYTES, SYNC_CATALOG_GENERATION,
-        SYNC_SETTING_SPECS, SettingOwner, SyncGroup, custom_theme_id, custom_theme_key,
-        is_device_value, setting_spec, sync_group, sync_scope_key, validate_value,
+        SYNC_SETTING_SPECS, SettingOwner, custom_theme_id, custom_theme_key, setting_spec,
+        sync_scope_key, validate_value,
     };
 
     #[test]
@@ -834,14 +739,14 @@ mod tests {
             .filter(|spec| spec.since_generation == 1)
             .count();
         assert_eq!(gen1, 83);
-        assert_eq!(SYNC_SETTING_SPECS.len(), 136);
+        assert_eq!(SYNC_SETTING_SPECS.len(), 132);
         assert_eq!(
             SYNC_SETTING_SPECS
                 .iter()
                 .map(|spec| spec.key)
                 .collect::<HashSet<_>>()
                 .len(),
-            136
+            132
         );
         let spec = setting_spec("download.max_concurrent_tasks").expect("download spec");
         assert_eq!(spec.owner, SettingOwner::Daemon);
@@ -870,29 +775,6 @@ mod tests {
         assert!(!setting_spec("proxy.mode").expect("proxy").default_synced);
         assert!(setting_spec("proxy.password").is_none());
         assert!(setting_spec("download.site_request_headers").is_none());
-    }
-
-    #[test]
-    fn groups_and_device_values() {
-        assert_eq!(
-            sync_group("desktop.sound.task_failed"),
-            Some(SyncGroup::Notify)
-        );
-        assert_eq!(
-            sync_group("download.notify_on_complete"),
-            Some(SyncGroup::Notify)
-        );
-        assert_eq!(sync_group("bt.guard.enabled"), Some(SyncGroup::BtGuard));
-        assert_eq!(sync_group("proxy.mode"), Some(SyncGroup::Proxy));
-        assert_eq!(sync_group("not.a.key"), None);
-        assert!(is_device_value(
-            "desktop.sound.task_failed",
-            &json!("file:/a.wav")
-        ));
-        assert!(!is_device_value(
-            "desktop.sound.task_failed",
-            &json!("system")
-        ));
     }
 
     #[test]
@@ -1659,22 +1541,6 @@ mod frozen_catalog_tests {
             "proxy_protocol_ed2k",
         ),
         ("proxy.rules", SettingOwner::Daemon, "proxy_rules"),
-        ("rss.sources", SettingOwner::Collection, "rss.sources"),
-        (
-            "webhooks.endpoints",
-            SettingOwner::Collection,
-            "webhooks.endpoints",
-        ),
-        (
-            "plugins.installed",
-            SettingOwner::Collection,
-            "plugins.installed",
-        ),
-        (
-            "plugins.settings",
-            SettingOwner::Collection,
-            "plugins.settings",
-        ),
     ];
 
     #[test]

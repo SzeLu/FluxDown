@@ -7,7 +7,6 @@ import { useT } from '../../i18n'
 import { useIsMobile } from '../../ui'
 import {
   rpc,
-  useAgent,
   useConfigValue,
   useDaemon,
   usePref,
@@ -15,22 +14,16 @@ import {
   useTasks,
 } from '../../lib/rpc'
 import type {
-  AgentSessionDto,
-  CloudDevice,
   GroupDto,
   JsonValue,
-  LinkDeviceInfo,
   QueueDto,
   QueuePositionDto,
-  RemoteTaskDto,
   TaskRuntimeDto,
 } from '../../lib/rpc'
 import { CategoryIndex, categoriesFromPreference } from './model/categories'
 import { RescanThrottle } from '../../lib/rescanThrottle'
-import { currentDeviceId, visibleRemoteTasks } from './model/devices'
 import { SELECTION_ALL } from './model/filters'
 import type { SidebarSelection } from './model/filters'
-import { remoteCan } from './model/batchPlan'
 import { isDownloadable } from './model/actions'
 import type { SidebarCounts } from './model/counts'
 import { useLiveSpeeds } from './model/liveSpeeds'
@@ -39,7 +32,7 @@ import type { BucketInfo, GroupFolderRow, VisibleRow, VisibleRowsInput } from '.
 import type { DirectoryItem } from './model/directoryTree'
 import { makeAggregate } from './model/groupTree'
 import type { GroupAggregate, GroupCounts } from './model/groupTree'
-import { buildRemoteView, canPause, canResumeSeeding, isLocalKey, sourceSite, STATE_RANK } from './model/task'
+import { canPause, canResumeSeeding, isLocalKey, sourceSite, STATE_RANK } from './model/task'
 import type { DownloadTaskView, RowKey } from './model/task'
 import { useRowEngine } from './model/useRowEngine'
 import { queueLabelById } from './dialogs/utils'
@@ -99,8 +92,6 @@ export interface DownloadsContextValue {
   groups: readonly GroupDto[]
   /** 任务组全部成员（不受侧栏筛选 / 搜索影响）的计数与聚合；没有成员返回 undefined。 */
   groupTotals: (groupId: string) => GroupAggregate | undefined
-  cloudDevices: readonly CloudDevice[]
-  linkedDevices: readonly LinkDeviceInfo[]
 
   sidebarSelection: SidebarSelection
   setSidebarSelection: (selection: SidebarSelection) => void
@@ -185,12 +176,9 @@ export function useDownloads(): DownloadsContextValue {
 
 const EMPTY_RUNTIME: Readonly<Record<string, TaskRuntimeDto>> = {}
 const EMPTY_PRIORITY: readonly string[] = []
-const EMPTY_REMOTE: readonly RemoteTaskDto[] = []
 const EMPTY_QUEUES: readonly QueueDto[] = []
 const EMPTY_QUEUE_POSITIONS: readonly QueuePositionDto[] = []
 const EMPTY_GROUPS: readonly GroupDto[] = []
-const EMPTY_CLOUD: readonly CloudDevice[] = []
-const EMPTY_LINKED: readonly LinkDeviceInfo[] = []
 const EMPTY_SELECTED: ReadonlySet<RowKey> = new Set()
 const EMPTY_VIEWS: readonly DownloadTaskView[] = []
 const EMPTY_STRINGS: ReadonlySet<string> = new Set()
@@ -215,10 +203,6 @@ const selectPriority = (daemon: { priority: string[] }) => daemon.priority
 const selectQueuePositions = (daemon: { queuePositions: QueuePositionDto[] }) => daemon.queuePositions
 const selectQueues = (daemon: { queues: QueueDto[] }) => daemon.queues
 const selectGroups = (daemon: { groups: GroupDto[] }) => daemon.groups
-const selectRemote = (snapshot: { remoteTasks: RemoteTaskDto[] }) => snapshot.remoteTasks
-const selectSession = (snapshot: { session: AgentSessionDto | null }) => snapshot.session
-const selectCloud = (snapshot: { cloudDevices: CloudDevice[] }) => snapshot.cloudDevices
-const selectLinked = (snapshot: { linkedDevices: LinkDeviceInfo[] }) => snapshot.linkedDevices
 
 // ── 视图偏好：同步 + 防抖写回 ──
 
@@ -237,7 +221,7 @@ function useViewPrefsState(): { prefs: ViewPrefs; updatePrefs: DownloadsContextV
     const current = prefsRef.current
     applied.current = JSON.stringify(current)
     rpc.agent.preferences
-      .patch({ values: { [VIEW_PREFS_KEY]: current as unknown as JsonValue }, sync: false })
+      .patch({ values: { [VIEW_PREFS_KEY]: current as unknown as JsonValue } })
       .catch(() => undefined)
   }, [])
 
@@ -279,10 +263,6 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
   const queuePositions = useDaemon(selectQueuePositions, EMPTY_QUEUE_POSITIONS as QueuePositionDto[])
   const queues = useDaemon(selectQueues, EMPTY_QUEUES as QueueDto[])
   const groups = useDaemon(selectGroups, EMPTY_GROUPS as GroupDto[])
-  const remoteTasks = useAgent(selectRemote, EMPTY_REMOTE as RemoteTaskDto[])
-  const session = useAgent(selectSession, null)
-  const cloudDevices = useAgent(selectCloud, EMPTY_CLOUD as CloudDevice[])
-  const linkedDevices = useAgent(selectLinked, EMPTY_LINKED as LinkDeviceInfo[])
   const configuredDefaultRoot = useConfigValue('default_save_dir') ?? ''
   const runtimeSaveDir = useDaemon((daemon) => daemon.runtimeStats.saveDir, '')
   const directoryDefaultRoot = configuredDefaultRoot.trim() !== '' ? configuredDefaultRoot : runtimeSaveDir
@@ -338,11 +318,6 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
   const categories = useMemo(() => new CategoryIndex(categoriesFromPreference(categoriesPref)), [categoriesPref])
 
   const boostedId = priority[0] ?? null
-  const currentId = useMemo(() => currentDeviceId(session, cloudDevices), [session, cloudDevices])
-  const remoteViews = useMemo(
-    () => visibleRemoteTasks(remoteTasks, currentId).map(buildRemoteView),
-    [remoteTasks, currentId],
-  )
   const normalizedQuery = useMemo(() => query.trim().toLowerCase(), [query])
   const groupMatches = useMemo(() => groupsMatchingQuery(groups, normalizedQuery), [groups, normalizedQuery])
 
@@ -356,7 +331,6 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
     queuePositions,
     runtimes,
     connected,
-    remote: remoteViews,
     selection: sidebarSelection,
     query: normalizedQuery,
     groupMatches,
@@ -439,9 +413,6 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
           }
         }
         case 'queue': {
-          if (view.source === 'remote') {
-            return { key: 'queue:remote', label: t('remoteTasksGroup'), order: Number.MAX_SAFE_INTEGER }
-          }
           const index = queueIndex.get(view.queueId) ?? -1
           return {
             key: `queue:${view.queueId}`,
@@ -478,26 +449,15 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
   )
   const directoryItems = useMemo<DirectoryItem[]>(() => {
     if (prefs.group_by !== 'directory') return []
-    const roots = new Map<string, { root: string; label: string }>()
-    for (const device of cloudDevices) roots.set(device.deviceId, { root: device.defaultSaveDir ?? '', label: device.name || device.deviceId })
-    for (const device of linkedDevices) {
-      const id = device.cloudDeviceId || device.fingerprint
-      const known = roots.get(id)
-      roots.set(id, {
-        root: known?.root || device.defaultSaveDir || '',
-        label: known?.label || device.customName || device.name || id,
-      })
-    }
     const items: DirectoryItem[] = []
     for (const row of built.rows) {
       if (row.type === 'task') {
         const view = row.view
-        const device = view.source === 'remote' ? roots.get(view.toDevice) : undefined
         items.push({
           path: view.saveDir,
-          root: view.source === 'local' ? directoryDefaultRoot : device?.root ?? '',
-          scope: view.source === 'remote' ? view.toDevice || 'remote' : '',
-          scope_label: view.source === 'remote' ? device?.label || view.toDevice || t('remoteTasksGroup') : '',
+          root: directoryDefaultRoot,
+          scope: '',
+          scope_label: '',
           count: 1,
         })
       } else if (row.type === 'group') {
@@ -505,7 +465,7 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
       }
     }
     return items
-  }, [built.rows, prefs.group_by, cloudDevices, linkedDevices, directoryDefaultRoot, t])
+  }, [built.rows, prefs.group_by, directoryDefaultRoot])
   const directoryCollapsed = useMemo(() => new Set(prefs.collapsed_groups), [prefs.collapsed_groups])
   const directoryRows = useMemo(
     () => prefs.group_by === 'directory' ? groupRowsByDirectory(built.rows, directoryItems, directoryCollapsed) : built.rows,
@@ -756,9 +716,9 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
     let anyResumable = false
     let allDownloadable = selectedViews.length > 0
     for (const view of selectedViews) {
-      anyLocal ||= view.source === 'local'
-      if (canPause(view)) anyActive ||= remoteCan(view, 'pause')
-      if (view.state === 'paused' || view.state === 'failed' || canResumeSeeding(view)) anyResumable ||= remoteCan(view, 'resume')
+      anyLocal ||= true
+      if (canPause(view)) anyActive ||= true
+      if (view.state === 'paused' || view.state === 'failed' || canResumeSeeding(view)) anyResumable ||= true
       if (!isDownloadable(view)) allDownloadable = false
     }
     return {
@@ -831,8 +791,6 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
       queueName,
       groups,
       groupTotals,
-      cloudDevices,
-      linkedDevices,
       sidebarSelection,
       setSidebarSelection,
       query,
@@ -884,8 +842,6 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
       queueName,
       groups,
       groupTotals,
-      cloudDevices,
-      linkedDevices,
       sidebarSelection,
       setSidebarSelection,
       query,

@@ -11,7 +11,6 @@ import { cn } from '../../../lib/cn'
 import { Checkbox, ContextMenuArea, Icon, Tooltip } from '../../../ui'
 import type { MenuEntry } from '../../../ui'
 import { downloadViewsFiles, isDownloadable, openGroupFolder, pauseViews, resumeViews } from '../model/actions'
-import { remoteCan } from '../model/batchPlan'
 import { notePointerActivity } from '../model/rowOrder'
 import { canResumeSeeding, formatBytes, formatDateTime, isSeeding, MAX_ETA_SECS, PROTOCOL_LABEL, sourceSite } from '../model/task'
 import type { DownloadTaskView } from '../model/task'
@@ -133,7 +132,7 @@ function renderCell(props: RowProps, column: LayoutColumn, units: FileSizeUnits)
     case 'source':
       return <Meta numeric={false}>{sourceSite(view)}</Meta>
     case 'queue':
-      return <Meta numeric={false}>{view.source === 'local' ? queueName(view.queueId) : ''}</Meta>
+      return <Meta numeric={false}>{queueName(view.queueId)}</Meta>
   }
 }
 
@@ -143,13 +142,13 @@ function RowActions({ view, labels, selected }: { view: DownloadTaskView; labels
   switch (view.state) {
     case 'downloading':
     case 'pending':
-      if (remoteCan(view, 'pause')) buttons.push({ key: 'pause', label: labels.pause, icon: Pause, run: () => void pauseViews([view]) })
+      buttons.push({ key: 'pause', label: labels.pause, icon: Pause, run: () => void pauseViews([view]) })
       break
     case 'paused':
-      if (remoteCan(view, 'resume')) buttons.push({ key: 'resume', label: labels.resume, icon: Play, run: () => void resumeViews([view]) })
+      buttons.push({ key: 'resume', label: labels.resume, icon: Play, run: () => void resumeViews([view]) })
       break
     case 'failed':
-      if (remoteCan(view, 'resume')) buttons.push({ key: 'retry', label: labels.resume, icon: RotateCw, run: () => void resumeViews([view]) })
+      buttons.push({ key: 'retry', label: labels.resume, icon: RotateCw, run: () => void resumeViews([view]) })
       break
     case 'completed':
       if (isSeeding(view)) {
@@ -372,7 +371,7 @@ export function TaskTable() {
   }, [])
   const onDoubleClick = useCallback((view: DownloadTaskView) => {
     if (isDownloadable(view)) downloadViewsFiles([view])
-    else if (view.source === 'local') ctxRef.current.showDetail(view.taskId)
+    else ctxRef.current.showDetail(view.taskId)
   }, [])
   const onToggle = useCallback((view: DownloadTaskView) => ctxRef.current.toggleMultiSelect(view.key), [])
   const onContext = useCallback((view: DownloadTaskView) => ctxRef.current.contextSelect(view.key), [])
@@ -503,7 +502,7 @@ export function TaskTable() {
         depth={row.type === 'member' ? row.depth : 0}
         columns={columns}
         density={prefs.density}
-        conflict={view.source === 'local' && conflictTaskIds.has(view.taskId)}
+        conflict={conflictTaskIds.has(view.taskId)}
         selected={selected.has(row.key)}
         anySelected={ctx.multiSelect}
         queueName={ctx.queueName}

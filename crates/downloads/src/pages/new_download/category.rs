@@ -53,7 +53,7 @@ struct MenuEntry {
 impl NewDownloadView {
     /// 本机始终显示，空分类列表仍可切换「自动 / 不分类」。
     fn category_picker_visible(&self) -> bool {
-        !self.is_remote()
+        true
     }
 
     /// 快捷添加的网址规则在本表单内生效：追加进分类列表并重算路由 / 候选，模式回「自动」

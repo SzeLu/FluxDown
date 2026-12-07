@@ -55,7 +55,7 @@ export function UserAgentPresetControl({ value, onChange, allowSave = true, show
   const selected = customMode ? '__custom' : options.find((option) => option.userAgent === value)?.value ?? '__custom'
 
   async function persist(next: UserAgentPreset[]) {
-    await rpc.agent.preferences.patch({ values: { [USER_AGENT_PRESETS_PREF]: next }, sync: false })
+    await rpc.agent.preferences.patch({ values: { [USER_AGENT_PRESETS_PREF]: next } })
   }
   function beginManage() {
     nextDraftId.current = 0

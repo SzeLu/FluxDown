@@ -218,55 +218,11 @@ export const METHOD = {
   DAEMON_MIGRATION_GATEWAY_EXPORT: 'daemon.migration.gatewayExport',
   DAEMON_MIGRATION_GATEWAY_ACK: 'daemon.migration.gatewayAck',
 
-  AGENT_SESSION_GET: 'agent.session.get',
-  AGENT_AUTH_REGISTER: 'agent.auth.register',
-  AGENT_AUTH_REGISTER_VERIFY: 'agent.auth.registerVerify',
-  AGENT_AUTH_LOGIN: 'agent.auth.login',
-  AGENT_AUTH_LOGIN_VERIFY: 'agent.auth.loginVerify',
-  AGENT_AUTH_SEND_CODE: 'agent.auth.sendCode',
-  AGENT_AUTH_VERIFY_CODE: 'agent.auth.verifyCode',
-  AGENT_AUTH_LOGOUT: 'agent.auth.logout',
-  AGENT_AUTH_REFRESH_PROFILE: 'agent.auth.refreshProfile',
-  AGENT_AUTH_SEND_PASSWORD_RESET_CODE: 'agent.auth.sendPasswordResetCode',
-  AGENT_AUTH_RESET_PASSWORD: 'agent.auth.resetPassword',
-  AGENT_PROFILE_SEND_EMAIL_CODE: 'agent.profile.sendEmailCode',
-  AGENT_PROFILE_SEND_NEW_EMAIL_CODE: 'agent.profile.sendNewEmailCode',
-  AGENT_PROFILE_CHANGE_EMAIL: 'agent.profile.changeEmail',
-  AGENT_PROFILE_RANDOM_ORIGIN_ID: 'agent.profile.randomOriginId',
-  AGENT_PROFILE_CHECK_ORIGIN_ID: 'agent.profile.checkOriginId',
-  AGENT_PROFILE_CHANGE_ORIGIN_ID: 'agent.profile.changeOriginId',
-  AGENT_PROFILE_CHANGE_NICKNAME: 'agent.profile.changeNickname',
-  AGENT_PROFILE_SET_AVATAR: 'agent.profile.setAvatar',
-  AGENT_PROFILE_CLEAR_AVATAR: 'agent.profile.clearAvatar',
-  AGENT_PROFILE_SEND_PASSWORD_CODE: 'agent.profile.sendPasswordCode',
-  AGENT_PROFILE_CHANGE_PASSWORD: 'agent.profile.changePassword',
-  AGENT_PROFILE_SEND_DELETE_CODE: 'agent.profile.sendDeleteCode',
-  AGENT_PROFILE_DELETE_ACCOUNT: 'agent.profile.deleteAccount',
 
   AGENT_GATEWAY_GET: 'agent.gateway.get',
   AGENT_GATEWAY_PATCH: 'agent.gateway.patch',
   AGENT_GATEWAY_REVEAL_TOKEN: 'agent.gateway.revealToken',
-  AGENT_DEVICE_LIST: 'agent.device.list',
-  AGENT_REMOTE_RECONNECT: 'agent.remote.reconnect',
-  AGENT_DEVICE_RENAME: 'agent.device.rename',
-  AGENT_DEVICE_DELETE: 'agent.device.delete',
-  AGENT_DEVICE_DISCONNECT: 'agent.device.disconnect',
   AGENT_PREFERENCES_PATCH: 'agent.preferences.patch',
-  AGENT_SYNC_GET: 'agent.sync.get',
-  AGENT_SYNC_ENABLE: 'agent.sync.enable',
-  AGENT_SYNC_DISABLE: 'agent.sync.disable',
-  AGENT_SYNC_NOW: 'agent.sync.now',
-  AGENT_SYNC_SET_LOCAL_ONLY: 'agent.sync.setLocalOnly',
-  AGENT_SYNC_ACK_GENERATION: 'agent.sync.ackGeneration',
-  AGENT_SYNC_SCOPE: 'agent.sync.scope',
-  AGENT_SYNC_SET_COLLECTION_POLICY: 'agent.sync.setCollectionPolicy',
-  AGENT_SYNC_PENDING: 'agent.sync.pending',
-  AGENT_SYNC_ACCEPT_PENDING: 'agent.sync.acceptPending',
-  AGENT_SYNC_DISMISS_PENDING: 'agent.sync.dismissPending',
-  AGENT_SYNC_OVERWRITE_CLOUD: 'agent.sync.overwriteCloud',
-  AGENT_SYNC_RESTORE_FROM_CLOUD: 'agent.sync.restoreFromCloud',
-  AGENT_SYNC_HISTORY: 'agent.sync.history',
-  AGENT_SYNC_REVERT: 'agent.sync.revert',
   AGENT_LINK_PAIRING_CODE: 'agent.link.pairingCode',
   AGENT_LINK_STOP_PAIRING: 'agent.link.stopPairing',
   AGENT_LINK_DISCOVERY_SET: 'agent.link.discovery.set',
@@ -279,27 +235,7 @@ export const METHOD = {
   AGENT_LINK_REFRESH: 'agent.link.refresh',
   AGENT_LINK_CONTROL_CREDENTIAL: 'agent.link.controlCredential',
   AGENT_LINK_DISPATCH: 'agent.link.dispatch',
-  AGENT_CLOUD_ENDPOINT_GET: 'agent.cloud.endpointGet',
-  AGENT_CLOUD_ENDPOINT_SET: 'agent.cloud.endpointSet',
-  AGENT_REMOTE_LIST: 'agent.remote.list',
-  AGENT_REMOTE_DISPATCH: 'agent.remote.dispatch',
-  AGENT_REMOTE_COMMAND: 'agent.remote.command',
-  AGENT_REMOTE_COMMAND_MANY: 'agent.remote.commandMany',
 
-  AGENT_PLAN_LIST: 'agent.plan.list',
-  AGENT_ORDER_CREATE: 'agent.order.create',
-  AGENT_ORDER_GET: 'agent.order.get',
-  AGENT_ORDER_LIST: 'agent.order.list',
-  AGENT_REFERRAL_SUMMARY: 'agent.referral.summary',
-  AGENT_REFERRAL_LIST_CODES: 'agent.referral.listCodes',
-  AGENT_REFERRAL_CREATE_CODE: 'agent.referral.createCode',
-  AGENT_REFERRAL_DELETE_CODE: 'agent.referral.deleteCode',
-  AGENT_REFERRAL_LIST_RECORDS: 'agent.referral.listRecords',
-  AGENT_REFERRAL_VALIDATE: 'agent.referral.validate',
-  AGENT_CLOUD_THEME_LIST: 'agent.cloudTheme.list',
-  AGENT_CLOUD_THEME_GET: 'agent.cloudTheme.get',
-  AGENT_CLOUD_THEME_SHARE: 'agent.cloudTheme.share',
-  AGENT_CLOUD_THEME_MINE: 'agent.cloudTheme.mine',
 
   // 以下方法读写宿主机路径 / 桌面集成，按连接能力门控（多数 Web 不使用）。
   AGENT_PLATFORM_OPEN_TASK: 'agent.platform.openTask',
@@ -339,35 +275,7 @@ export const METHOD = {
   /** 定时关机 / 睡眠 `{delaySecs, action}` → `{armed}`；没有任务时立即倒计时，`delaySecs = 0` 仅有任务时受理。 */
   AGENT_POWER_ARM: 'agent.power.arm',
   AGENT_POWER_DISARM: 'agent.power.disarm',
-  AGENT_CLOUD_NOTIFY_GET: 'agent.cloudNotify.get',
-  AGENT_CLOUD_NOTIFY_REFRESH: 'agent.cloudNotify.refresh',
-  AGENT_CLOUD_NOTIFY_SET_REPORTING: 'agent.cloudNotify.setReporting',
-  AGENT_CLOUD_NOTIFY_SET_PRIVACY: 'agent.cloudNotify.setPrivacy',
-  AGENT_CLOUD_NOTIFY_CREATE_CHANNEL: 'agent.cloudNotify.createChannel',
-  AGENT_CLOUD_NOTIFY_UPDATE_CHANNEL: 'agent.cloudNotify.updateChannel',
-  AGENT_CLOUD_NOTIFY_DELETE_CHANNEL: 'agent.cloudNotify.deleteChannel',
-  AGENT_CLOUD_NOTIFY_TEST_CHANNEL: 'agent.cloudNotify.testChannel',
-  AGENT_CLOUD_NOTIFY_TELEGRAM_BIND_START: 'agent.cloudNotify.telegramBindStart',
-  AGENT_CLOUD_NOTIFY_TELEGRAM_BIND_STATUS: 'agent.cloudNotify.telegramBindStatus',
-  AGENT_CLOUD_NOTIFY_DELIVERIES: 'agent.cloudNotify.deliveries',
-  AGENT_CLOUD_NOTIFY_SEND_EMAIL_CODE: 'agent.cloudNotify.sendEmailCode',
-  AGENT_CLOUD_NOTIFY_VERIFY_EMAIL: 'agent.cloudNotify.verifyEmail',
 
-  AGENT_ASSISTANT_GET: 'agent.assistant.get',
-  AGENT_ASSISTANT_REFRESH: 'agent.assistant.refresh',
-  AGENT_ASSISTANT_SESSIONS: 'agent.assistant.sessions',
-  AGENT_ASSISTANT_SESSION: 'agent.assistant.session',
-  AGENT_ASSISTANT_DELETE_SESSION: 'agent.assistant.deleteSession',
-  AGENT_ASSISTANT_CLEAR_SESSIONS: 'agent.assistant.clearSessions',
-  AGENT_ASSISTANT_ASK: 'agent.assistant.ask',
-  AGENT_ASSISTANT_CANCEL: 'agent.assistant.cancel',
-  AGENT_ASSISTANT_CONFIRM: 'agent.assistant.confirm',
-  AGENT_ASSISTANT_RATE: 'agent.assistant.rate',
-  AGENT_ASSISTANT_CONFIRM_ISSUE: 'agent.assistant.confirmIssue',
-  AGENT_ASSISTANT_DISCARD_ISSUE: 'agent.assistant.discardIssue',
-  AGENT_ASSISTANT_RENAME_SESSION: 'agent.assistant.renameSession',
-  AGENT_ASSISTANT_EXPORT_SESSION: 'agent.assistant.exportSession',
-  AGENT_ASSISTANT_ATTACHMENT: 'agent.assistant.attachment',
 
   /** 服务端推送通知，params 为 EventFrame。 */
   SERVICE_EVENT: 'service.event',
@@ -386,13 +294,7 @@ export const CAPABILITY_DAEMON_WEBHOOKS = 'daemon.webhooks';
 export const CAPABILITY_DAEMON_SELECTIONS = 'daemon.selections';
 export const CAPABILITY_DAEMON_FILES = 'daemon.files';
 export const CAPABILITY_AGENT_GATEWAY = 'agent.gateway';
-export const CAPABILITY_AGENT_AUTH = 'agent.auth';
-export const CAPABILITY_AGENT_SYNC = 'agent.sync';
-export const CAPABILITY_AGENT_REMOTE_TASKS = 'agent.remoteTasks';
 /** 宿主支持 `agent.remote.commandMany`（批量远程指令）与 `remoteTaskGone` 原因；旧宿主逐条回退 `agent.remote.command`。 */
-export const CAPABILITY_AGENT_REMOTE_BATCH = 'agent.remoteBatch';
-export const CAPABILITY_AGENT_BILLING = 'agent.billing';
-export const CAPABILITY_AGENT_REFERRALS = 'agent.referrals';
 export const CAPABILITY_AGENT_DEVICE_LINK = 'agent.deviceLink';
 export const CAPABILITY_AGENT_EXTERNAL_CAPTURE = 'agent.externalCapture';
 /** 按连接下发：本连接可在 agent 所在主机上打开 / 定位任务产物（`agent.platform.openTask` / `revealTask`）。 */

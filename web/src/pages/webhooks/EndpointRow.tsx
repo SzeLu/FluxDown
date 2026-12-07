@@ -9,8 +9,6 @@ import { ActionMenu, Button, Icon, Switch, useIsMobile } from '../../ui'
 import type { MenuEntry } from '../../ui'
 import { latestDelivery } from './endpoints'
 import type { EndpointSpec, TestReport } from './endpoints'
-import { WEBHOOK_ENDPOINTS_SCOPE } from '../../lib/syncMember'
-import { SyncedBadge } from '../settings/sections/account/SyncMemberMark'
 
 export function EndpointRow({
   endpoint,
@@ -62,7 +60,6 @@ export function EndpointRow({
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="truncate text-sm text-foreground">{endpoint.name}</span>
-          <SyncedBadge scopeKey={WEBHOOK_ENDPOINTS_SCOPE} id={endpoint.id} />
         </div>
         <div className="truncate text-xs text-muted-foreground">
           {endpoint.url} · {endpoint.events.join(', ')}

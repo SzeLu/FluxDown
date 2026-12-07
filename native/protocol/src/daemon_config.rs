@@ -189,13 +189,13 @@ pub const DAEMON_CONFIG_FIELDS: &[DaemonConfigField] = &[
     ),
     // 每个种子同时上传给多少个对端（上传槽）：0 = 自动（按上传速率伸缩，至少 4 个）。
     // 上限 = 引擎每个种子的 peer 上限（`bt_downloader.rs::BT_PEER_LIMIT`），再大没有意义。
-    // 设备本地：合适的槽数取决于本机上行带宽，不进云同步目录。
+    // 设备本地：合适的槽数取决于本机上行带宽，设备本地。
     field(
         "bt_upload_slots",
         DaemonConfigKind::Integer { min: 0, max: 512 },
         "0",
     ),
-    // ── BT 连接（全部设备本地：取决于本机网络环境，不进云同步目录）──
+    // ── BT 连接（全部设备本地：取决于本机网络环境，设备本地）──
     // 本地节点发现（LSD，局域网多播）。
     field("bt_enable_lsd", DaemonConfigKind::Bool, "true"),
     field(
@@ -408,7 +408,7 @@ pub const DAEMON_CONFIG_FIELDS: &[DaemonConfigField] = &[
     // 本机名字规则：JSON 数组（顺序即优先级），元素形态同云名单 `clientRules`。
     field("bt_guard_client_rules", DaemonConfigKind::Text, ""),
     field("bt_guard_cloud_enabled", DaemonConfigKind::Bool, "true"),
-    // 设备本地（不进云同步）：是否向 FluxCloud 上报命中规则的对端证据。
+    // 设备本地（设备本地）：是否向 FluxCloud 上报命中规则的对端证据。
     field("bt_guard_report_enabled", DaemonConfigKind::Bool, "false"),
     // ── ED2K ──
     field("ed2k_enable_kad", DaemonConfigKind::Bool, "true"),

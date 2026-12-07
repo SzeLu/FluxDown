@@ -3,7 +3,6 @@ use std::time::Instant;
 use fluxdown_protocol::{CustomCategoryDto, QueueDto};
 use fluxdown_ui_components::{
     Button, FluxIcon, category_icon, nav_icon_color, sidebar_navigation_button, tabular_numbers,
-    tooltip_view,
 };
 use fluxdown_ui_theme::active_theme;
 use gpui::{
@@ -24,7 +23,6 @@ use crate::{
     controller::DownloadsCommand,
     model::{
         DownloadFilter, DownloadStatusFilter, SidebarSection, SidebarSelection, StatusFolderMotion,
-        devices::{DeviceEntry, devices_section_visible},
     },
     pages::downloads::DownloadView,
 };
@@ -96,7 +94,6 @@ impl DownloadView {
             .id(match section {
                 SidebarSection::Status => "download-status-toggle",
                 SidebarSection::Queues => "download-queue-toggle",
-                SidebarSection::Devices => "download-devices-toggle",
             })
             .group(SECTION_HEADER_GROUP)
             .h(header_height)
@@ -137,13 +134,10 @@ impl DownloadView {
                         let Ok(()) = this.update(cx, |this, cx| {
                             let (key, value) =
                                 (section.visibility_pref(), serde_json::Value::Bool(false));
-                            // 设备区是否显示只对本机有意义：写设备本地偏好，不同步到其他设备。
-                            let command = if section.visibility_syncs() {
-                                DownloadsCommand::SetSyncedPreference { key, value }
-                            } else {
-                                DownloadsCommand::SetLocalPreference { key, value }
-                            };
-                            this.execute_commands(vec![command], cx);
+                            this.execute_commands(
+                                vec![DownloadsCommand::SetLocalPreference { key, value }],
+                                cx,
+                            );
                         }) else {
                             // 视图已释放，结束这次回调而不再更新状态。
                             return;
@@ -255,12 +249,6 @@ impl DownloadView {
             .read(cx)
             .delegate()
             .count_in_queue(queue_id)
-    }
-
-    /// 设备计数：与表格筛选同一规则（[`SidebarSelection::device_matches`]）——本机计所有
-    /// 本地任务；具体设备按远程任务的目标设备计；「全部设备」= 本地 + 远程。
-    fn device_count(&self, device_id: &str, cx: &Context<Self>) -> usize {
-        self.table_state.read(cx).delegate().count_device(device_id)
     }
 
     /// 状态项：图标位在悬停时换成分类展开箭头（点击箭头只切换展开，Notion / Linear
@@ -804,211 +792,10 @@ impl DownloadView {
             )
     }
 
-    /// 「添加设备」按钮：随设备区标题悬停出现；点击交给宿主（app 打开账号 / 配对对话框）。
-    fn add_device_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let open_add_device = self.host.open_add_device.clone()?;
-        let theme = active_theme(cx);
-        let tokens = theme.tokens();
-        let extended = theme.extended();
-        let icon_size = extended.icon.sm;
-        let nav_hover = extended.colors.nav_hover;
-        let hover_foreground = tokens.colors.foreground;
-        let tooltip = self.strings.add_device.clone();
-        Some(
-            div()
-                .id("download-device-add")
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(icon_size + tokens.spacing.xs * 2.)
-                .rounded(tokens.radius.sm)
-                .cursor_pointer()
-                .text_color(tokens.colors.muted_foreground)
-                .hover(move |style| style.bg(nav_hover).text_color(hover_foreground))
-                .tooltip(move |window, cx| tooltip_view(tooltip.clone(), window, cx))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    open_add_device(window, cx);
-                })
-                .child(Icon::new(FluxIcon::Plus).size(icon_size))
-                .into_any_element(),
-        )
-    }
-
-    /// 设备区：（有云端其他设备时）全部设备 + 本机 + 账号其他设备（含挂接直连）+ 独立直连设备。
-    /// 云条目可选中作为任务筛选，远程任务按目标设备计数；独立直连设备没有任务视图，点击打开
-    /// 「新建下载」并预选该设备，右键可下发 / 重命名 / 解除配对。在线状态用圆点；同名已消歧。
-    fn render_devices_section(
-        &self,
-        first: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let open_amount = self.section_open_amount(SidebarSection::Devices, window, cx);
-        let theme = active_theme(cx);
-        let icon_size = theme.extended().icon.lg;
-        let online_color = theme.extended().colors.success;
-        let offline_color = theme.extended().colors.text_tertiary;
-        let (standalone, cloud): (Vec<_>, Vec<_>) = self
-            .controller
-            .other_devices()
-            .into_iter()
-            .partition(DeviceEntry::is_standalone_link);
-        let presence = |device: &DeviceEntry| {
-            let dot = match device.online {
-                Some(true) => Some(online_color),
-                Some(false) => Some(offline_color),
-                None => None,
-            };
-            let label = if device.online.is_none() {
-                SharedString::from(format!(
-                    "{} · {}",
-                    device.label, self.strings.device_presence_unknown
-                ))
-            } else {
-                SharedString::from(device.label.clone())
-            };
-            (label, dot)
-        };
-        let mut rows: Vec<(String, SharedString, FluxIcon, Option<Hsla>)> = Vec::new();
-        if !cloud.is_empty() {
-            rows.push((
-                SidebarSelection::ALL_DEVICES.to_owned(),
-                self.strings.all_devices.clone(),
-                FluxIcon::Layers,
-                None,
-            ));
-        }
-        rows.push((
-            SidebarSelection::LOCAL_DEVICE.to_owned(),
-            self.strings.this_device.clone(),
-            FluxIcon::Cpu,
-            None,
-        ));
-        rows.extend(cloud.iter().map(|device| {
-            let (label, dot) = presence(device);
-            (device.id.clone(), label, FluxIcon::Globe, dot)
-        }));
-        let count = (rows.len() + standalone.len()) as f32;
-        let mut items: Vec<AnyElement> = Vec::with_capacity(rows.len() + standalone.len());
-        for (id, label, icon, dot) in rows {
-            let task_count = self.device_count(&id, cx);
-            items.push(
-                self.nav_item(
-                    format!("download-nav-device-{id}"),
-                    SidebarSelection::Device(id),
-                    label,
-                    Icon::new(icon).size(icon_size),
-                    (task_count, dot),
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
-        for device in &standalone {
-            let (label, dot) = presence(device);
-            items.push(self.linked_device_item(device, label, dot, cx));
-        }
-        Self::section_container(first, cx)
-            .child(self.section_header(
-                self.strings.sidebar_devices.clone(),
-                SidebarSection::Devices,
-                open_amount,
-                self.add_device_button(cx),
-                cx,
-            ))
-            .child(
-                div()
-                    .w_full()
-                    .overflow_hidden()
-                    .h(active_theme(cx).density().nav_row * (count * open_amount))
-                    .child(v_flex().w_full().opacity(open_amount).children(items)),
-            )
-    }
-
-    /// 独立直连设备行：不参与选中；点击打开「新建下载」并预选该设备，右键下发 / 重命名 / 解除配对。
-    fn linked_device_item(
-        &self,
-        device: &DeviceEntry,
-        label: SharedString,
-        dot: Option<Hsla>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let icon_size = active_theme(cx).extended().icon.lg;
-        let icon_color = nav_icon_color(false, cx);
-        let target = device.target();
-        let click_target = target.clone();
-        let this = cx.weak_entity();
-        let fingerprint = device.id.clone();
-        let download_label = self.strings.device_download_to_this.clone();
-        let rename_label = self.strings.linked_device_rename.clone();
-        let unpair_label = self.strings.linked_device_unpair.clone();
-        let rename = self.host.rename_linked_device.clone();
-        let unpair = self.host.unpair_linked_device.clone();
-        sidebar_navigation_button(
-            format!("download-nav-link-{}", device.id),
-            label,
-            Icon::new(FluxIcon::Network)
-                .size(icon_size)
-                .text_color(icon_color),
-            Self::nav_trailing(0, false, dot, cx),
-            false,
-            cx,
-        )
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.open_new_download_to(click_target.clone(), window, cx);
-        }))
-        .context_menu(move |menu, _window, _cx| {
-            let menu = menu.item({
-                let this = this.clone();
-                let target = target.clone();
-                PopupMenuItem::new(download_label.clone()).on_click(move |_, window, cx| {
-                    let target = target.clone();
-                    let Ok(()) = this.update(cx, |this, cx| {
-                        this.open_new_download_to(target, window, cx);
-                    }) else {
-                        // 视图已释放，结束这次回调而不再更新状态。
-                        return;
-                    };
-                })
-            });
-            let menu = menu.when_some(rename.clone(), |menu, rename| {
-                let fingerprint = fingerprint.clone();
-                menu.item(PopupMenuItem::new(rename_label.clone()).on_click(
-                    move |_, window, cx| {
-                        rename(fingerprint.clone(), window, cx);
-                    },
-                ))
-            });
-            menu.when_some(unpair.clone(), |menu, unpair| {
-                let fingerprint = fingerprint.clone();
-                menu.separator()
-                    .item(PopupMenuItem::new(unpair_label.clone()).on_click(
-                        move |_, window, cx| {
-                            unpair(fingerprint.clone(), window, cx);
-                        },
-                    ))
-            })
-        })
-        .into_any_element()
-    }
-
-    /// 分区可见性：设备区三态（偏好显式设置则按值，未设置时按「是否存在其他设备」判定——
-    /// 账号里只有本机一台不算）；其余分区二态，默认显示。
+    /// 分区可见性：二态，默认显示。
     fn section_visible(&self, section: SidebarSection) -> bool {
-        match section {
-            SidebarSection::Devices => devices_section_visible(
-                self.controller
-                    .preference(section.visibility_pref())
-                    .and_then(serde_json::Value::as_bool),
-                self.controller.other_devices().len(),
-            ),
-            _ => self
-                .controller
-                .preference_bool(section.visibility_pref(), true),
-        }
+        self.controller
+            .preference_bool(section.visibility_pref(), true)
     }
 
     pub(crate) fn has_visible_sidebar_section(&self) -> bool {
@@ -1041,7 +828,6 @@ impl DownloadView {
             let content: Div = match section {
                 SidebarSection::Status => self.render_status_section(first, window, cx),
                 SidebarSection::Queues => self.render_queue_section(first, window, cx),
-                SidebarSection::Devices => self.render_devices_section(first, window, cx),
             };
             first = false;
             root = root.child(content);

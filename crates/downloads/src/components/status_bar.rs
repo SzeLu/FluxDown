@@ -2,7 +2,7 @@
 //! 定时关机 / 睡眠、剩余空间。全局任务操作默认摆在顶栏，其余在状态栏，可经 chrome 布局移动；
 //! 控件窗口级显示（不随路由切换消失），由 app 把 [`DownloadWidget`] 登记为 shell 控件。
 //!
-//! 下载限速走云同步偏好写入；上传限速与代理模式走 `DownloadsCommand::PatchConfig`
+//! 下载限速走偏好写入；上传限速与代理模式走 `DownloadsCommand::PatchConfig`
 //!（`upload_limit_bytes` 为字节/秒，`proxy_mode` 为现有四模式之一）。
 //! 定时关机 / 睡眠走宿主注入的 `ShutdownPort`（状态机与真正执行归 agent，本文件只发请求 +
 //! 刷新倒计时显示）；选中的操作记在设备本地偏好 `download.power_action`。
@@ -477,22 +477,13 @@ fn open_number_prompt(
 }
 
 impl DownloadView {
-    /// 下载限速仍经云同步偏好写入；其余数值配置使用 daemon 增量写回。
+    /// 所有数值配置统一走 daemon 增量写回（乐观并发）。
     fn execute_config_patch(&mut self, key: &'static str, value: i64, cx: &mut Context<Self>) {
-        // 下载限速属于云同步目录（download.speed_limit_bytes）：必须走偏好写入链路，
-        // 直写 daemon 配置不会被标记为本地改动，之后会被云端旧值覆盖。
-        let command = if key == "speed_limit_bytes" {
-            DownloadsCommand::SetSyncedPreference {
-                key: "download.speed_limit_bytes",
-                value: serde_json::Value::from(value),
-            }
-        } else {
-            let mut values = BTreeMap::new();
-            values.insert(key.to_owned(), value.to_string());
-            DownloadsCommand::PatchConfig {
-                values,
-                expected_revision: self.controller.config_revision(),
-            }
+        let mut values = BTreeMap::new();
+        values.insert(key.to_owned(), value.to_string());
+        let command = DownloadsCommand::PatchConfig {
+            values,
+            expected_revision: self.controller.config_revision(),
         };
         self.execute_status_config_command(command, cx);
     }

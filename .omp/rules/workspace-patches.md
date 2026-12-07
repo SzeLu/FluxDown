@@ -16,4 +16,3 @@ interruptMode: never
 - **Apple 平台保留补丁 `third_party/librqbit-dualstack-sockets`**：上游 0.7.0 在 Apple 平台只放行 macOS 的按索引绑定。补丁随 vendored 依赖保留（不在本项目 cfg 清理范围）；删除前先确认上游已修并重跑 `cargo check`。
 - **`libc` 钉 `=0.2.189`（`native/engine/Cargo.toml`，全工作区经此统一）**：引擎 `disk_space.rs` 直接用 `libc::statfs`；0.2.190 起 Apple 路由 / in6 符号收窄到仅 macOS。移动客户端已移除，这条钉版本主要为历史兼容保留；放开前跑一次 `cargo check`。
 - **`profile.release` 不设 `panic="abort"`**：`download_manager` 靠 `catch_unwind` 恢复 task panic。
-- 新增 crate / path 依赖 / `[patch]` 路径后跑 `python3 .github/scripts/check_ci_paths.py`。

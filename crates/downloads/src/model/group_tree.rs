@@ -319,24 +319,24 @@ pub(crate) fn group_sort_view<'a>(
         queue_id.get_or_insert(member.queue_id.as_str());
     }
     let state = aggregate.state();
-    let mut view = DownloadTaskView::new(
-        RowKey::Local(group_id.to_owned()),
-        TaskSource::Local,
-        queue_id.unwrap_or_default().to_owned(),
-        group.name.clone(),
-        i64::try_from(aggregate.size_bytes).unwrap_or(i64::MAX),
-        i64::try_from(aggregate.downloaded_bytes).unwrap_or(i64::MAX),
-        Some(aggregate.speed),
-        created,
-        match state {
+    let mut view = DownloadTaskView::new(super::TaskViewSeed {
+        key: RowKey::Local(group_id.to_owned()),
+        source: TaskSource::Local,
+        queue_id: queue_id.unwrap_or_default().to_owned(),
+        name: group.name.clone(),
+        total_bytes: i64::try_from(aggregate.size_bytes).unwrap_or(i64::MAX),
+        downloaded_bytes: i64::try_from(aggregate.downloaded_bytes).unwrap_or(i64::MAX),
+        speed_bytes_per_second: Some(aggregate.speed),
+        created_at_secs: created,
+        status: match state {
             TaskState::Pending => 0,
             TaskState::Downloading => 1,
             TaskState::Paused => 2,
             TaskState::Completed => 3,
             TaskState::Failed => 4,
         },
-        &group.source_url,
-    );
+        url: &group.source_url,
+    });
     view.progress = aggregate.progress;
     view.progress_label = format!("{:.1}%", aggregate.progress * 100.0);
     view.eta_seconds = aggregate.eta_seconds;

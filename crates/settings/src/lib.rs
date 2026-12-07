@@ -1,7 +1,7 @@
 //! GPUI 设置能力页面与设置分区。
 //!
 //! 设置通过共享的翻译 Entity 和主题全局状态更新 UI，不依赖其他业务能力；
-//! 全部读写经 [`SettingsPort`] 注入的单一 agent 会话；导入主题也存为（随云同步的）agent 偏好。
+//! 全部读写经 [`SettingsPort`] 注入的单一 agent 会话；导入主题也存为（设备本地的）agent 偏好。
 
 mod model;
 mod port;

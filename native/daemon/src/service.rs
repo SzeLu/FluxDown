@@ -1426,7 +1426,7 @@ impl DaemonService {
                 let params = parse_params::<PluginSettingsParams>(params)?;
                 let entries = params.entries.into_iter().collect::<Vec<_>>();
                 if params.lenient {
-                    // 云同步应用插件配置：逐键校验，合法键写入，被拒的键逐条返回。
+                    // 插件配置写入：逐键校验，合法键写入，被拒的键逐条返回。
                     let rejected = self
                         .plugin_manager()?
                         .update_settings_lenient(&params.identity, &entries)

@@ -6,7 +6,7 @@ import { buildVisibleRows, contentBucket, dirCollapseKey, dominantCategory, grou
 import type { BucketInfo, GroupFolderRow, VisibleRow, VisibleRowsInput } from './groupRows'
 import { RowEngine } from './rowEngine'
 import type { TaskRow } from './rowEngine'
-import { buildLocalView, buildRemoteView } from './task'
+import { buildLocalView } from './task'
 import type { DownloadTaskView } from './task'
 import { compareViews } from './viewPrefs'
 
@@ -139,30 +139,29 @@ describe('directory row integration', () => {
 })
 
 describe('merge position', () => {
-  test('group proxy lands at the partition point of the top-level order; orphan / remote stay top-level', () => {
-    const remote = buildRemoteView({ id: 'r1', fileName: 'b.bin', url: 'https://e.com/b', status: 'completed', toDevice: 'x', downloadedBytes: 0, speed: 0, createdAt: '1' } as never)
-    // 引擎顺序（名称升序）：a.bin b.bin(远程) c.bin m1.bin(组成员) orphan.bin z.bin。
+  test('group proxy lands at the partition point of the top-level order; orphan stays top-level', () => {
+    // 引擎顺序（名称升序）：a.bin b.bin c.bin m1.bin(组成员) orphan.bin z.bin。
     const rows: TaskRow[] = [
       row('a'),
-      { type: 'task', key: remote.key, view: remote },
+      row('b'),
       row('c'),
       row('m1', { groupId: 'pack', fileName: 'm1.bin' }),
       row('orphan', { groupId: 'missing' }),
       row('z'),
     ]
     const built = build(rows, [group('pack', { name: 'm' })])
-    // 代理名 "m" 排在 c.bin 之后、orphan.bin 之前；孤儿 groupId 与远程任务留在顶层。
-    expect(keys(built.rows)).toEqual(['l:a', 'r:r1', 'l:c', 'g:pack', 'l:orphan', 'l:z'])
+    // 代理名 "m" 排在 c.bin 之后、orphan.bin 之前；孤儿 groupId 留在顶层。
+    expect(keys(built.rows)).toEqual(['l:a', 'l:b', 'l:c', 'g:pack', 'l:orphan', 'l:z'])
     const selected = selectGroupOnClick(
-      { selected: new Set(['l:z', remote.key]), anchor: remote.key, multiSelect: true },
+      { selected: new Set(['l:z', 'l:b']), anchor: 'l:b', multiSelect: true },
       'pack', ['l:m1'], built.sequence(), { secondary: true, shift: false },
     ).selected
     expect(selectedTaskViewsInOrder(built.rows, rows, selected).map((view) => view.key))
-      .toEqual([remote.key, 'l:m1', 'l:z'])
+      .toEqual(['l:b', 'l:m1', 'l:z'])
     const reversed = [...rows].reverse()
     const reordered = build(reversed, [group('pack', { name: 'm' })], { compare: (a, b) => nameAsc(b, a) })
     expect(selectedTaskViewsInOrder(reordered.rows, reversed, selected).map((view) => view.key))
-      .toEqual(['l:z', 'l:m1', remote.key])
+      .toEqual(['l:z', 'l:m1', 'l:b'])
     expect(built.visibleCount).toBe(6)
   })
 
@@ -197,7 +196,6 @@ describe('filtered aggregates and search', () => {
       queuePositions: [],
       runtimes: {},
       connected: true,
-      remote: [],
       selection: SELECTION_ALL,
       query: 'zzz',
       groupMatches: new Set(['g1']),

@@ -120,17 +120,14 @@ fn language_field(ctx: &SectionContext) -> Control {
     }));
     let store = ctx.store();
     let set_store = ctx.store();
-    ctx.synced(
-        LOCALE_KEY,
-        Control::dropdown(
-            options,
-            move |cx: &App| SharedString::from(store.read(cx).pref_str(LOCALE_KEY, "system")),
-            move |value: SharedString, cx: &mut App| {
-                set_store.update(cx, |store, cx| {
-                    store.set_pref_str(LOCALE_KEY, value.to_string(), cx)
-                });
-            },
-        ),
+    Control::dropdown(
+        options,
+        move |cx: &App| SharedString::from(store.read(cx).pref_str(LOCALE_KEY, "system")),
+        move |value: SharedString, cx: &mut App| {
+            set_store.update(cx, |store, cx| {
+                store.set_pref_str(LOCALE_KEY, value.to_string(), cx)
+            });
+        },
     )
 }
 
@@ -141,18 +138,15 @@ fn theme_mode_field(ctx: &SectionContext) -> Control {
         (SharedString::from("dark"), ctx.t("themeModeDark")),
     ];
     let store = ctx.store();
-    ctx.synced(
-        THEME_MODE_KEY,
-        Control::dropdown(
-            options,
-            move |cx: &App| SharedString::from(active_theme(cx).preference().wire_name()),
-            move |value: SharedString, cx: &mut App| {
-                let preference = theme_preference(&value);
-                store.update(cx, |store, cx| {
-                    store.set_pref_str(THEME_MODE_KEY, preference.wire_name(), cx)
-                });
-            },
-        ),
+    Control::dropdown(
+        options,
+        move |cx: &App| SharedString::from(active_theme(cx).preference().wire_name()),
+        move |value: SharedString, cx: &mut App| {
+            let preference = theme_preference(&value);
+            store.update(cx, |store, cx| {
+                store.set_pref_str(THEME_MODE_KEY, preference.wire_name(), cx)
+            });
+        },
     )
 }
 
@@ -847,7 +841,7 @@ fn custom_color_picker(
                     }
                     slot.last_synced = argb;
                     // 自定义色只在 `color_scheme == custom` 时生效：两键一起写，否则偏好里仍是旧方案，
-                    // 投影会把强调色回退。云同步目录约定整数 ARGB。
+                    // 投影会把强调色回退。设置目录约定整数 ARGB。
                     store.update(cx, |store, cx| {
                         store.set_pref_str(COLOR_SCHEME_KEY, AccentScheme::Custom.wire_name(), cx);
                         store.set_pref_i64(CUSTOM_COLOR_KEY, i64::from(argb), cx);

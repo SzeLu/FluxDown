@@ -43,27 +43,20 @@ export function filterMatches(filter: DownloadFilter, view: DownloadTaskView, ca
   )
 }
 
-export const LOCAL_DEVICE = 'local'
-
 /** 侧栏当前选中项；决定表格的筛选来源。 */
 export type SidebarSelection =
   | { kind: 'download'; filter: DownloadFilter }
   | { kind: 'queue'; queueId: string }
-  /** `local` = 本机，其余为云设备 id / 配对设备指纹。 */
-  | { kind: 'device'; deviceId: string }
 
 export const SELECTION_ALL: SidebarSelection = { kind: 'download', filter: FILTER_ALL }
 
-/** 视图是否属于侧栏当前选中项（筛选 + 分类 / 队列 / 设备）。 */
+/** 视图是否属于侧栏当前选中项（筛选 + 分类 / 队列）。 */
 export function selectionMatches(selection: SidebarSelection, view: DownloadTaskView, categories: CategoryIndex): boolean {
   switch (selection.kind) {
     case 'download':
       return filterMatches(selection.filter, view, categories)
     case 'queue':
-      return view.source === 'local' && view.queueId === selection.queueId
-    case 'device':
-      if (selection.deviceId === LOCAL_DEVICE) return view.source === 'local'
-      return view.source === 'remote' && view.toDevice === selection.deviceId
+      return view.queueId === selection.queueId
   }
 }
 
@@ -81,8 +74,6 @@ export function sameSelection(a: SidebarSelection, b: SidebarSelection): boolean
       )
     case 'queue':
       return b.kind === 'queue' && a.queueId === b.queueId
-    case 'device':
-      return b.kind === 'device' && a.deviceId === b.deviceId
   }
 }
 
@@ -90,6 +81,5 @@ export function sameSelection(a: SidebarSelection, b: SidebarSelection): boolean
 export const SIDEBAR_SECTION_PREFS = {
   status: 'ui.show_sidebar_status',
   queues: 'ui.show_sidebar_queues',
-  devices: 'ui.show_sidebar_devices',
   category: 'ui.show_sidebar_category',
 } as const

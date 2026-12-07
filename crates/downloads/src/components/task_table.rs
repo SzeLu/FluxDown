@@ -8,7 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use fluxdown_protocol::{RemoteCommandAction, RemoteCommandParams, RemoteTaskStatus};
 use fluxdown_ui_components::{
     CheckState, FluxIcon, check_mark, tabular_numbers, tooltip_view, truncated_text,
 };
@@ -43,7 +42,6 @@ use crate::{
         CategoryIndex, DownloadFilter, DownloadTaskView, RowChange, RowId, RowKey,
         SidebarSelection, TaskProtocol, TaskSource, TaskState, TaskStore,
         counts::SidebarCounts,
-        dispatch::DispatchSummary,
         format_bytes,
         group_tree::GroupMeta,
         row_order::{InteractionHold, RowOrder},
@@ -349,11 +347,7 @@ struct GroupBucket {
 fn content_group_bucket(task: &DownloadTaskView) -> Option<GroupBucket> {
     let title = series_title(&task.name)?;
     let folded = title.to_lowercase();
-    let key = if task.source == TaskSource::Remote {
-        format!("content:remote:{}\0{folded}", task.to_device)
-    } else {
-        format!("content:local:{folded}")
-    };
+    let key = format!("content:local:{folded}");
     Some(GroupBucket {
         key,
         label: SharedString::from(title.to_owned()),
@@ -371,22 +365,16 @@ enum ViewChange {
     Everything,
 }
 
-fn row_at<'a>(
-    local: &'a [DownloadTaskView],
-    remote: &'a [DownloadTaskView],
-    id: RowId,
-) -> Option<&'a DownloadTaskView> {
+fn row_at(local: &[DownloadTaskView], id: RowId) -> Option<&DownloadTaskView> {
     match id {
         RowId::Local(ix) => local.get(ix),
-        RowId::Remote(ix) => remote.get(ix),
     }
 }
 
-/// 行的稳定平局序：本地行在前、各自按下标。
+/// 行的稳定平局序：按下标。
 fn row_slot(id: RowId) -> (bool, usize) {
     match id {
         RowId::Local(ix) => (false, ix),
-        RowId::Remote(ix) => (true, ix),
     }
 }
 
@@ -394,11 +382,10 @@ fn row_slot(id: RowId) -> (bool, usize) {
 fn compare_rows(
     prefs: &ViewPrefs,
     local: &[DownloadTaskView],
-    remote: &[DownloadTaskView],
     left: RowId,
     right: RowId,
 ) -> Ordering {
-    match (row_at(local, remote, left), row_at(local, remote, right)) {
+    match (row_at(local, left), row_at(local, right)) {
         (Some(left_row), Some(right_row)) => prefs
             .compare(left_row, right_row)
             .then_with(|| row_slot(left).cmp(&row_slot(right))),
@@ -431,7 +418,6 @@ fn group_by_key<B, V>(
 pub(crate) enum TableFilter {
     Download(DownloadFilter),
     Queue(String),
-    Device(String),
     Group(String),
 }
 
@@ -440,7 +426,6 @@ impl From<&SidebarSelection> for TableFilter {
         match selection {
             SidebarSelection::Download(filter) => Self::Download(filter.clone()),
             SidebarSelection::Queue(id) => Self::Queue(id.clone()),
-            SidebarSelection::Device(id) => Self::Device(id.clone()),
         }
     }
 }
@@ -593,7 +578,7 @@ pub(crate) fn task_menu_facts_for(store: &TaskStore, key: &RowKey) -> Option<Tas
     let row = store.get(key)?;
     Some(TaskMenuFacts {
         is_local: key.is_local(),
-        controllable: row.remote_status != Some(RemoteTaskStatus::Unknown),
+        controllable: true,
         state: row.state,
         preparing: row.preparing,
         boosted: row.boosted,
@@ -1105,10 +1090,7 @@ pub(crate) struct DownloadTableDelegate {
     collapsed_dirs: HashMap<String, HashSet<String>>,
     /// 经组行单击选中的组：选区恰为该组成员时停靠面板显示组概览。
     focused_group: Option<String>,
-    /// 远程任务目标设备显示名：设备 id / 指纹 → 已消歧的名称。
-    device_names: HashMap<String, String>,
     default_save_dir: String,
-    device_roots: HashMap<String, String>,
     directory_depths: Vec<usize>,
     directory_paths: HashMap<usize, String>,
     /// 表格容器宽（`render_download_table` 在 prepaint 测得、帧外写入）；0 = 尚未测得。
@@ -1184,9 +1166,7 @@ impl DownloadTableDelegate {
             expanded_groups: HashSet::new(),
             collapsed_dirs: HashMap::new(),
             focused_group: None,
-            device_names: HashMap::new(),
             default_save_dir: String::new(),
-            device_roots: HashMap::new(),
             directory_depths: Vec::new(),
             directory_paths: HashMap::new(),
             viewport_width: 0.,
@@ -1264,13 +1244,6 @@ impl DownloadTableDelegate {
             self.expanded_groups.retain(|id| groups.contains_key(id));
             self.collapsed_dirs.retain(|id, _| groups.contains_key(id));
             self.groups = groups;
-            self.view_dirty = true;
-        }
-    }
-
-    pub(crate) fn set_device_names(&mut self, names: HashMap<String, String>) {
-        if self.device_names != names {
-            self.device_names = names;
             self.view_dirty = true;
         }
     }
@@ -1671,7 +1644,6 @@ impl DownloadTableDelegate {
     /// （变更行各做一次二分定位，加一趟线性搬移）；否则整表重排。
     fn sync_sorted(&mut self, store: &TaskStore, dirty: bool, force_full: bool) -> ViewChange {
         let local = store.local();
-        let remote = store.remote();
         let end = store.change_log_end();
         let sort = (self.prefs.sort_key, self.prefs.sort_dir);
         let replayed = if force_full || self.sorted_for != Some(sort) {
@@ -1679,10 +1651,10 @@ impl DownloadTableDelegate {
         } else {
             store
                 .changes_since(self.sorted_log_pos)
-                .and_then(|entries| self.replay_changes(&entries, &local, &remote))
+                .and_then(|entries| self.replay_changes(&entries, &local))
         };
         let change = replayed.unwrap_or_else(|| {
-            self.sort_all(&local, &remote);
+            self.sort_all(&local);
             ViewChange::Everything
         });
         self.sorted_for = Some(sort);
@@ -1695,20 +1667,16 @@ impl DownloadTableDelegate {
         }
     }
 
-    fn sort_all(&mut self, local: &[DownloadTaskView], remote: &[DownloadTaskView]) {
+    fn sort_all(&mut self, local: &[DownloadTaskView]) {
         #[cfg(test)]
         {
             self.sort_all_count += 1;
         }
         self.sorted_rows.clear();
-        self.sorted_rows.extend(
-            (0..local.len())
-                .map(RowId::Local)
-                .chain((0..remote.len()).map(RowId::Remote)),
-        );
+        self.sorted_rows.extend((0..local.len()).map(RowId::Local));
         let prefs = &self.prefs;
         self.sorted_rows
-            .sort_unstable_by(|&left, &right| compare_rows(prefs, local, remote, left, right));
+            .sort_unstable_by(|&left, &right| compare_rows(prefs, local, left, right));
     }
 
     /// 把存储变更日志重放到 `sorted_rows`；结果与整表重排相同。日志与布局对不上时返回
@@ -1717,7 +1685,6 @@ impl DownloadTableDelegate {
         &mut self,
         entries: &[RowChange],
         local: &[DownloadTaskView],
-        remote: &[DownloadTaskView],
     ) -> Option<ViewChange> {
         /// 重放里新追加、尚未进入 `sorted_rows` 的行。
         const FRESH: usize = usize::MAX;
@@ -1808,9 +1775,7 @@ impl DownloadTableDelegate {
         }
         if flags.iter().any(|flag| *flag != KEEP) {
             self.sorted_rows.retain_mut(|id| {
-                let RowId::Local(ix) = id else {
-                    return true;
-                };
+                let RowId::Local(ix) = id;
                 match flags.get(*ix).copied() {
                     Some(DROP) => false,
                     Some(RENAME) => {
@@ -1824,9 +1789,9 @@ impl DownloadTableDelegate {
             });
         }
         if !fresh.is_empty() {
-            self.merge_fresh(fresh, local, remote);
+            self.merge_fresh(fresh, local);
         }
-        if self.sorted_rows.len() != local.len() + remote.len() {
+        if self.sorted_rows.len() != local.len() {
             return None;
         }
         Some(if removed {
@@ -1837,21 +1802,16 @@ impl DownloadTableDelegate {
     }
 
     /// 把一批行按排序并入已排好的 `sorted_rows`：先把它们排好，再每行二分定位、整段搬移。
-    fn merge_fresh(
-        &mut self,
-        mut fresh: Vec<RowId>,
-        local: &[DownloadTaskView],
-        remote: &[DownloadTaskView],
-    ) {
+    fn merge_fresh(&mut self, mut fresh: Vec<RowId>, local: &[DownloadTaskView]) {
         let prefs = &self.prefs;
-        fresh.sort_unstable_by(|&left, &right| compare_rows(prefs, local, remote, left, right));
+        fresh.sort_unstable_by(|&left, &right| compare_rows(prefs, local, left, right));
         let base = std::mem::take(&mut self.sorted_rows);
         let mut merged = Vec::with_capacity(base.len() + fresh.len());
         let mut start = 0;
         for id in fresh {
             let at = start
                 + base[start..].partition_point(|&probe| {
-                    compare_rows(prefs, local, remote, probe, id) == Ordering::Less
+                    compare_rows(prefs, local, probe, id) == Ordering::Less
                 });
             merged.extend_from_slice(&base[start..at]);
             merged.push(id);
@@ -1904,7 +1864,6 @@ impl DownloadTableDelegate {
             TableFilter::Queue(queue_id) => {
                 task.source == TaskSource::Local && task.queue_id == *queue_id
             }
-            TableFilter::Device(device) => SidebarSelection::device_matches(device, task),
             TableFilter::Group(group_id) => task.group_id == *group_id,
         }
     }
@@ -1914,12 +1873,11 @@ impl DownloadTableDelegate {
     fn filtered_rows<'a, T: Copy>(
         &self,
         local: &'a [DownloadTaskView],
-        remote: &'a [DownloadTaskView],
         pick: impl Fn(&'a DownloadTaskView) -> T,
     ) -> Vec<(RowId, T)> {
         self.sorted_rows
             .iter()
-            .filter_map(|&id| row_at(local, remote, id).map(|task| (id, task)))
+            .filter_map(|&id| row_at(local, id).map(|task| (id, task)))
             .filter(|(_, task)| self.matches_filter(task) && self.matches_query(task))
             .map(|(id, task)| (id, pick(task)))
             .collect()
@@ -1928,7 +1886,6 @@ impl DownloadTableDelegate {
     fn compute_visible(&mut self, content_only: bool, now: Instant) -> Vec<VisibleRow> {
         let store = Rc::clone(&self.store);
         let local = store.local();
-        let remote = store.remote();
         // 沿用上次可见行的缓冲，大表重算不再为它重新分配。
         let mut visible = std::mem::take(&mut self.visible);
         visible.clear();
@@ -1945,14 +1902,14 @@ impl DownloadTableDelegate {
             {
                 self.sorted_rows.iter().map(|&id| (id, ())).collect()
             } else {
-                self.filtered_rows(&local, &remote, |_| ())
+                self.filtered_rows(&local, |_| ())
             };
             let rows = self.row_order.apply(rows, content_only, live_key, now);
             visible.extend(rows.into_iter().map(|(id, ())| VisibleRow::Task(id)));
             return visible;
         }
 
-        let rows = self.filtered_rows(&local, &remote, |task| task);
+        let rows = self.filtered_rows(&local, |task| task);
         let rows = self.row_order.apply(rows, content_only, live_key, now);
         // 任务组折叠成文件夹行，与其余任务一起按当前排序成为顶层实体。
         let entities = self.fold_groups(rows);
@@ -1963,13 +1920,13 @@ impl DownloadTableDelegate {
             return visible;
         }
         if self.prefs.group_by == ViewGroupBy::Directory {
-            self.push_directories(&mut visible, &entities, &local, &remote);
+            self.push_directories(&mut visible, &entities, &local);
             return visible;
         }
         let mut ungrouped = Vec::new();
         let mut buckets = group_by_key(
             entities.into_iter().filter_map(|entity| {
-                if let Some(bucket) = self.entity_bucket(entity, &local, &remote) {
+                if let Some(bucket) = self.entity_bucket(entity, &local) {
                     Some((bucket, entity))
                 } else {
                     ungrouped.push(entity);
@@ -2030,13 +1987,6 @@ impl DownloadTableDelegate {
             }
             ViewGroupBy::Type => self.type_bucket(self.categories.category_of(task)),
             ViewGroupBy::Queue => {
-                if task.source == TaskSource::Remote {
-                    return GroupBucket {
-                        key: "queue:remote".to_owned(),
-                        label: strings.remote_tasks.clone(),
-                        order: i64::MAX,
-                    };
-                }
                 let (label, order) = self
                     .queue_names
                     .iter()
@@ -2174,11 +2124,6 @@ impl DownloadTableDelegate {
 
     pub(crate) fn count_in_queue(&self, queue_id: &str) -> usize {
         self.sidebar_counts().queue(queue_id)
-    }
-
-    /// 设备计数：与表格筛选同一规则（[`SidebarSelection::device_matches`]）。
-    pub(crate) fn count_device(&self, device_id: &str) -> usize {
-        self.sidebar_counts().device(device_id)
     }
 
     fn shown_columns_count(&self) -> usize {
@@ -2728,12 +2673,6 @@ impl DownloadTableDelegate {
 
     /// 状态列主文案：下载中显示「速度 · 剩余时间」（只显示已知部分），其余为状态名。
     fn status_label(&self, task: &DownloadTaskView) -> SharedString {
-        match task.remote_status {
-            // 取消的远程任务不是「失败」；云端新增的未知状态不冒充任何已知状态。
-            Some(RemoteTaskStatus::Canceled) => return self.strings.status_canceled.clone(),
-            Some(RemoteTaskStatus::Unknown) => return SharedString::from("—"),
-            _ => {}
-        }
         if task.state != TaskState::Downloading {
             return self.strings.task_state_label(task);
         }
@@ -3222,18 +3161,12 @@ impl DownloadTableDelegate {
             DownloadColumnKind::Source => {
                 meta_cell(task.source_site().to_owned(), muted, false, cx)
             }
-            DownloadColumnKind::Queue => {
-                // 远程任务没有本机队列：这一列显示它所在的目标设备。
-                let name = if task.source == TaskSource::Remote {
-                    self.device_names
-                        .get(&task.to_device)
-                        .cloned()
-                        .unwrap_or_else(|| task.to_device.clone())
-                } else {
-                    self.queue_label(&task.queue_id).to_string()
-                };
-                meta_cell(name, muted, false, cx)
-            }
+            DownloadColumnKind::Queue => meta_cell(
+                self.queue_label(&task.queue_id).to_string(),
+                muted,
+                false,
+                cx,
+            ),
         }
     }
 
@@ -3260,14 +3193,7 @@ impl DownloadTableDelegate {
         let host = self.host.as_ref()?;
         let is_local = task.key.is_local();
         let with_detail = !self.prefs.detail_open;
-        let mut actions = row_actions(task, is_local, with_detail)
-            .filter(|action| {
-                is_local
-                    || action
-                        .remote_action()
-                        .is_some_and(|remote| task.remote_can(remote))
-            })
-            .peekable();
+        let mut actions = row_actions(task, is_local, with_detail).peekable();
         actions.peek()?;
         let theme = active_theme(cx);
         let tokens = theme.tokens();
@@ -4581,15 +4507,6 @@ impl RowAction {
         }
     }
 
-    /// 远程任务上对应的云端动作（打开 / 显示 / 详情没有远程对应）。
-    fn remote_action(self) -> Option<RemoteCommandAction> {
-        match self {
-            Self::Pause => Some(RemoteCommandAction::Pause),
-            Self::Resume | Self::Retry => Some(RemoteCommandAction::Resume),
-            Self::Open | Self::Reveal | Self::Detail => None,
-        }
-    }
-
     fn id(self) -> &'static str {
         match self {
             Self::Pause => "download-row-action-pause",
@@ -4604,9 +4521,7 @@ impl RowAction {
 
 /// 行悬停操作集合：下载中 / 排队 → 暂停；暂停 → 继续；失败 → 重试；完成 → 打开
 /// 文件（仅本地，且文件仍在下载目录）；做种中的完成任务先给「暂停」、做种已停止 / 达标的
-/// 先给「继续」；本地任务再加「在文件夹中显示」，`with_detail`
-/// 时最后加「详情」（远程任务没有本机详情）。远程任务只给可用操作：已结束的远程任务
-/// （失败 / 取消 / 完成）不能「继续」——云端只接受暂停中任务的继续。
+/// 先给「继续」；本地任务再加「在文件夹中显示」，`with_detail` 时最后加「详情」。
 pub(crate) fn row_actions(
     task: &DownloadTaskView,
     is_local: bool,
@@ -4632,33 +4547,12 @@ pub(crate) fn row_actions(
         .chain((is_local && with_detail).then_some(RowAction::Detail))
 }
 
-/// 单任务命令：本地任务走 daemon；远程任务只有暂停 / 继续 / 删除经 `agent.remote.command`
-/// 转发，且仅限云端状态允许该动作的任务（状态未知的任务不控制）。打开 / 显示没有本机
-/// 文件、全局命令不属于单任务，返回 `None`。已完成的本地任务只在做种语义下响应：做种中可
-/// 「暂停」（停止做种）、做种已停止 / 达标且产物仍在可「继续」（恢复做种）；其余已完成任务不发
-/// 「继续」：引擎对完成态的 resume 会从头重新下载（#935），批量选择里混入的已完成任务必须跳过。
+/// 单任务命令：本地任务走 daemon。打开 / 显示需要本机文件、全局命令不属于单任务，
+/// 返回 `None`。已完成的本地任务只在做种语义下响应：做种中可「暂停」（停止做种）、
+/// 做种已停止 / 达标且产物仍在可「继续」（恢复做种）；其余已完成任务不发「继续」：
+/// 引擎对完成态的 resume 会从头重新下载（#935），批量选择里混入的已完成任务必须跳过。
 fn task_command(row: &DownloadTaskView, action: ToolbarCommand) -> Option<DownloadsCommand> {
     let task_id = row.key.task_id().to_owned();
-    if !row.key.is_local() {
-        let remote_action = match action {
-            ToolbarCommand::Resume => RemoteCommandAction::Resume,
-            ToolbarCommand::Pause => RemoteCommandAction::Pause,
-            ToolbarCommand::Delete => RemoteCommandAction::Delete,
-            ToolbarCommand::Open
-            | ToolbarCommand::Reveal
-            | ToolbarCommand::PauseAll
-            | ToolbarCommand::ResumeAll
-            | ToolbarCommand::RetryFailed => return None,
-        };
-        return row
-            .remote_can(remote_action)
-            .then_some(DownloadsCommand::RemoteCommand(RemoteCommandParams {
-                task_id,
-                action: remote_action,
-                command_id: None,
-                delete_files: false,
-            }));
-    }
     Some(match action {
         ToolbarCommand::Resume
             if row.state == TaskState::Completed && !row.can_resume_seeding() =>
@@ -5230,8 +5124,7 @@ fn arm_reorder_timer(
 }
 
 impl DownloadView {
-    /// 选中集合 → 命令列表（远程任务生成逐条 `agent.remote.command`，派发前由 `coalesce_commands`
-    /// 把同动作的多条合并为 `agent.remote.commandMany`）。
+    /// 选中集合 → 命令列表（派发前由 `coalesce_commands` 把同动作的多条合并为批量命令）。
     pub(crate) fn commands_for_selection(
         &self,
         action: ToolbarCommand,
@@ -5260,8 +5153,7 @@ impl DownloadView {
         }
     }
 
-    /// 「删除」命令：本地走 daemon（`delete_files` 决定是否删文件）；远程任务经
-    /// `agent.remote.command`（`delete_files` 同样透传给目标设备），状态未知的任务不删。
+    /// 「删除」命令：本地走 daemon（`delete_files` 决定是否删文件）。
     pub(crate) fn delete_commands(
         &self,
         keys: &[RowKey],
@@ -5270,23 +5162,13 @@ impl DownloadView {
         let store = self.controller.store();
         keys.iter()
             .filter_map(|key| {
-                let row = store.get(key)?;
                 if !delete_files {
+                    let row = store.get(key)?;
                     return task_command(&row, ToolbarCommand::Delete);
                 }
-                if key.is_local() {
-                    return Some(DownloadsCommand::Delete {
-                        task_id: key.task_id().to_owned(),
-                        delete_files,
-                    });
-                }
-                row.remote_can(RemoteCommandAction::Delete).then(|| {
-                    DownloadsCommand::RemoteCommand(RemoteCommandParams {
-                        task_id: key.task_id().to_owned(),
-                        action: RemoteCommandAction::Delete,
-                        command_id: None,
-                        delete_files,
-                    })
+                Some(DownloadsCommand::DeleteMany {
+                    task_ids: vec![key.task_id().to_owned()],
+                    delete_files,
                 })
             })
             .collect()
@@ -5321,8 +5203,8 @@ impl DownloadView {
     }
 
     /// 执行一批命令。本地多任务删除先拆出走分块删除（见 [`crate::deletion`]）；同类多任务
-    /// 的暂停 / 继续 / 删除（本地与远程）先合并成批量 RPC
-    /// （见 [`coalesce_commands`]；远程为 `agent.remote.commandMany`），其余命令按 [`MAX_IN_FLIGHT`] 限制并发；幂等命令被
+    /// 的暂停 / 继续 / 删除先合并成批量 RPC（见 [`coalesce_commands`]），其余命令按
+    /// [`MAX_IN_FLIGHT`] 限制并发；幂等命令被
     /// agent 以可重试的 `Unavailable` 拒绝时退避重试。任一失败在页面横幅提示（按错误
     /// `reason` 给出原因，同一批里先失败的错误一直保留，后完成的成功不会冲掉它）。
     /// 单任务「继续」/「重新下载」在命令前登记旧状态、成功后确认开始；
@@ -5357,7 +5239,9 @@ impl DownloadView {
             );
         }
         let queue = Rc::new(RefCell::new(VecDeque::from(coalesce_commands(commands))));
-        let batch = Rc::new(RefCell::new(DispatchSummary::default()));
+        let batch = Rc::new(RefCell::new(
+            crate::model::batch_summary::BatchSummary::default(),
+        ));
         let workers = queue.borrow().len().min(MAX_IN_FLIGHT);
         for _ in 0..workers {
             let queue = Rc::clone(&queue);
@@ -5469,7 +5353,7 @@ mod tests {
     use crate::{
         model::{
             CategoryIndex, DownloadFilter, DownloadStatusFilter, DownloadTaskView, RowKey,
-            TaskSource, TaskState, TaskStore,
+            TaskState, TaskStore,
             group_tree::GroupMeta,
             view_prefs::{SortDir, ViewGroupBy, ViewPrefs, ViewSortKey},
         },
@@ -5646,7 +5530,6 @@ mod tests {
         assert!(delegate.selected_tasks.is_empty());
         assert!(delegate.begin_delete(vec!["t1".into()]).is_empty());
         assert!(delegate.is_pending_delete(&RowKey::Local("t0".into())));
-        assert!(!delegate.is_pending_delete(&RowKey::Remote("t0".into())));
 
         // 全选 / 点选 / 范围选 / 右键都跳过正在删除的行。
         delegate.select_all_tasks();
@@ -5878,7 +5761,7 @@ mod tests {
         delegate.set_categories(Rc::new(CategoryIndex::from_dtos(
             fluxdown_protocol::CustomCategoryDto::builtin_defaults(),
         )));
-        delegate.set_directory_context("/dl".into(), HashMap::new());
+        delegate.set_directory_context("/dl".into());
         delegate.set_filter(TableFilter::Download(DownloadFilter::with_category(
             DownloadStatusFilter::All,
             "builtin_video",
@@ -5925,7 +5808,7 @@ mod tests {
                 ..GroupMeta::default()
             },
         )]));
-        delegate.set_directory_context("/dl".into(), HashMap::new());
+        delegate.set_directory_context("/dl".into());
         delegate.prefs_mut().group_by = ViewGroupBy::Directory;
         delegate.refresh_view();
         let headers = |delegate: &DownloadTableDelegate| {
@@ -5971,7 +5854,7 @@ mod tests {
         );
 
         // Changing the display root must not require any task mutation.
-        delegate.set_directory_context("/dl/视频".into(), HashMap::new());
+        delegate.set_directory_context("/dl/视频".into());
         delegate.refresh_view();
         let headers = headers(&delegate);
         assert_eq!(headers[0], ("Default download directory".into(), 2));
@@ -6054,26 +5937,6 @@ mod tests {
         delegate.refresh_view();
         assert_eq!(ids(&delegate), ["t2"]);
 
-        let remote =
-            serde_json::from_value::<fluxdown_protocol::RemoteTaskDto>(serde_json::json!({
-                "id": "remote-failed",
-                "toDevice": "dev-b",
-                "url": "https://example.com/f2.bin",
-                "status": "failed"
-            }))
-            .expect("failed remote task");
-        delegate
-            .store
-            .replace_remote(vec![DownloadTaskView::remote(&remote)]);
-        delegate.set_query("");
-        delegate.refresh_view();
-        assert!(
-            delegate
-                .visible
-                .iter()
-                .any(|row| matches!(row, VisibleRow::Task(crate::model::RowId::Remote(_))))
-        );
-        assert_eq!(ids(&delegate), ["t2"]);
         Ok(())
     }
 
@@ -6837,11 +6700,6 @@ mod tests {
                 for group_by in groupings {
                     let (mut fast, mut full) = paired_delegates(&[1, 1, 0, 3, 2, 4])?;
                     let template = fast.store.local()[0].clone();
-                    let mut remote = template.clone();
-                    remote.key = RowKey::Remote("remote".into());
-                    remote.source = TaskSource::Remote;
-                    remote.to_device = "device".into();
-                    fast.store.replace_remote(vec![remote]);
                     let categories = Rc::new(CategoryIndex::from_dtos(
                         fluxdown_protocol::CustomCategoryDto::builtin_defaults(),
                     ));
@@ -6955,8 +6813,6 @@ mod tests {
                                 rows[ix].progress = (random % 101) as f32 / 100.;
                                 rows[ix].speed_bytes_per_second = Some(random % 500);
                                 fast.store.replace_local(rows);
-                                let rows = fast.store.remote().to_vec();
-                                fast.store.replace_remote(rows);
                             }
                             11 => {
                                 if count > 3 {
@@ -6982,7 +6838,7 @@ mod tests {
                                         DownloadStatusFilter::Incomplete,
                                     )),
                                     2 => TableFilter::Queue("main".into()),
-                                    _ => TableFilter::Device("device".into()),
+                                    _ => TableFilter::Group("group0".into()),
                                 };
                                 fast.set_filter(filter.clone());
                                 full.set_filter(filter);
@@ -7242,9 +7098,8 @@ mod tests {
         expected += 1;
         assert_eq!(fast.full_sort_count, expected);
         assert_eq!(fast.store.structure_generation(), structure);
-        fast.store.replace_remote(Vec::new());
+        // 同一份快照再刷一次：generation 未变，刷新直接提前返回，不再重排。
         refresh_pair(&mut fast, &mut full, now + Duration::from_millis(20));
-        expected += 1;
         assert_eq!(fast.full_sort_count, expected);
         fast.prefs_mut().sort_key = ViewSortKey::Name;
         full.prefs_mut().sort_key = ViewSortKey::Name;
@@ -7541,36 +7396,6 @@ mod tests {
         let missing = local_view(3, 4, true);
         assert!(task_command(&missing, ToolbarCommand::Resume).is_none());
         assert!(!row_actions(&missing, true, false).any(|action| action == RowAction::Resume));
-    }
-
-    #[test]
-    fn remote_task_commands_carry_typed_params_and_skip_uncontrollable_rows() {
-        use fluxdown_protocol::{RemoteCommandAction, RemoteTaskDto};
-        let row = |status: &str| {
-            let dto = serde_json::from_value::<RemoteTaskDto>(serde_json::json!({
-                "id": "r1", "toDevice": "dev-b", "url": "https://example.com/a", "status": status
-            }))
-            .expect("remote task");
-            DownloadTaskView::remote(&dto)
-        };
-        let Some(DownloadsCommand::RemoteCommand(params)) =
-            task_command(&row("paused"), ToolbarCommand::Resume)
-        else {
-            panic!("paused remote task must resume through remote.command");
-        };
-        assert_eq!(params.task_id, "r1");
-        assert_eq!(params.action, RemoteCommandAction::Resume);
-        assert!(!params.delete_files);
-        // 状态不允许 / 未知 / 无远程对应的动作：不发命令。
-        assert!(task_command(&row("completed"), ToolbarCommand::Pause).is_none());
-        assert!(task_command(&row("paused"), ToolbarCommand::Pause).is_none());
-        assert!(task_command(&row("brandNewState"), ToolbarCommand::Delete).is_none());
-        assert!(task_command(&row("downloading"), ToolbarCommand::Reveal).is_none());
-        assert!(matches!(
-            task_command(&row("completed"), ToolbarCommand::Delete),
-            Some(DownloadsCommand::RemoteCommand(params))
-                if params.action == RemoteCommandAction::Delete
-        ));
     }
 
     /// #935：批量「继续」不得把已完成的本地任务交给 daemon（引擎对完成态的 resume 会从头重下）；

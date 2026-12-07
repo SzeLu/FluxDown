@@ -315,7 +315,7 @@ pub fn confirm_active_tasks(
     });
 }
 
-/// `agent.preferences.patch` 设备本地写入（`sync:false`，不进云同步）。
+/// `agent.preferences.patch` 设备本地写入（`sync:false`，设备本地）。
 pub async fn patch_local_preference(
     client: &AgentClient,
     key: &str,

@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import type { DownloadTaskView } from '../model/task'
 import { buildTaskMenu } from './menus'
 
-const view = { key: 'l:t1', source: 'local', taskId: 't1', state: 'completed', protocol: 'http', fileMissing: false, kind: 'other', url: 'https://e.com/a.zip', originUrl: '' } as unknown as DownloadTaskView
+const view = { key: 'l:t1', taskId: 't1', state: 'completed', protocol: 'http', fileMissing: false, kind: 'other', url: 'https://e.com/a.zip', originUrl: '' } as unknown as DownloadTaskView
 const t = (key: string) => key
 
 describe('buildTaskMenu plugin commands', () => {
@@ -52,7 +52,7 @@ describe('buildTaskMenu piece picking', () => {
   const bt = (taskId: string, patch: Partial<DownloadTaskView> = {}) =>
     ({ ...view, taskId, key: `l:${taskId}`, state: 'downloading', url: 'magnet:?xt=urn:btih:abc', btSequential: false, btFirstLastPiecesFirst: false, ...patch }) as unknown as DownloadTaskView
 
-  test('incomplete local BT nests order radios and the ends checkbox', () => {
+  test('incomplete BT nests order radios and the ends checkbox', () => {
     const entries = build([bt('a', { btSequential: true, btFirstLastPiecesFirst: true }), bt('b', { btSequential: true })])
     const keys = entries.map((entry) => entry.key)
     const picking = keys.indexOf('btPiecePicking')
@@ -91,9 +91,8 @@ describe('buildTaskMenu piece picking', () => {
     if (endsOn?.type === 'item') expect(endsOn.icon).toBe(SquareCheck)
   })
 
-  test('completed, remote, or mixed selection hides piece picking', () => {
+  test('completed or mixed selection hides piece picking', () => {
     expect(build([bt('a', { state: 'completed' })]).some((entry) => entry.key === 'btPiecePicking')).toBe(false)
-    expect(build([bt('a', { source: 'remote' })]).some((entry) => entry.key === 'btPiecePicking')).toBe(false)
     expect(build([bt('a'), { ...view, state: 'paused' } as unknown as DownloadTaskView]).some((entry) => entry.key === 'btPiecePicking')).toBe(false)
   })
 })
@@ -126,22 +125,22 @@ describe('buildTaskMenu BT operations', () => {
     expect(mixed?.type === 'check' && mixed.checked).toBe(false)
   })
 
-  test('HTTP, remote or mixed selections hide BT operations', () => {
-    for (const views of [[view], [bt('a', { source: 'remote' })], [bt('a'), view]]) {
+  test('HTTP or mixed selections hide BT operations', () => {
+    for (const views of [[view], [bt('a'), view]]) {
       const all = keys(views)
       for (const key of ['btForceRecheck', 'btTaskLimits', 'btAddWebSeed', 'btSuperSeeding']) expect(all.includes(key)).toBe(false)
     }
   })
 
-  test('multi-select of local torrents hides the single-task web seed action', () => {
+  test('multi-select of torrents hides the single-task web seed action', () => {
     expect(keys([bt('a'), bt('b')]).includes('btAddWebSeed')).toBe(false)
   })
 
-  test('move is offered for any single local task, never for remote or multi-select', () => {
+  test('move is offered for any single task, never for multi-select', () => {
     for (const views of [[view], [{ ...view, state: 'completed', url: 'ed2k://|file|a.iso|1|h|/' } as DownloadTaskView]]) {
       expect(keys(views).includes('btMoveStorage')).toBe(true)
     }
-    for (const views of [[bt('a', { source: 'remote' })], [bt('a'), view]]) {
+    for (const views of [[bt('a'), view]]) {
       expect(keys(views).includes('btMoveStorage')).toBe(false)
     }
   })

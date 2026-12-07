@@ -11,7 +11,6 @@ model: smol:low
 - Rust：`cargo fmt --check`、`cargo check -p <crate>`、`cargo clippy -p <crate> --all-targets -- -D warnings`、`cargo nextest run -p <crate> <filter>`（无 nextest 时降级 `cargo test -p <crate> -- <filter>`；集成测试是每 crate 单一二进制，如 `--test engine plugin_ffmpeg::`）、`python3 scripts/lint-changed.py`（改动行 0 条阻断）；指派了全量静态门禁时跑 `cargo clippy --workspace --all-targets -- -D warnings`
 - web/：`bun run lint`、`bun run build`
 - website-v2/：`bun run build`、`bun test tests`；fluxDown/：`npm run build`
-- 配置：改了 `ci.yml` / crate 依赖 / 跨目录引用时 `python3 .github/scripts/check_ci_paths.py`
 
 ## 禁令
 - 禁止 `cargo test --workspace`、任何 git 写操作、未经用户明确要求的 GUI/模拟器启动。

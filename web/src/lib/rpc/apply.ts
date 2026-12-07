@@ -2,7 +2,6 @@
 // `apply_engine_message` 逐条移植。全部为不可变更新（返回新对象，未变化的分支保持引用不变），
 // 以便 React 选择器按引用比较。一批事件走 `DaemonDraft`：大集合整批只复制一次，见该类说明。
 
-import { EMPTY_ASSISTANT_STATE } from './protocol'
 import type {
   AgentEvent,
   AgentSnapshot,
@@ -902,68 +901,26 @@ function applyNonDaemonAgentEvent(snapshot: AgentSnapshot, event: Exclude<AgentE
         daemonConnected: event.data,
         daemon: event.data ? snapshot.daemon : { ...snapshot.daemon, taskRuntime: {} },
       }
-    case 'sessionChanged':
-      // 会话结束后账号维度投影随之失效（对应 Rust apply_agent_event）；助手入口可见性例外：agent 只在它变化时推送，重置会让 UI 卡在隐藏。
-      return event.data === null
-        ? {
-            ...snapshot,
-            session: null,
-            cloudDevices: [],
-            remoteTasks: [],
-            cloudConnection: { state: 'disconnected' },
-            assistant: { ...EMPTY_ASSISTANT_STATE, visible: snapshot.assistant?.visible === true },
-            cloudNotify: snapshot.cloudNotify
-              ? {
-                  ...snapshot.cloudNotify,
-                  overview: null,
-                  loading: false,
-                  lastErrorReason: null,
-                  updatedAtUnixMs: null,
-                  recentDeliveries: [],
-                  recentNextCursor: null,
-                }
-              : snapshot.cloudNotify,
-          }
-        : { ...snapshot, session: event.data }
-    case 'syncChanged':
-      return { ...snapshot, sync: event.data }
     case 'updateChanged':
       return { ...snapshot, update: event.data }
-    case 'cloudConnectionChanged':
-      return {
-        ...snapshot,
-        cloudConnection: event.data,
-        cloudDevices: event.data.state === 'connected'
-          ? snapshot.cloudDevices
-          : snapshot.cloudDevices.map((device) => device.isCurrent ? { ...device, isOnline: false } : device),
-      }
     case 'preferencesChanged':
       return { ...snapshot, preferences: event.data }
     case 'gatewayChanged':
       return { ...snapshot, gateway: event.data }
-    case 'cloudDevicesChanged':
-      return { ...snapshot, cloudDevices: event.data }
     case 'linkedDevicesChanged':
       return { ...snapshot, linkedDevices: event.data }
     case 'linkPairingRequestsChanged':
       return { ...snapshot, linkPairingRequests: event.data }
     case 'linkDiscoveredChanged':
       return { ...snapshot, linkDiscovered: event.data }
-    case 'remoteTasksChanged':
-      return { ...snapshot, remoteTasks: event.data }
     case 'pendingCapturesChanged':
       return { ...snapshot, pendingCaptures: event.data }
     case 'shellChanged':
       return { ...snapshot, shell: event.data }
     case 'powerChanged':
       return { ...snapshot, power: event.data }
-    case 'cloudNotifyChanged':
-      return { ...snapshot, cloudNotify: event.data }
-    case 'assistantChanged':
-      return { ...snapshot, assistant: event.data }
     case 'captureTasksStarted':
     case 'captureTasksResumed':
-    case 'sessionRevoked':
       return snapshot
   }
 }

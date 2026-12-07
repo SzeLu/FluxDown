@@ -254,12 +254,7 @@ impl TaskCleanup {
             Self::Finished => {
                 row.key.is_local() && row.state == TaskState::Completed && !row.is_seeding()
             }
-            Self::InvalidSelection if row.key.is_local() => {
-                row.state == TaskState::Failed || row.is_file_missing()
-            }
-            Self::InvalidSelection => {
-                row.remote_status == Some(fluxdown_protocol::RemoteTaskStatus::Failed)
-            }
+            Self::InvalidSelection => row.state == TaskState::Failed || row.is_file_missing(),
             Self::UnfinishedSelection => {
                 row.key.is_local() && matches!(row.state, TaskState::Paused | TaskState::Failed)
             }
@@ -928,34 +923,6 @@ mod tests {
         ]);
         TaskCleanup::InvalidSelection.retain(&store, &mut candidates);
         assert_eq!(candidates, keys(&["still-failed"]));
-    }
-
-    #[test]
-    fn cleanup_remote_tasks_requires_explicit_failed_status() {
-        let store = TaskStore::default();
-        let rows: Vec<_> = [
-            "failed",
-            "canceled",
-            "completed",
-            "paused",
-            "downloading",
-            "pending",
-            "new-status",
-        ]
-        .into_iter()
-        .map(|status| {
-            let dto =
-                serde_json::from_value::<fluxdown_protocol::RemoteTaskDto>(serde_json::json!({
-                    "id": status, "url": "https://example.com/file", "status": status,
-                }))
-                .expect("remote task");
-            DownloadTaskView::remote(&dto)
-        })
-        .collect();
-        let mut selected = rows.iter().map(|row| row.key.clone()).collect();
-        store.replace_remote(rows);
-        TaskCleanup::InvalidSelection.retain(&store, &mut selected);
-        assert_eq!(selected, [RowKey::Remote("failed".into())]);
     }
 
     #[test]

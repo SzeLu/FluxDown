@@ -1,9 +1,8 @@
 // 各方法的 params / 非 DTO 结果类型（按 wire 名归类）。
 // daemon 端的 id 参数在服务端带别名（`id` / `taskId` / `queueId` / `groupId` 等价），这里统一用语义名。
 
-import type { PowerAction, PowerLowSpeedCondition, RemoteTaskDto, SyncAcceptAction, SyncCollectionPolicyDto } from './agent';
+import type { PowerAction, PowerLowSpeedCondition } from './agent';
 import type { JsonValue } from './common';
-import type { RpcErrorData } from './error';
 import type { ComponentKind, ComponentStatusDto } from './plugin';
 import type { ServiceHello } from './rpc';
 import type { CreateTaskRequest, DownloadRequest } from './task';
@@ -335,114 +334,7 @@ export interface PrepareLogExportResult {
   exportId: string;
 }
 
-// ── agent.auth / profile ──
-
-export interface RegisterParams {
-  email: string;
-  password: string;
-  nickname?: string;
-}
-
-export interface RegisterVerifyParams {
-  email: string;
-  code: string;
-}
-
-/** `account` 接受邮箱或纯数字 Origin ID。 */
-export interface LoginParams {
-  account: string;
-  password: string;
-}
-
-export interface LoginVerifyParams {
-  account: string;
-  password: string;
-  code: string;
-}
-
-export interface SendCodeParams {
-  email: string;
-}
-
-/** 验证码登录；邮箱不存在则自动注册（此时 `nickname` 生效）。 */
-export interface VerifyCodeParams {
-  email: string;
-  code: string;
-  nickname?: string;
-}
-
-/** 发送验证码类方法的结果。 */
-export interface TtlResult {
-  ttlSeconds: number;
-}
-
-export interface SendNewEmailCodeParams {
-  /** 新邮箱。 */
-  email: string;
-  /** 原邮箱收到的验证码。 */
-  code: string;
-}
-
-export interface ChangeEmailParams {
-  email: string;
-  oldCode: string;
-  newCode: string;
-}
-
-export interface RandomOriginIdResult {
-  originId: number;
-}
-
-export interface CheckOriginIdParams {
-  value: number;
-}
-
-export interface ChangeOriginIdParams {
-  /** >= 10000 的整数，全局仅可成功一次。 */
-  originId: number;
-}
-
-export interface ChangeNicknameParams {
-  /** 1-32 字符（服务端 trim 后校验）。 */
-  nickname: string;
-}
-
-/** `agent.profile.setAvatar` 源图片解码后的字节上限（10 MiB）；agent 规范化为方形小图后再上传。 */
-export const AVATAR_SOURCE_MAX_BYTES = 10 * 1024 * 1024;
-
-/**
- * 头像裁剪框，坐标系为按 EXIF 方向摆正后的源图（宽 W、高 H、短边 S）：
- * `x = 左边像素 / W`，`y = 上边像素 / H`，`size = 边长像素 / S`；`x`、`y` ∈ [0, 1)，`size` ∈ (0, 1]。
- */
-export interface AvatarCrop {
-  x: number;
-  y: number;
-  size: number;
-}
-
-/** `agent.profile.setAvatar` 参数：用户选择的原始图片（PNG / JPEG / WebP / GIF / BMP）的标准 base64；`crop` 缺省 = 居中最大正方形。 */
-export interface ProfileAvatarSetParams {
-  data: string;
-  crop?: AvatarCrop;
-}
-
-/** 已登录修改 / 设置密码：`currentPassword` 与 `code`（`sendPasswordCode` 发到绑定邮箱）二选一。 */
-export interface ChangePasswordParams {
-  /** 至少 8 位。 */
-  newPassword: string;
-  currentPassword?: string;
-  code?: string;
-}
-
-/** 未登录重置密码：`sendPasswordResetCode` 发到该邮箱的验证码 + 新密码。 */
-export interface ResetPasswordParams {
-  email: string;
-  code: string;
-  /** 至少 8 位。 */
-  newPassword: string;
-}
-
-// ── agent.gateway / device / preferences / power ──
+// ── agent.gateway / preferences / power ──
 
 export interface GatewayRevealTokenResult {
   /** 未配置为空串。 */
@@ -468,21 +360,8 @@ export interface GatewayPatchParams {
   regenerateUserToken?: boolean;
 }
 
-export interface DeviceRenameParams {
-  /** `CloudDevice.id`（不是 deviceId）。 */
-  id: string;
-  /** 1-64 字符。 */
-  name: string;
-}
-
-export interface DeviceIdParams {
-  id: string;
-}
-
 export interface PreferencesPatchParams {
   values: Record<string, JsonValue>;
-  /** 是否参与云同步，缺省 true；false 仅写本机偏好。 */
-  sync?: boolean;
 }
 
 /** `agent.preferences.patch` 结果：`revision` 为本次写入落定后的偏好版本。 */
@@ -502,92 +381,6 @@ export interface PowerArmParams {
 
 export interface PowerArmResult {
   armed: boolean;
-}
-
-// ── agent.remote ──
-
-export interface RemoteDispatchParams {
-  /** 目标设备 ID（`CloudDevice.deviceId`）。 */
-  toDevice: string;
-  url: string;
-  fileName?: string;
-  /** 省略 = 目标设备默认目录；给出时须为目标路径风格的绝对路径。 */
-  saveDir?: string;
-}
-
-export interface RemoteDispatchResult {
-  task: RemoteTaskDto;
-}
-
-export interface RemoteCommandParams {
-  taskId: string;
-  action: 'pause' | 'resume' | 'delete' | 'cancel';
-  /** 幂等键；省略时 agent 生成。 */
-  commandId?: string;
-  /** 仅 `delete`：目标设备同时删除已下载文件。 */
-  deleteFiles?: boolean;
-}
-
-/** `agent.remote.commandMany` 单次请求的任务数上限（镜像 `REMOTE_COMMAND_MANY_MAX`），客户端按此分块。 */
-export const REMOTE_COMMAND_MANY_MAX = 1000;
-
-export interface RemoteCommandManyParams {
-  taskIds: string[];
-  action: 'pause' | 'resume' | 'delete' | 'cancel';
-  /** 仅 `delete`：目标设备同时删除已下载文件。 */
-  deleteFiles?: boolean;
-}
-
-export interface RemoteCommandFailure {
-  taskId: string;
-  error: RpcErrorData;
-}
-
-/** `succeeded` 与 `failed` 互斥，合起来覆盖去重后的全部 id。 */
-export interface RemoteCommandManyResult {
-  succeeded: string[];
-  failed: RemoteCommandFailure[];
-}
-
-export interface SyncLocalOnlyParams {
-  keys: string[];
-  localOnly: boolean;
-  /** 恢复同步时以哪一侧为准；缺省 = 云端。 */
-  prefer?: SyncPrefer;
-}
-
-/** 重新加入同步时以哪一侧为准（`SyncLocalOnlyParams.prefer`）。 */
-export type SyncPrefer = 'cloud' | 'local';
-
-/** `agent.sync.setCollectionPolicy`：`collection` 是集合范围键（`rss.sources` 等）。 */
-export interface SyncCollectionPolicyParams {
-  collection: string;
-  policy: SyncCollectionPolicyDto;
-}
-
-/** `agent.sync.dismissPending`。 */
-export interface SyncPendingIdParams {
-  id: string;
-}
-
-/**
- * `agent.sync.acceptPending`：`values` = 补填的凭据字段；`action` 见 `SyncAcceptAction`
- * （`bulkDelete` 取 `follow` / `keep` / `restore`，RSS `credentials` 可取 `urlHasNoCredentials`）。
- */
-export interface SyncAcceptPendingParams {
-  id: string;
-  values?: Record<string, JsonValue>;
-  action?: SyncAcceptAction;
-}
-
-/** `agent.sync.overwriteCloud` / `restoreFromCloud`：`dryRun` 只返回变更清单。 */
-export interface SyncBulkParams {
-  dryRun: boolean;
-}
-
-/** `agent.sync.revert`。 */
-export interface SyncHistoryRevertParams {
-  id: string;
 }
 
 // ── agent.link ──
@@ -643,44 +436,6 @@ export interface LinkDispatchParams {
 
 export interface LinkDispatchResult {
   taskId: string;
-}
-
-// ── agent.plan / order / referral ──
-
-export interface OrderCreateParams {
-  planCode: string;
-  deviceId?: string;
-  referralCode?: string;
-}
-
-export interface OrderGetParams {
-  orderNo: string;
-}
-
-export interface PageParams {
-  /** 从 1 开始，缺省 1。 */
-  page?: number;
-  /** 1..=100，缺省 20。 */
-  pageSize?: number;
-}
-
-export interface ReferralListRecordsParams extends PageParams {
-  /** 按买家昵称/邮箱子串过滤。 */
-  search?: string;
-}
-
-export interface ReferralCreateCodeParams {
-  /** 空 / 省略 = 服务端随机生成 8 位。 */
-  code?: string;
-}
-
-export interface ReferralDeleteCodeParams {
-  id: string;
-}
-
-export interface ReferralValidateParams {
-  code: string;
-  planCode: string;
 }
 
 // ── agent.capture ──

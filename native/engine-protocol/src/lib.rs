@@ -924,7 +924,7 @@ mod tests {
         }
     }
 
-    /// 云同步只认 manifest 的 `sync` 与控件类型：`password` / `folder` 恒不同步，
+    /// 插件设置只认 manifest 的 `sync` 与控件类型：`password` / `folder` 恒不同步，
     /// 作者可对其余控件声明 `"sync": false`，缺省为同步。
     #[cfg(feature = "plugins")]
     #[test]
