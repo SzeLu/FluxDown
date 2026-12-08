@@ -11,7 +11,7 @@ use fluxdown_ui_components::{
     tooltip_view,
 };
 use fluxdown_ui_i18n::Translator;
-use fluxdown_ui_theme::active_theme;
+use fluxdown_ui_theme::{Pane, active_theme};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString, Stateful,
@@ -1031,7 +1031,7 @@ impl RssView {
         let theme = active_theme(cx);
         let spacing = theme.tokens().spacing;
         let caption = theme.extended().caption;
-        let chrome = theme.extended().colors.chrome;
+        let chrome = theme.pane(Pane::Chrome);
         let tertiary = theme.extended().colors.text_tertiary;
         let stale = self.controller.stale;
         v_flex()
@@ -1156,6 +1156,7 @@ impl Render for RssView {
         let control_height = theme.density().control;
         let search_width = theme.text_extent(SEARCH_WIDTH);
         let colors = tokens.colors;
+        let surface = theme.pane(Pane::Surface);
         let xs = tokens.typography.xs;
         let stale = self.controller.stale;
         let source = self
@@ -1192,7 +1193,7 @@ impl Render for RssView {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .bg(colors.surface)
+            .bg(surface)
             .when_some(self.last_error.clone(), |page, error| {
                 page.child(
                     div()

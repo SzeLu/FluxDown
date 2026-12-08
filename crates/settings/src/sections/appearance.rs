@@ -1,4 +1,5 @@
-//! 外观：语言、明暗模式、主题（内置 + 已导入，含导入 / 导出 / 删除）、强调色、界面缩放、字体与字体大小。
+//! 外观：语言、明暗模式、主题（内置 + 已导入，含导入 / 导出 / 删除）、强调色、界面缩放、字体与字体大小，
+//! 以及主窗口背景（透明度、系统模糊、背景图片，见 [`super::backdrop`]）。
 //!
 //! 控件只写偏好（走 `agent.preferences.patch`），不直接改主题 / 语言：app 观察设置存储的偏好
 //! 视图（含未回执的本地编辑），经 `fluxdown_ui_theme::apply_appearance_preferences` 与语言切换
@@ -55,7 +56,7 @@ const THEME_PREVIEW_SIDEBAR_WIDTH: f32 = 28.;
 const THEME_PREVIEW_BAR_HEIGHT: f32 = 3.;
 const COLOR_DOT_SIZE: f32 = 28.;
 
-pub(crate) fn page(ctx: &SectionContext, _cx: &mut App) -> SettingsPage {
+pub(crate) fn page(ctx: &SectionContext, cx: &mut App) -> SettingsPage {
     SettingsPage::new(
         "appearance",
         ctx.t("settingsCatAppearance"),
@@ -107,6 +108,7 @@ pub(crate) fn page(ctx: &SectionContext, _cx: &mut App) -> SettingsPage {
             .row(ctx.item("fontWeight", Some("fontWeightDesc"), font_weight_field(ctx)))
             .row(ctx.item("fontSize", Some("fontSizeDesc"), font_size_field(ctx)))
             .row(super::app_icon::item(ctx)),
+        super::backdrop::section(ctx, cx),
     ])
 }
 
@@ -394,7 +396,7 @@ fn theme_card(
         } else {
             colors.border
         })
-        .bg(colors.surface)
+        .bg(gpui::transparent_black())
         .when(!disabled, |this| {
             this.cursor_pointer()
                 .when(!selected, |this| {

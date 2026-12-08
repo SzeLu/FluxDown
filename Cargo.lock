@@ -3757,6 +3757,7 @@ dependencies = [
  "fluxdown_ui_i18n",
  "fluxdown_ui_icon_pack",
  "fluxdown_ui_theme",
+ "gpui-base",
  "gpui-component",
  "gpui-fast",
  "regex",
@@ -3792,6 +3793,7 @@ name = "fluxdown_ui_icon_pack"
 version = "0.1.0"
 dependencies = [
  "fluxdown_protocol",
+ "fluxdown_ui_theme",
  "gpui-fast",
  "serde_json",
 ]
@@ -7010,7 +7012,7 @@ dependencies = [
 [[package]]
 name = "librqbit"
 version = "9.1.0"
-source = "git+https://github.com/zerx-lab/rqbit?rev=abcae61832c22e089a8ad5037843215f6422ae72#abcae61832c22e089a8ad5037843215f6422ae72"
+source = "git+https://github.com/zerx-lab/rqbit?rev=7910c1453bd6627553a0924337bfcdb19fc2922a#7910c1453bd6627553a0924337bfcdb19fc2922a"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -7074,7 +7076,7 @@ dependencies = [
 [[package]]
 name = "librqbit-bencode"
 version = "9.1.0"
-source = "git+https://github.com/zerx-lab/rqbit?rev=abcae61832c22e089a8ad5037843215f6422ae72#abcae61832c22e089a8ad5037843215f6422ae72"
+source = "git+https://github.com/zerx-lab/rqbit?rev=7910c1453bd6627553a0924337bfcdb19fc2922a#7910c1453bd6627553a0924337bfcdb19fc2922a"
 dependencies = [
  "anyhow",
  "arrayvec",
@@ -7090,7 +7092,7 @@ dependencies = [
 [[package]]
 name = "librqbit-buffers"
 version = "9.1.0"
-source = "git+https://github.com/zerx-lab/rqbit?rev=abcae61832c22e089a8ad5037843215f6422ae72#abcae61832c22e089a8ad5037843215f6422ae72"
+source = "git+https://github.com/zerx-lab/rqbit?rev=7910c1453bd6627553a0924337bfcdb19fc2922a#7910c1453bd6627553a0924337bfcdb19fc2922a"
 dependencies = [
  "bytes",
  "librqbit-clone-to-owned",
@@ -7101,7 +7103,7 @@ dependencies = [
 [[package]]
 name = "librqbit-clone-to-owned"
 version = "9.1.0"
-source = "git+https://github.com/zerx-lab/rqbit?rev=abcae61832c22e089a8ad5037843215f6422ae72#abcae61832c22e089a8ad5037843215f6422ae72"
+source = "git+https://github.com/zerx-lab/rqbit?rev=7910c1453bd6627553a0924337bfcdb19fc2922a#7910c1453bd6627553a0924337bfcdb19fc2922a"
 dependencies = [
  "bytes",
 ]
@@ -7109,7 +7111,7 @@ dependencies = [
 [[package]]
 name = "librqbit-core"
 version = "9.1.0"
-source = "git+https://github.com/zerx-lab/rqbit?rev=abcae61832c22e089a8ad5037843215f6422ae72#abcae61832c22e089a8ad5037843215f6422ae72"
+source = "git+https://github.com/zerx-lab/rqbit?rev=7910c1453bd6627553a0924337bfcdb19fc2922a#7910c1453bd6627553a0924337bfcdb19fc2922a"
 dependencies = [
  "anyhow",
  "bytes",
@@ -7139,7 +7141,7 @@ dependencies = [
 [[package]]
 name = "librqbit-dht"
 version = "9.1.0"
-source = "git+https://github.com/zerx-lab/rqbit?rev=abcae61832c22e089a8ad5037843215f6422ae72#abcae61832c22e089a8ad5037843215f6422ae72"
+source = "git+https://github.com/zerx-lab/rqbit?rev=7910c1453bd6627553a0924337bfcdb19fc2922a#7910c1453bd6627553a0924337bfcdb19fc2922a"
 dependencies = [
  "anyhow",
  "backon",
@@ -7186,7 +7188,7 @@ dependencies = [
 [[package]]
 name = "librqbit-lsd"
 version = "9.1.0"
-source = "git+https://github.com/zerx-lab/rqbit?rev=abcae61832c22e089a8ad5037843215f6422ae72#abcae61832c22e089a8ad5037843215f6422ae72"
+source = "git+https://github.com/zerx-lab/rqbit?rev=7910c1453bd6627553a0924337bfcdb19fc2922a#7910c1453bd6627553a0924337bfcdb19fc2922a"
 dependencies = [
  "anyhow",
  "atoi 3.1.1",
@@ -7205,7 +7207,7 @@ dependencies = [
 [[package]]
 name = "librqbit-peer-protocol"
 version = "9.1.0"
-source = "git+https://github.com/zerx-lab/rqbit?rev=abcae61832c22e089a8ad5037843215f6422ae72#abcae61832c22e089a8ad5037843215f6422ae72"
+source = "git+https://github.com/zerx-lab/rqbit?rev=7910c1453bd6627553a0924337bfcdb19fc2922a#7910c1453bd6627553a0924337bfcdb19fc2922a"
 dependencies = [
  "anyhow",
  "bitvec",
@@ -7225,7 +7227,7 @@ dependencies = [
 [[package]]
 name = "librqbit-sha1-wrapper"
 version = "9.1.0"
-source = "git+https://github.com/zerx-lab/rqbit?rev=abcae61832c22e089a8ad5037843215f6422ae72#abcae61832c22e089a8ad5037843215f6422ae72"
+source = "git+https://github.com/zerx-lab/rqbit?rev=7910c1453bd6627553a0924337bfcdb19fc2922a#7910c1453bd6627553a0924337bfcdb19fc2922a"
 dependencies = [
  "assert_cfg",
  "aws-lc-rs",
@@ -7235,7 +7237,7 @@ dependencies = [
 [[package]]
 name = "librqbit-tracker-comms"
 version = "9.1.0"
-source = "git+https://github.com/zerx-lab/rqbit?rev=abcae61832c22e089a8ad5037843215f6422ae72#abcae61832c22e089a8ad5037843215f6422ae72"
+source = "git+https://github.com/zerx-lab/rqbit?rev=7910c1453bd6627553a0924337bfcdb19fc2922a#7910c1453bd6627553a0924337bfcdb19fc2922a"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -7264,7 +7266,7 @@ dependencies = [
 [[package]]
 name = "librqbit-upnp"
 version = "9.1.0"
-source = "git+https://github.com/zerx-lab/rqbit?rev=abcae61832c22e089a8ad5037843215f6422ae72#abcae61832c22e089a8ad5037843215f6422ae72"
+source = "git+https://github.com/zerx-lab/rqbit?rev=7910c1453bd6627553a0924337bfcdb19fc2922a#7910c1453bd6627553a0924337bfcdb19fc2922a"
 dependencies = [
  "anyhow",
  "bstr",

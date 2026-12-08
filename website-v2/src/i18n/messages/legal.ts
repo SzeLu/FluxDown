@@ -9,6 +9,9 @@ import { defineMessages } from "../define";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
+/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
+const BILLING_EMAIL = "1603852@qq.com";
+const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 export const legal = defineMessages("legal", {
   en: {
     index: "On this page",

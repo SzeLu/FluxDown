@@ -69,7 +69,9 @@
 - **并发限额只能在拒绝与已验证响应同在时学习**：较早的并发拒绝加上较晚的孤立 429，只能为当前任务安排退避，不能在任务完成时把已学上限覆写为 1。孤立 429 恢复后可继续爬坡；只有走过 Range 且无可保留进度时，耗尽 429 退避才补发裸 GET → `native/engine/src/segment_coordinator.rs::run_coordinated_download`，回归 `realtest::automatic_connection_recovery_*`。
 
 - **Windows 回环端口拒绝可能晚于 Auto 换路的错峰计时**：本机实测关闭的端口约 2 秒后才给 `ConnectionRefused`，1 秒错峰先放出备选，此时胜出标签为 `proxy:sampled:system`、尚未报错的直连仍是备选；「拒绝后立即接管」的回归在 Windows 上跳过，错峰接管由 `silent_direct_yields_to_proxy_after_stagger_and_stays_alternate` 覆盖 → `native/engine/src/auto_probe.rs::refused_direct_is_taken_over_by_proxy_without_waiting`。
-- **Auto 代理竞速测试须在计时前用生产路径构建直连客户端**：`nextest` 每个用例独立进程；若直连夹具绕过引擎的共享 TLS 配置，第一次构建备选客户端会把读取系统根证书的耗时计入错峰断言 → `native/engine/src/auto_probe.rs::tests::race_params`。
+- **Auto 代理竞速测试须在计时前完成生产起飞准备**：`nextest` 每个用例独立进程；夹具用生产路径构建直连客户端并读取路由先验，避免把首次读取系统根证书、同步探测系统代理的耗时计入错峰断言 → `native/engine/src/auto_probe.rs::tests::race_params`。
+- **线路测速不要只给起始 URL 算一次站点 UA**：`net_probe.rs::measure_routes_future` 把规则快照交给共享 `RequestSpec` 逐跳匹配；活动任务沿用当前下载代的快照，无活动任务读当前主机规则，显式 UA 仍优先。
+- **窗口半透明时对话框 / 抽屉面板不得半透明**：GPUI 无窗口内背景模糊，系统模糊只作用于窗口后方，半透明对话框会透出下层页面文字。gpui-component 的 Dialog / Sheet 读 `tokens.background`，保持不透明内容面色；输入框等读 legacy `background`，可随窗口不透明度 → `crates/theme/src/manager.rs::project_onto_kit`。
 - **SQLite 测试 URL 不得把 Windows 盘符放在 `sqlite://` 的主机位**：`sqlite://C:\...` 经 SQLx Any 的 URL 解析会把 `C` 当主机、丢掉盘符冒号，打开错误的相对路径（SQLite 14）；文件型测试库一律用 `db::sqlite_url` 生成 URL → 各下载器测试的文件库夹具。
 - **Windows 上测试删目录前，先关掉所有持有文件的对象**：只 `drop` 不够——BT 会话要 `shutdown`、SQLx 池要 `close`，在途 runtime 与常驻连接都可能还占着文件（`Os { code: 32 }`）；不需要跨重启持久化的测试直接用内存库 → `bt_downloader.rs` 的选择夹具、`tests/engine/bt_guard/e2e.rs::a_failed_startup_load_is_retried_when_the_next_bt_session_starts`、`tests/engine/hls_live_recording.rs::setup`。
 - **BT 文件选择期间暂停会与句柄摘除竞争**：取消选择询问会删掉会话句柄；管理器已取消 worker 后再调用 `session.pause`，句柄可能恰好消失并报错。此时仍须写入暂停态、保留匹配 `TaskDone` 的收尾屏障，否则数据库停在准备态 5 且永远没有暂停帧。测试须核对暂停前后落库状态与目标帧 → `native/engine/src/download_manager.rs::{pause_task_inner,pause_during_unanswered_bt_file_selection_finishes_task}`。
