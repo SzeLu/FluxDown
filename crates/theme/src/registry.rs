@@ -585,7 +585,7 @@ pub static TOKENS: &[TokenSpec] = &[
     translucency("translucency.background", 0.4),
     // 标题栏、活动栏、状态栏与侧栏。
     translucency("translucency.chrome", 0.25),
-    // 内容面（任务列表、RSS 列表、推送页、各辅助窗口内容）。
+    // 内容面（任务列表、推送页、各辅助窗口内容）。
     translucency("translucency.surface", 0.55),
 ];
 

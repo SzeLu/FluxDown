@@ -99,7 +99,7 @@ export default {
     {
       id: "fluxdownd",
       role: "ダウンロードコア",
-      desc: "エンジンとデータベースを担い、タスク、キュー、スケジュール、RSS、プラグイン、Webhookを管理します。",
+ desc: "エンジンとデータベースを担い、タスク、キュー、スケジュールプラグイン、Webhookを管理します。",
     },
   ],
   archAfter:

@@ -99,7 +99,7 @@ export default {
     {
       id: "fluxdownd",
       role: "İndirme çekirdeği",
-      desc: "Motoru ve veritabanını yönetir: görevler, kuyruklar, zamanlamalar, RSS, eklentiler ve webwebhook'ler.",
+ desc: "Motoru ve veritabanını yönetir: görevler, kuyruklar, zamanlamalar eklentiler ve webwebhook'ler.",
     },
   ],
   archAfter:

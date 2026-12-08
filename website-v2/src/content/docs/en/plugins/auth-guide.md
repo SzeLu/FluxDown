@@ -435,7 +435,6 @@ Rules that surprise people:
 2. **`ctx.authRef` follows the task URL.** In `resolve`, `ctx.authRef` is the default reference for the *task URL's* site, not for the API host you call. Use it with requests to that same site, or leave `authRef` out and let the host derive it per request.
 3. **No cross-origin redirects.** When credentials were attached, a redirect to a different scheme, host or port is **not followed**: you receive the 3xx response itself (with its `location` header). Follow it yourself if you accept sending no credentials, or fix the URL (for instance `http` → `https`).
 4. **Explicit headers win.** An existing `Cookie` or `Authorization` header on the request is never overwritten by the credential's cookies or token.
-5. **Hooks and subscriptions** can use credentials the same way: `flux.auth` and the injection also work in hooks and `subscribe` when the permission is declared, but there is no `ctx.authRef` there — rely on the implicit default.
 
 ## What the host does for you
 

@@ -779,12 +779,6 @@ async fn initial_snapshot(
                 .unwrap_or(0),
             values: crate::config::public_config_values(config),
         },
-        rss_sources: db
-            .load_all_rss_sources()
-            .await?
-            .into_iter()
-            .map(fluxdown_engine_protocol::rss_source_info_to_dto)
-            .collect(),
         ..DaemonSnapshot::default()
     })
 }
@@ -1128,7 +1122,6 @@ pub fn runtime_capabilities(engine_initialized: bool) -> Vec<String> {
         fluxdown_protocol::method::CAPABILITY_DAEMON_QUEUES.to_owned(),
         fluxdown_protocol::method::CAPABILITY_DAEMON_GROUPS.to_owned(),
         fluxdown_protocol::method::CAPABILITY_DAEMON_CONFIG.to_owned(),
-        fluxdown_protocol::method::CAPABILITY_DAEMON_RSS.to_owned(),
         fluxdown_protocol::method::CAPABILITY_DAEMON_WEBHOOKS.to_owned(),
         fluxdown_protocol::method::CAPABILITY_DAEMON_SELECTIONS.to_owned(),
         fluxdown_protocol::method::CAPABILITY_DAEMON_FILES.to_owned(),

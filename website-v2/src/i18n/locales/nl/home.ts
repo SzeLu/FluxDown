@@ -79,7 +79,6 @@ export default {
     layers: [
       { id: "fluxdown-desktop", role: "Interface", life: "Op aanvraag", desc: "GPU-gerenderde vensters. Opent direct, sluit zich af wanneer je het sluit." },
       { id: "fluxdown-agent", role: "Gateway", life: "Resident", desc: "Systeemvak, browseropname, klembord, account, cloudsynchronisatie, taken tussen apparaten en de lokale API." },
-      { id: "fluxdownd", role: "Daemon", life: "Resident", desc: "Beheert taken, wachtrijen, schema's, RSS, plugins en webhooks." },
       { id: "fluxdown_engine", role: "Engine", life: "In-process", desc: "Asynchrone Rust-kern: protocollen, segmentatie, SQLite- of PostgreSQL-persistentie." },
     ],
     links: ["lokale RPC", "lokale RPC", "lopende engine-oproepen"],
@@ -144,7 +143,6 @@ export default {
     items: [
       { k: "Plug-ins", v: "Resolvers zetten pagina's om in directe links; hooks reageren wanneer taken starten, voltooid worden of mislukken. Afgeschermd JS met gedeclareerde rechten." },
       { k: "Beheerde componenten", v: "ffmpeg en yt-dlp worden op verzoek geïnstalleerd en in een sandbox aangeroepen — geen gedoe met het PATH." },
-      { k: "RSS-automatisering", v: "Abonneer je op feeds, filter met regels en download nieuwe items zonder toezicht." },
       { k: "Wachtrijen en schema's", v: "Benoemde wachtrijen met een eigen volgorde en dagelijkse start-/stopschema's." },
       { k: "Webhooks", v: "Stuur taakevenementen naar elke endpoint, gefilterd op wachtrij en evenementstype." },
       { k: "Thema's", v: "Zeven ingebouwde thema's en accentkleuren. Ontwerp je eigen thema in de online themabuilder of kies er een uit de markt, en wissel bestandspictogrammenpakketten." },

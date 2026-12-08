@@ -156,7 +156,6 @@ Strict mode (always on in the CLI) is stricter than the app in two ways, which t
 
 ## Entry-point helpers
 
-The engine reads fixed globals after evaluating a script: `resolve`, `onStart` / `onError` / `onDone` / `onMetaProbed` / `onCancel`, `authenticate`, `subscribe`, `intercept` and `archive`. The helpers in `fluxdown-plugin-sdk/runtime` assign your functions to those globals (with `Reflect.set(globalThis, …)`), so each entry file can be an ordinary module. Each helper returns the function(s) you passed.
 
 | Helper | Installs | Manifest field that makes the engine call it |
 |---|---|---|
@@ -183,7 +182,6 @@ defineHooks({
 
 Notes:
 
-- Only call helpers at the top level of the script, and nothing else there should touch `flux` (install-time checks evaluate resolver, hooks, auth and subscription scripts in a bare context). A plugin has at most one resolver and one subscription provider; calling a helper twice simply overwrites the global.
 - `defineMain` is the typed way to register in the resident `main` script, as the generated template does. `ui`, `commands`, `rpc`, `events`, `timers` and `tasks` exist only in `main`, so the global `flux` type (shared by all entry scripts) does not declare them; `MainFlux` does (`tasks` is optional: it needs the `tasks` permission). Without `defineMain` you would have to cast the global to `MainFlux` yourself.
 - Import runtime values from `fluxdown-plugin-sdk/runtime`, and only **types** from the package root (`import type { ViewEvent } from "fluxdown-plugin-sdk"`, which is erased at build time). The root module also re-exports the manifest validator and the runtime helpers; keeping value imports on the dedicated sub-paths keeps your bundles small and predictable.
 

@@ -164,11 +164,6 @@ export default {
       fd: "Apagar (retraso opcional)",
       gd: "Apagar, reiniciar, hibernar o abrir un archivo",
     },
-    rss: {
-      label: "Descarga automática de RSS",
-      fd: "Filtros incluir/excluir/regex, eliminación de episodios duplicados, sin intervención",
-      gd: "No disponible",
-    },
     category: {
       label: "Categorías de descarga",
       fd: "Ruta por tipo, extensión, comodín de URL o regex",

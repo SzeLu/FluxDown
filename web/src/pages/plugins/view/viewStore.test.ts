@@ -28,10 +28,10 @@ describe('plugin view effects', () => {
     onPluginViewEventForTest(
       daemonFrame({
         type: 'pluginViewFrame',
-        data: { session: 's1', seq: 3, ops: [], effects: [{ kind: 'navigate', target: 'rss' }, { kind: 'future' }] },
+        data: { session: 's1', seq: 3, ops: [], effects: [{ kind: 'navigate', target: 'webhooks' }, { kind: 'future' }] },
       }),
     )
-    expect(targets).toEqual(['rss'])
+    expect(targets).toEqual(['webhooks'])
     expect(session.getState().tree).toBe(before)
     // seq 未被改动：下一帧 seq 4 仍按 last+1 应用。
     onPluginViewEventForTest(
@@ -46,11 +46,11 @@ describe('plugin view effects', () => {
 
   test('unknown session or missing navigator is ignored', () => {
     onPluginViewEventForTest(
-      daemonFrame({ type: 'pluginViewFrame', data: { session: 'nope', seq: 1, ops: [], effects: [{ kind: 'navigate', target: 'rss' }] } }),
+      daemonFrame({ type: 'pluginViewFrame', data: { session: 'nope', seq: 1, ops: [], effects: [{ kind: 'navigate', target: 'webhooks' }] } }),
     )
     const session = readySession('s2')
     onPluginViewEventForTest(
-      daemonFrame({ type: 'pluginViewFrame', data: { session: 's2', seq: 3, ops: [], effects: [{ kind: 'navigate', target: 'rss' }] } }),
+      daemonFrame({ type: 'pluginViewFrame', data: { session: 's2', seq: 3, ops: [], effects: [{ kind: 'navigate', target: 'webhooks' }] } }),
     )
     expect(session.getState().phase).toBe('ready')
     session.dispose()

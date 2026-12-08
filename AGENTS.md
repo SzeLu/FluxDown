@@ -104,7 +104,7 @@ cd fluxDown && npm run dev            # 扩展（Chrome）；dev:firefox / build
 - `fluxdown_engine`：零 UI / FFI / axum 依赖，只经 `EventSink` / `HostSelection` 与宿主解耦。
 - `fluxdown_api`：只依赖 protocol DTO 与 `&dyn ApiHost`，零引擎依赖。
 - `fluxdown_protocol`：唯一传输无关 wire 层，只依赖序列化 / 纯类型。`fluxdown_engine_protocol`：引擎模型 ↔ protocol DTO 的无状态无损转换，API / agent / UI 不依赖它。
-- `fluxdown_daemon`：独占 engine / 下载 DB，拥有任务、队列、组、下载设置、RSS、插件、Webhook 与选择。`fluxdown_agent`：UI Gateway 与 FluxCloud owner（Token、设备身份、同步、远程任务、捕获、兼容 API），只经 protocol RPC 调 daemon。
+- `fluxdown_daemon`：独占 engine / 下载 DB，拥有任务、队列、组、下载设置、插件、Webhook 与选择。`fluxdown_agent`：UI Gateway 与 FluxCloud owner（Token、设备身份、同步、远程任务、捕获、兼容 API），只经 protocol RPC 调 daemon。
 - `fluxdown_link`：局域网直连 L1 协议，零引擎 / DB / UI 依赖。`fluxdown_logfile`：desktop 与 agent 共用诊断日志，零第三方依赖。
 - `crates/*`（GPUI）：`app` 是唯一 composition root，capability 只依赖本地端口与 protocol DTO（`rule://gpui-crate-architecture`）。
 - **feature 门控**：`plugins` / `components` 默认关（desktop / server 开，CLI 关），关闭时下载主链路零行为变化（no-op `PluginManager`）。`bt` / `ed2k` 默认开。共享 crate 不再有 Android / iOS 专属 `cfg` 分支；仅保留非桌面平台的通用兜底实现。
@@ -120,17 +120,17 @@ cd fluxDown && npm run dev            # 扩展（Chrome）；dev:firefox / build
 - 每个 console 子进程 spawn 都包 `proc::no_console_window`（Windows 闪黑窗）。
 - **anyhow 错误一律 `{e:#}`**：`{e}` 吞掉根因（BT `dht.json` 撞 Windows 端口排除区间致全部 BT 任务失败就是这么被吞的）。
 - **BT 判定只认 `magnet:` 与 `torrent-file://` 哨兵**；HTTP `.torrent` 直链会下回种子文件，要真下载须抓字节后以 `NewTaskSpec::torrent_file_bytes` 建任务。「复制链接」类 UI 读 `origin_url`，空则回退 `url`。
-- **RSS 无人值守**：任何「需要用户点一下才能继续」都是 bug。建任务即全选 + `unattended=1`；引擎自发建任务也须由宿主发布完整任务事实；手动「重新下载」对任何状态放行。
+- **无人值守入口**：任何「需要用户点一下才能继续」都是 bug。建任务即全选 + `unattended=1`；引擎自发建任务也须由宿主发布完整任务事实；手动「重新下载」对任何状态放行。
 - **一个 data_dir 只有一个引擎写入者**：`Db::open_exclusive` / `connect_exclusive` 持 `<data_dir>/engine.lock`（PG 另加 advisory lock），第二个打开者得 `DbError::WriterLeaseHeld`；CLI `--local` 报「App 正在运行」退出；`fluxdown_nmh` 冷启动只拉 `fluxdown-agent`，不得回退旧 Flutter 可执行。
 - **本机端口默认宽松、显式严格**：默认端口（agent 17800 / daemon 17801）不可用时回退系统分配并原子发布端点文件，读取方每次连接前重读；显式地址绑定失败即启动失败。新客户端不得写死端口，本机连接与握手必须有超时。
 - **远程控制凭据**：远端 `/rpc` 只认 `agent.token`、访问密钥、配对且用户批准控制（`grantsControl`）的设备凭据；任何凭据失效必须断开已建立会话，新凭据种类同样接入重新校验。
-- **空闲静默（NAS 硬盘休眠）**：无活动任务 / 做种 / 到期 RSS / 客户端请求时，daemon / agent 不得周期性读写 save_dir 或 data_dir；新周期任务须事件驱动、受空闲门控，或长周期且仅内容变化时写。
+- **空闲静默（NAS 硬盘休眠）**：无活动任务 / 做种 / 客户端请求时，daemon / agent 不得周期性读写 save_dir 或 data_dir；新周期任务须事件驱动、受空闲门控，或长周期且仅内容变化时写。
 - **宿主自身下载只走统一出口**（更新、受管组件、插件包、规则包、tracker / server.met 订阅等）：daemon / engine 用 `fluxdown_engine::egress`，agent 经 `daemon.egress.plan` + `native/agent/src/egress.rs`，禁止裸 `reqwest::Client::builder()`；仅有独立来源哈希 / 签名的载荷可交插件改写，失败回退原地址。
 - 引擎学习 / 遥测类 config 键（`cdn_node_health`、`auto_route_health`、`cdn_pending_reports`、`domain_conn_caps`）UI 不读写。
 - **遥测只有两条匿名部署事件**（`app_installed` 一次 + `app_active` 每日，`analytics_enabled` 门控），绝不采集下载 / 任务信息，不新增其他遥测点。**例外一：BT 防吸血证据**（用户 2026-10-31 决定，客户端上报已随云账号移除）：agent 不再上报证据或拉取云名单，只保留本机检测与规则执行；私有种子不检测。**例外二：CDN 加速网络**（用户 2026-11-30 决定，上报已随云账号移除）：agent 只从公开端点拉取 `/api/v1/cdn/config` 节点提示（免登录），不再向云端上报任何样本；引擎侧历史采样管道待后续清理。`TaskNotice` 只由 agent 消费，用于本机通知与提示音。
 - **插件页面脚本只经浏览器 `userScripts` API 执行**：扩展任何位置禁止 `eval` / `new Function` / 远程或拼接的 `<script>`；每个插件首次启用须用户在选项页显式确认；扩展不保存脚本源码副本；`fluxdown` 桥能力窄且固定。
 - 以上各条的落点、阻碍项与背景见 `hosts-and-api.md`（端口 / 凭据 / 空闲静默）、`ops.md`（发布与仓库自动化）、`engine.md`（egress / naming / 做种）、`clients.md`（userScripts）、`pitfalls.md`。
-- 命名歧义：`tracker_subscription.rs` / `ed2k/server_subscription.rs` 是 tracker / `server.met` 订阅，与 `rss/` 无关；官网 `api/webhooks/github` 是 GitHub 接收器，与 `engine/src/webhook.rs` 无关。
+- 命名歧义：`tracker_subscription.rs` / `ed2k/server_subscription.rs` 是 tracker / `server.met` 订阅，与本 fork 已移除的 RSS 订阅无关；官网 `api/webhooks/github` 是 GitHub 接收器，与 `engine/src/webhook.rs` 无关。
 
 ---
 
@@ -143,7 +143,7 @@ cd fluxDown && npm run dev            # 扩展（Chrome）；dev:firefox / build
 |`rule://mirror-wire-protocol`|帧判定 `judge_frame` / 合帧、队列增量、任务表分页载入、protocol DTO / 方法 / 事件 ↔ agent、GPUI、`web/src/lib/rpc`|
 |`rule://mirror-downloads`|下载页纯模型（新建解析 / aria2c / 菜单事实 / 远程命令 / 做种 / 排序 / 任务组 / 剧集名称 / 来源构成 / 设备 / 重扫节流 / 历史与限速记忆 / 任务信息导出）↔ Web|
 |`rule://mirror-category-route`|分类目录路由、新建下载分类选择器、一键分类目录名推导（四端）|
-|`rule://mirror-engine-logic`|RSS 过滤、Content-Disposition / 字符集、Webhook 事件与端点、线程数风险档、代理直连名单归一化（engine ↔ agent）、站点代理规则与路由标签、站点 User-Agent 规则（engine ↔ 四端）、防吸血名字规则宽松解析（engine ↔ GPUI / Web / FluxCloud）|
+|`rule://mirror-engine-logic`|Content-Disposition / 字符集、Webhook 事件与端点、线程数风险档、代理直连名单归一化（engine ↔ agent）、站点代理规则与路由标签、站点 User-Agent 规则（engine ↔ 四端）、防吸血名字规则宽松解析（engine ↔ GPUI / Web / FluxCloud）|
 |`rule://mirror-theme-shell`|主题 token 注册表、文件图标包、chrome 布局|
 |`rule://mirror-settings-account`|访问密钥策略（含 LuCI）、开机自启、应用更新 / 更新说明|
 |`rule://mirror-plugins`|插件 manifest、视图协议、贡献点授权、市场排序、嗅探规则层、页面脚本、扩展规则（含 FluxCloud 云端检查器）|
@@ -156,7 +156,7 @@ cd fluxDown && npm run dev            # 扩展（Chrome）；dev:firefox / build
 - 授权门槛、分支模型、tag 规则是粘性红线，见 `.omp/RULES.md`（每次请求都在）；`guard.ts` 在执行前硬拦截。
 - 本仓库不运行 GitHub Actions（fork 已移除全部工作流）：提交前在本地串行跑 `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、按 crate 分组测试、`python3 scripts/lint-changed.py`，以及 Web / 官网 / 扩展构建。
 - 发布 = 组件变更检测 + 统一 release；稳定版先做 `rehearsal` 演练，推 tag 时晋升同一提交的演练产物（不重新编译）。细节见 `.omp/knowledge/ops.md` 与 `release` skill。
-- 上游同步：`upstream` = `zerx-lab/FluxDown`。合并上游时**账户相关改动一律不回并**（云账号 / 配置同步 / 云设备与远程任务 / AI 助手 / 云端推送 / 套餐与推介 / 私有插件商店与收藏 / 客户端主题市场 / 会员令牌 / CDN 上报 / 防吸血证据上报），冲突以本 fork 删除为准；其余核心下载与公共能力正常合并。细则见 `.omp/RULES.md` 与 `.omp/knowledge/ops.md`「上游同步」。
+- 上游同步：`upstream` = `zerx-lab/FluxDown`。合并上游时**账户相关改动一律不回并**（云账号 / 配置同步 / 云设备与远程任务 / AI 助手 / 云端推送 / 套餐与推介 / 私有插件商店与收藏 / 客户端主题市场 / 会员令牌 / CDN 上报 / 防吸血证据上报）；**RSS 订阅相关改动同样一律不回并**（用户 2026-12-08 决定：引擎 `rss/` 与 subscription provider、插件订阅入口、daemon/API/agent 接线、GPUI `crates/rss`、Web `pages/rss`、CLI `rss`、i18n 键、OpenAPI schema、DB 表与文档条目）。冲突以本 fork 删除为准；其余核心下载与公共能力正常合并。细则见 `.omp/RULES.md` 与 `.omp/knowledge/ops.md`「上游同步」。
 
 ---
 

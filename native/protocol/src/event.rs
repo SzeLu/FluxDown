@@ -9,8 +9,8 @@ use crate::agent::{
 };
 use crate::daemon::{
     ComponentStatusDto, DaemonConfigSnapshot, DaemonRuntimeStatsDto, GroupDto, LinkDeviceInfo,
-    PluginDto, QueueDto, QueueOrderEntryDto, QueuePositionDto, RssSourceDto, SelectionRequestDto,
-    TaskDto, WebhookDeliveryDto, WsServerMsg,
+    PluginDto, QueueDto, QueueOrderEntryDto, QueuePositionDto, SelectionRequestDto, TaskDto,
+    WebhookDeliveryDto, WsServerMsg,
 };
 
 /// daemon 的完整物化投影。
@@ -39,8 +39,6 @@ pub struct DaemonSnapshot {
     pub queue_positions: Vec<QueuePositionDto>,
     pub groups: Vec<GroupDto>,
     pub config: DaemonConfigSnapshot,
-    pub rss_sources: Vec<RssSourceDto>,
-    pub rss_item_revisions: BTreeMap<String, u64>,
     pub plugins: Vec<PluginDto>,
     pub components: Vec<ComponentStatusDto>,
     pub webhook_deliveries: Vec<WebhookDeliveryDto>,
@@ -220,8 +218,6 @@ impl DaemonSnapshot {
             queue_positions: Vec::new(),
             groups: self.groups.clone(),
             config: self.config.clone(),
-            rss_sources: self.rss_sources.clone(),
-            rss_item_revisions: self.rss_item_revisions.clone(),
             plugins: self.plugins.clone(),
             components: self.components.clone(),
             webhook_deliveries: self.webhook_deliveries.clone(),
@@ -451,10 +447,6 @@ pub enum DaemonEvent {
     QueuesChanged(Vec<QueueDto>),
     GroupsChanged(Vec<GroupDto>),
     ConfigChanged(DaemonConfigSnapshot),
-    RssChanged {
-        source_id: String,
-        item_revision: u64,
-    },
     PluginsChanged(Vec<PluginDto>),
     ComponentsChanged(Vec<ComponentStatusDto>),
     /// 投递日志增量：按 `deliveryId` 合并进 `webhookDeliveries`（上限
@@ -836,14 +828,6 @@ pub fn apply_daemon_event(snapshot: &mut DaemonSnapshot, event: &DaemonEvent) {
         DaemonEvent::QueuesChanged(queues) => snapshot.queues.clone_from(queues),
         DaemonEvent::GroupsChanged(groups) => snapshot.groups.clone_from(groups),
         DaemonEvent::ConfigChanged(config) => snapshot.config.clone_from(config),
-        DaemonEvent::RssChanged {
-            source_id,
-            item_revision,
-        } => {
-            snapshot
-                .rss_item_revisions
-                .insert(source_id.clone(), *item_revision);
-        }
         DaemonEvent::PluginsChanged(plugins) => snapshot.plugins.clone_from(plugins),
         DaemonEvent::ComponentsChanged(components) => snapshot.components.clone_from(components),
         DaemonEvent::WebhooksChanged(deliveries) => {
@@ -989,14 +973,6 @@ fn apply_engine_message(snapshot: &mut DaemonSnapshot, message: &WsServerMsg) {
             apply_queue_order(&mut snapshot.queue_positions, removed, added);
         }
         WsServerMsg::GroupsChanged { groups } => snapshot.groups.clone_from(groups),
-        WsServerMsg::RssSourcesChanged { sources } => snapshot.rss_sources.clone_from(sources),
-        WsServerMsg::RssItemsChanged { source_id, .. } => {
-            let revision = snapshot
-                .rss_item_revisions
-                .entry(source_id.clone())
-                .or_default();
-            *revision = revision.saturating_add(1);
-        }
         WsServerMsg::WebhookDeliveriesChanged { deliveries } => {
             merge_webhook_deliveries(&mut snapshot.webhook_deliveries, deliveries);
         }

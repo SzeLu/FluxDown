@@ -164,11 +164,6 @@ export default {
       fd: "Kapat (isteğe bağlı gecikme)",
       gd: "Kapat, yeniden başlat, uyku moduna al veya bir dosya aç",
     },
-    rss: {
-      label: "RSS otomatik indirme",
-      fd: "Dahil et/dışla/regex filtreleri, bölüm tekrarını önleme, izinsiz çalışma",
-      gd: "Mevcut değil",
-    },
     category: {
       label: "İndirme kategorileri",
       fd: "Tür, uzantı, URL joker karakteri veya regex ile yönlendirme",

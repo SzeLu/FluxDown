@@ -43,12 +43,11 @@ const CHECK_URL_PROTOCOL: &str = "url_protocol";
 const CHECK_TORRENT_ASSOCIATION: &str = "torrent_association";
 const CHECK_LOG_DIR: &str = "log_dir";
 const CHECK_DAEMON_STARTUP: &str = "daemon_startup";
-/// 空闲时仍会周期性访问硬盘的来源（做种、RSS 定时抓取、空闲文件扫描）。
+/// 空闲时仍会周期性访问硬盘的来源（做种、空闲文件扫描）。
 const CHECK_DISK_SLEEP: &str = "disk_sleep";
-/// daemon 动态写入探测：全局默认 / 队列 / RSS 源 / 分类保存目录与 daemon 数据目录。
+/// daemon 动态写入探测：全局默认 / 队列 / 分类保存目录与 daemon 数据目录。
 const CHECK_SAVE_DIR: &str = "save_dir";
 const CHECK_QUEUE_SAVE_DIR: &str = "queue_save_dir";
-const CHECK_RSS_SAVE_DIR: &str = "rss_save_dir";
 const CHECK_CATEGORY_SAVE_DIR: &str = "category_save_dir";
 const CHECK_DATA_DIR: &str = "data_dir";
 /// daemon 动态探测本身失败（超时 / 不支持）：目录与组件都没有结果。
@@ -828,42 +827,27 @@ fn daemon_startup_check(
     )
 }
 
-/// 无 RSS 间隔（`0`）时引擎使用的默认抓取间隔（分钟），与 engine `DEFAULT_INTERVAL_MINUTES` 一致。
-const RSS_DEFAULT_INTERVAL_MINUTES: i64 = 30;
-
 /// 会在空闲时唤醒硬盘的来源汇总；全部取自 agent 已缓存的 daemon 快照，探测本身零磁盘访问。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DiskSleepBlockers {
     /// `seeding_status == 1`（做种中）的任务数；排队等待做种槽的不计。
     seeding_tasks: usize,
-    /// 启用的 RSS 源数量。
-    rss_sources: usize,
-    /// 启用的 RSS 源里最短的配置抓取间隔（分钟）。
-    shortest_rss_minutes: Option<i64>,
     /// 空闲时是否仍周期性扫描已完成任务的文件。
     idle_file_scan: bool,
 }
 
 impl DiskSleepBlockers {
     fn any(&self) -> bool {
-        self.seeding_tasks > 0 || self.rss_sources > 0 || self.idle_file_scan
+        self.seeding_tasks > 0 || self.idle_file_scan
     }
 }
 
-/// 从 agent 快照收集阻碍项；daemon 未连接时快照里的任务/RSS 已过期，不产出该检查。
+/// 从 agent 快照收集阻碍项；daemon 未连接时快照里的任务已过期，不产出该检查。
 fn disk_sleep_blockers(snapshot: &AgentSnapshot) -> Option<DiskSleepBlockers> {
     if !snapshot.daemon_connected {
         return None;
     }
     let daemon = &snapshot.daemon;
-    let enabled_intervals = daemon
-        .rss_sources
-        .iter()
-        .filter(|source| source.enabled)
-        .map(|source| match i64::from(source.interval_minutes) {
-            minutes if minutes > 0 => minutes,
-            _ => RSS_DEFAULT_INTERVAL_MINUTES,
-        });
     let idle_file_scan = daemon
         .config
         .values
@@ -880,8 +864,6 @@ fn disk_sleep_blockers(snapshot: &AgentSnapshot) -> Option<DiskSleepBlockers> {
             .iter()
             .filter(|task| task.seeding_status == 1)
             .count(),
-        rss_sources: enabled_intervals.clone().count(),
-        shortest_rss_minutes: enabled_intervals.min(),
         idle_file_scan: matches!(idle_file_scan.as_str(), "true" | "1"),
     })
 }
@@ -894,8 +876,7 @@ fn disk_sleep_check(blockers: &DiskSleepBlockers) -> DiagnosticCheckDto {
             CHECK_DISK_SLEEP,
             "",
             DiagnosticLevel::Ok,
-            "No seeding tasks, enabled RSS sources or idle file scan: \
-             the daemon does not touch the disk while idle"
+            "No seeding tasks or idle file scan: the daemon does not touch the disk while idle"
                 .to_owned(),
             "",
             None,
@@ -904,13 +885,6 @@ fn disk_sleep_check(blockers: &DiskSleepBlockers) -> DiagnosticCheckDto {
     let mut items = Vec::with_capacity(3);
     if blockers.seeding_tasks > 0 {
         items.push(format!("seeding tasks: {}", blockers.seeding_tasks));
-    }
-    if blockers.rss_sources > 0 {
-        let mut item = format!("enabled RSS sources: {}", blockers.rss_sources);
-        if let Some(minutes) = blockers.shortest_rss_minutes {
-            item.push_str(&format!(" (shortest interval {minutes} min)"));
-        }
-        items.push(item);
     }
     if blockers.idle_file_scan {
         items.push("idle file scan: on".to_owned());
@@ -975,7 +949,6 @@ fn storage_check(
     let id = match probe.role {
         StorageProbeRole::DefaultSaveDir => CHECK_SAVE_DIR,
         StorageProbeRole::Queue => CHECK_QUEUE_SAVE_DIR,
-        StorageProbeRole::Rss => CHECK_RSS_SAVE_DIR,
         StorageProbeRole::Category => CHECK_CATEGORY_SAVE_DIR,
         StorageProbeRole::DataDir => CHECK_DATA_DIR,
     };
@@ -2002,7 +1975,6 @@ mod tests {
     fn snapshot_with(
         connected: bool,
         seeding_statuses: &[i32],
-        rss: &[(bool, i32)],
         idle_scan: Option<&str>,
     ) -> Result<AgentSnapshot, serde_json::Error> {
         let mut snapshot = AgentSnapshot {
@@ -2026,16 +1998,6 @@ mod tests {
                 "seedingStatus": status,
             }))?);
         }
-        for (enabled, minutes) in rss {
-            snapshot
-                .daemon
-                .rss_sources
-                .push(serde_json::from_value(json!({
-                    "url": "https://feed.test/rss",
-                    "enabled": enabled,
-                    "intervalMinutes": minutes,
-                }))?);
-        }
         if let Some(value) = idle_scan {
             snapshot
                 .daemon
@@ -2047,29 +2009,15 @@ mod tests {
     }
 
     #[test]
-    fn disk_sleep_blockers_count_only_active_seeding_and_enabled_rss()
-    -> Result<(), serde_json::Error> {
-        // 1=做种中；8=排队等待做种槽、2=达分享率停止，均不访问磁盘；禁用的 RSS 源不计。
-        // 间隔 0 落回引擎默认 30 分钟。
-        let snapshot = snapshot_with(
-            true,
-            &[1, 1, 8, 2, 0],
-            &[(true, 0), (true, 15), (false, 1)],
-            None,
-        )?;
+    fn disk_sleep_blockers_count_only_active_seeding() -> Result<(), serde_json::Error> {
+        // 1=做种中；8=排队等待做种槽、2=达分享率停止，均不访问磁盘。
+        let snapshot = snapshot_with(true, &[1, 1, 8, 2, 0], None)?;
         assert_eq!(
             disk_sleep_blockers(&snapshot),
             Some(DiskSleepBlockers {
                 seeding_tasks: 2,
-                rss_sources: 2,
-                shortest_rss_minutes: Some(15),
                 idle_file_scan: false,
             })
-        );
-        let defaulted = snapshot_with(true, &[], &[(true, 0)], None)?;
-        assert_eq!(
-            disk_sleep_blockers(&defaulted).and_then(|b| b.shortest_rss_minutes),
-            Some(30)
         );
         Ok(())
     }
@@ -2085,7 +2033,7 @@ mod tests {
             (Some("0"), false),
             (None, false),
         ] {
-            let snapshot = snapshot_with(true, &[], &[], raw)?;
+            let snapshot = snapshot_with(true, &[], raw)?;
             assert_eq!(
                 disk_sleep_blockers(&snapshot).map(|b| b.idle_file_scan),
                 Some(expected),
@@ -2097,8 +2045,8 @@ mod tests {
 
     #[test]
     fn disk_sleep_is_skipped_while_daemon_is_disconnected() -> Result<(), serde_json::Error> {
-        // 断线时快照里的任务 / RSS 是过期数据，不能据此下结论。
-        let snapshot = snapshot_with(false, &[1], &[(true, 5)], Some("1"))?;
+        // 断线时快照里的任务是过期数据，不能据此下结论。
+        let snapshot = snapshot_with(false, &[1], Some("1"))?;
         assert_eq!(disk_sleep_blockers(&snapshot), None);
         Ok(())
     }
@@ -2107,8 +2055,6 @@ mod tests {
     fn disk_sleep_check_is_ok_when_idle_and_info_listing_every_blocker() {
         let quiet = disk_sleep_check(&DiskSleepBlockers {
             seeding_tasks: 0,
-            rss_sources: 0,
-            shortest_rss_minutes: None,
             idle_file_scan: false,
         });
         assert_eq!(quiet.id, "disk_sleep");
@@ -2118,29 +2064,19 @@ mod tests {
 
         let busy = disk_sleep_check(&DiskSleepBlockers {
             seeding_tasks: 3,
-            rss_sources: 2,
-            shortest_rss_minutes: Some(10),
             idle_file_scan: true,
         });
         assert_eq!(busy.level, DiagnosticLevel::Info);
         assert_eq!(busy.hint, HINT_DISK_SLEEP_BLOCKERS);
         assert!(busy.repair.is_none());
-        for needle in [
-            "seeding tasks: 3",
-            "enabled RSS sources: 2",
-            "shortest interval 10 min",
-            "idle file scan: on",
-        ] {
+        for needle in ["seeding tasks: 3", "idle file scan: on"] {
             assert!(busy.detail.contains(needle), "{needle} in {}", busy.detail);
         }
 
         let only_seeding = disk_sleep_check(&DiskSleepBlockers {
             seeding_tasks: 1,
-            rss_sources: 0,
-            shortest_rss_minutes: None,
             idle_file_scan: false,
         });
-        assert!(!only_seeding.detail.contains("RSS"));
         assert!(!only_seeding.detail.contains("idle file scan"));
     }
 
@@ -2619,7 +2555,7 @@ mod tests {
 
         let full = storage_check(
             &storage(
-                StorageProbeRole::Rss,
+                StorageProbeRole::Category,
                 Some(StorageProbeFailure::NoSpace),
                 None,
             ),

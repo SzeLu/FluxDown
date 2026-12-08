@@ -164,11 +164,6 @@ export default {
       fd: "Matikan (penundaan opsional)",
       gd: "Matikan, mulai ulang, hibernasi, atau buka berkas",
     },
-    rss: {
-      label: "Unduh otomatis RSS",
-      fd: "Filter inklusi/eksklusi/regex, penghilangan duplikat episode, tanpa pengawasan",
-      gd: "Tidak tersedia",
-    },
     category: {
       label: "Kategori unduh",
       fd: "Rutekan berdasarkan jenis, ekstensi, wildcard URL, atau regex",

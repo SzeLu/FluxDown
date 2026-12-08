@@ -164,11 +164,6 @@ export default {
       fd: "Afschermen (optionele vertraging)",
       gd: "Afschermen, opnieuw opstarten, in slaapstand of een bestand openen",
     },
-    rss: {
-      label: "RSS-automatisch downloaden",
-      fd: "Inclusief/exclusief/regex-filters, afleveringenduplicatieverwijdering, onbeheerd",
-      gd: "Niet beschikbaar",
-    },
     category: {
       label: "Downloadcategorieën",
       fd: "Routeren op type, extensie, URL-wildcard of regex",

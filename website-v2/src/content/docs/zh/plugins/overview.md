@@ -13,7 +13,6 @@ FluxDown 插件是一个文件夹（或这个文件夹打成的 `.fxplug` zip �
 - 在任务开始前改写它的 URL（把分享页链接变成直链）；
 - 响应任务事件，对下载完成的文件做后处理；
 - 登录站点，并复用登录凭据；
-- 在内置 RSS 之外提供新的订阅源；
 - 给应用添加页面、设置页签、任务详情页签和命令；
 - 向浏览器扩展贡献嗅探规则。
 
@@ -27,7 +26,6 @@ FluxDown 插件是一个文件夹（或这个文件夹打成的 `.fxplug` zip �
 | **响应任务事件**，对完成的文件运行 ffmpeg / ffprobe / yt-dlp | `hooks` | `ffmpeg`、`ytdlp`（仅用到这些工具时） | [事件钩子指南](/docs/zh/plugins/hooks-guide/) | [API 参考](/docs/zh/plugins/api-reference/) |
 | **拦截下载**——读取并修改任务的请求（URL、请求头、Cookie、请求体）、连接数、流媒体分片、下载中途的凭据以及完成后的文件；决定失败任务是否重试 | `interceptors` | `intercept` | [拦截器指南](/docs/zh/plugins/interceptors-guide/) | [API 参考](/docs/zh/plugins/api-reference/) |
 | **账号登录**（扫码、验证码等）与带凭据的请求 | `auth` | `auth` | [账号登录与认证指南](/docs/zh/plugins/auth-guide/) | [API 参考](/docs/zh/plugins/api-reference/) |
-| **订阅源 provider** | `subscriptions` | 无 | [订阅源指南](/docs/zh/plugins/subscription-guide/) | [API 参考](/docs/zh/plugins/api-reference/) |
 | **可移植界面**——页面、设置页签、任务详情页签、命令、定时器；同一份代码在桌面端和 Web 端都能渲染 | `main`、`contributes.views`、`contributes.commands`、`settings` | 管理任务用 `tasks`，常驻用 `background` | [可移植界面指南](/docs/zh/plugins/ui-guide/) | [视图](/docs/zh/plugins/views/) |
 | **桌面原生界面**——拥有完整桌面权限的 GPUI 脚本 | `contributes.views[].desktop` | `desktop` | [桌面原生界面指南](/docs/zh/plugins/desktop-ui-guide/) | [视图](/docs/zh/plugins/views/) |
 | **浏览器嗅探规则** | `contributes.sniffRules` | `browserRules` | [Manifest 参考](/docs/zh/plugins/manifest/) | [Manifest 参考](/docs/zh/plugins/manifest/) |
@@ -75,7 +73,6 @@ FluxDown 有两种执行模型，取决于入口类型。
 - **不占主循环。** 解析在专用线程池上执行，脚本再慢也冻结不了应用。
 - **失败即失败（fail-closed）。** 脚本抛异常、超时、返回值不合法，任务都会进入错误状态，错误信息带 `[插件] <identity>:` 前缀。FluxDown 绝不会退回去下载原始页面 URL——那会把一个 HTML 页面当视频文件存盘。用户可以在失败任务上用**忽略插件重试**显式绕过出问题的插件。
 
-多个启用中的插件同时匹配一个 URL 时，这类任务首次开始前 FluxDown 会询问用户使用哪个插件（列出全部匹配插件，按 `identity` 排序），并可记为该站点的默认插件；用户在「设置 → 扩展 → 站点默认」中管理这些记录。无人值守的下载（RSS、远程派发、跳过二次选择的免打扰下载）不会询问：使用站点默认插件，未设置时使用 `identity` 字典序最小的插件。
 
 带 resolver 的任务会跳过常规的元数据探测，所以同一个插件如果又订阅了 `onMetaProbed`，这个钩子对它自己的任务永远不会触发（加载时日志里会有一条警告）。
 
@@ -149,6 +146,5 @@ hooks 是发出即不管的通知：
 
 1. [写第一个插件](/docs/zh/plugins/your-first-plugin/)——用纯 JavaScript 写出能跑的 resolver。
 2. [TypeScript 项目](/docs/zh/plugins/typescript-project/)——用 SDK 写 resolver、hook、视图和设置，直到打出 `.fxplug`。
-3. 指南：[事件钩子](/docs/zh/plugins/hooks-guide/)、[拦截器](/docs/zh/plugins/interceptors-guide/)、[页面脚本](/docs/zh/plugins/page-scripts-guide/)、[账号登录与认证](/docs/zh/plugins/auth-guide/)、[订阅源](/docs/zh/plugins/subscription-guide/)、[可移植界面](/docs/zh/plugins/ui-guide/)、[桌面原生界面](/docs/zh/plugins/desktop-ui-guide/)。
 4. [调试与排错](/docs/zh/plugins/debugging/)——日志、重新加载语义、报错信息与解决办法。
 5. 参考：[Manifest](/docs/zh/plugins/manifest/)、[API](/docs/zh/plugins/api-reference/)、[视图](/docs/zh/plugins/views/)、[SDK 与 CLI](/docs/zh/plugins/sdk/)、[权限](/docs/zh/plugins/permissions/)、[打包与市场](/docs/zh/plugins/packaging/)。

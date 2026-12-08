@@ -13,7 +13,6 @@ export * from './plugin';
 export * from './pluginView';
 export * from './queue';
 export * from './rpc';
-export * from './rss';
 export * from './selection';
 export * from './task';
 export * from './table';

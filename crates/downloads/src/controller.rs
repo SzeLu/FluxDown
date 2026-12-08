@@ -854,7 +854,6 @@ impl DownloadsController {
                 self.runtime_stats.clone_from(stats);
                 false
             }
-            DaemonEvent::RssChanged { .. } => false,
             DaemonEvent::TaskChanged(task) => {
                 if !matches!(task.status, 1 | 5) {
                     self.live_speeds.remove(&task.task_id);

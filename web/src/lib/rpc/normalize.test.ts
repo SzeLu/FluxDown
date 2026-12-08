@@ -36,7 +36,6 @@ const DEFAULTS = {
   fileHash: '',
   referrer: '',
   groupId: '',
-  rssSourceId: '',
   originUrl: '',
   autoRoute: '',
   queueOrder: 0,

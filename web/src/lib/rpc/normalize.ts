@@ -35,7 +35,6 @@ const TASK_DEFAULTS: Omit<TaskDto, TaskDtoRequiredKey> = Object.freeze({
   fileHash: '',
   referrer: '',
   groupId: '',
-  rssSourceId: '',
   originUrl: '',
   autoRoute: '',
   queueOrder: 0,

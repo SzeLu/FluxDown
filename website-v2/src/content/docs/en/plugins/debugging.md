@@ -106,7 +106,6 @@ A dev registration takes precedence over a normally installed copy of the same i
 
 ### The circuit breaker
 
-Three **consecutive** timeouts or out-of-memory errors in a resolver, an interceptor, a subscription provider or a `main` call disable the plugin automatically (any other outcome resets the count; hooks and `authenticate` do not count). You get a notice (“Plugin “…” was auto-disabled after repeated failures”), the log has `[plugin] <identity> 连续超时，已自动熔断禁用`, and a task that needs the plugin fails with `插件 <identity> 已被熔断自动禁用；重新启用插件，或选择「忽略插件重试」按原始链接下载` (“…was disabled by the circuit breaker; re-enable the plugin or choose “Ignore plugin retry”…”). Typical causes: a `flux.fetch` waiting on a host that never answers, an endless loop, or loading huge responses into memory. Lower `timeoutMs` in the manifest to fail faster than the default (10 s for resolvers, 5 s for interceptors), add error handling around `flux.fetch`, then re-enable.
 
 ## Install and validation errors
 
@@ -127,7 +126,6 @@ The table quotes the engine's original messages, not the desktop or Web text. Ma
 | `identity '…' 非法：须匹配 ^[a-z0-9_-]+@[a-z0-9_-]+$` | The identity is not `author@name` with lowercase letters, digits, `_`, `-`. | Rename, e.g. `me@my-plugin`. No dots, no uppercase. |
 | `name 不可为空` (“name must not be empty”) | Empty `name`. | Set it. |
 | `version '…' 非法：须为 MAJOR.MINOR.PATCH` | Not three dot-separated numbers. | Use `1.0.0`. The SDK and the plugin index are stricter: no `v` prefix, no suffix. |
-| `v1 每插件至多一个 resolver` / `v1 每插件至多一个 subscription provider` | More than one entry in `resolvers` / `subscriptions`. | Keep one. |
 | `resolver entry 路径 '…' 非法` (and the same for `hooks entry`, `auth entry`, `subscription entry`, `main entry`, `icon`, `sniffRules`) | Absolute path, drive letter, `..`, empty segment or control character. | Use a relative path inside the package, e.g. `resolve.js`. |
 | `resolver match.urls 不可为空` / `hooks match.urls 不可为空` | An empty pattern list. | Add a pattern, or omit `hooks.match`. |
 | `interceptors entry 路径 '…' 非法` | Same path rule as the other entries. | Use a relative path inside the package, e.g. `intercept.js`. |
@@ -156,7 +154,6 @@ The table quotes the engine's original messages, not the desktop or Web text. Ma
 | `setting key 不可为空` | Empty setting key. | Set it. |
 | `setting '<key>': …` | A setting field is wrong — widget and type do not fit, `select` without `options`, `default` not among the options, `min` > `max`, wrong default for a number or boolean. | See the [manifest reference](/docs/en/plugins/manifest/#settings). |
 | `setting '<key>': pattern 非法（JS RegExp 编译失败）` | `pattern` is not a valid JavaScript regular expression. | Fix the regex. |
-| `包内缺少文件 '…'` (“file missing in the package”) | A file the manifest declares is not in the folder or zip: a `main`, `resolvers`, `hooks`, `interceptors`, `auth` or `subscriptions` entry, a `desktop` entry, or `sniffRules`. The message names the path as written in `manifest.json`. A dev plugin whose `dist/` was wiped or never built is reported like this at install and **Reload** (the row shows **Load failed**) — not later, when a task calls the resolver. SDK validation also checks `icon`. | Create the file, or fix the path. For SDK projects: is the script listed under `entries` in `fluxdown-plugin.config.json`, and does the output name match? Rebuild, then **Reload**. |
 | `读取入口文件 '…' 失败: …` (“failed to read entry file '…'”) | The entry file exists but cannot be read (no permission, the path is a directory, or the file is not valid UTF-8); the text after the colon is the OS error. Same places as above. | Fix the permissions or the file (UTF-8 text), then **Reload**. |
 | `main entry '…' 扩展名须为 .js` | `main` is not a `.js` file. | Rename. |
 | `sniffRules '…' 扩展名须为 .json` / `sniffRules format 须为 fluxdown-sniff-pack` / `sniffRules 至多 500 条规则` / `sniffRules 文件超过 262144 字节` | Bad sniff rule pack. | See the [manifest reference](/docs/en/plugins/manifest/). |
@@ -200,7 +197,6 @@ All of these appear as `[插件] <identity>: <message>`. Messages from the host 
 | Message | Cause | Fix |
 |---|---|---|
 | `插件运行时错误: <your error message>` | Your script threw (or a rejected `await` was not caught). `<your message>` is `error.message`. | Read the log lines before it, and wrap `flux.fetch` in `try/catch` if you want to handle failures. |
-| `插件运行时错误: 入口 resolve 未定义` (“entry resolve is not defined”) | The script ran, but did not put a function on `globalThis.resolve` — a missing `defineResolver(...)`, a wrongly named function, or an ES `export` instead of the global. | Define `resolve`. Hooks: the names are `onStart`/`onError`/`onDone`/`onMetaProbed`/`onCancel`; auth: `authenticate`; subscription: `subscribe`. |
 | `脚本编译失败: …` | Syntax error in the script. | Fix it. |
 | `脚本执行超时` (“script execution timed out”) | The call did not finish within the budget (10 s by default; at most 120 s for a resolver, 30 s for the other planes), or the script used up its CPU budget (previously shown as `插件运行时错误: Error: interrupted …`). Counts toward the circuit breaker. | Speed up or lower the number of requests; raise `timeoutMs` (up to 120000 in a resolver, 30000 elsewhere) if a slow host needs it. |
 | `脚本超出内存上限` (“script exceeded the memory limit”) | More memory used than the budget (64 MB by default). Counts toward the breaker. | Do not hold big responses; use `truncated` bodies carefully. A resolver that really needs more can declare `memoryLimitMb` (up to 512). |

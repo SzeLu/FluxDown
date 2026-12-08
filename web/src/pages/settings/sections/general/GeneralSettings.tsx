@@ -37,7 +37,6 @@ export function GeneralSettings() {
         <PrefSwitchRow prefKey={HIDE_TASK_SOURCE_PREF} fallback={false} titleKey="hideTaskSource" descKey="hideTaskSourceDesc" />
       </SettingsSection>
       <SettingsSection title={t('activityBarSection')} subtitle={t('activityBarSectionDesc')}>
-        <PrefSwitchRow prefKey="ui.show_activity_rss" fallback titleKey="showActivityRss" descKey="showActivityRssDesc" />
         <PrefSwitchRow prefKey="ui.show_activity_webhooks" fallback titleKey="showActivityWebhooks" descKey="showActivityWebhooksDesc" />
       </SettingsSection>
     </SettingsPage>

@@ -79,7 +79,6 @@ export default {
     layers: [
       { id: "fluxdown-desktop", role: "Antarmuka", life: "Sesuai permintaan", desc: "Jendela yang dirender oleh GPU. Terbuka secara instan, keluar saat Anda menutupnya." },
       { id: "fluxdown-agent", role: "Gateway", life: "Residen", desc: "Baki sistem, tangkapan browser, papan klip, akun, sinkronisasi awan, tugas lintas perangkat, dan API lokal." },
-      { id: "fluxdownd", role: "Daemon", life: "Residen", desc: "Mengelola tugas, antrean, jadwal, RSS, plugin, dan webhook." },
       { id: "fluxdown_engine", role: "Mesin", life: "Dalam proses", desc: "Inti Async Rust: protokol, segmentasi, persistensi SQLite atau PostgreSQL." },
     ],
     links: ["Pengawas lokal", "Pengawas lokal", "panggilan dalam proses"],
@@ -144,7 +143,6 @@ export default {
     items: [
       { k: "Plugin", v: "Resolver mengubah halaman menjadi tautan langsung; hook bereaksi saat tugas mulai, selesai, atau gagal. JS terisolasi dengan izin yang telah dideklarasikan." },
       { k: "Komponen yang dikelola", v: "ffmpeg dan yt-dlp diinstal sesuai kebutuhan dan dipanggil dalam lingkungan terkurung — tanpa perlu mengatur PATH." },
-      { k: "Otomatisasi RSS", v: "Berlangganan umpan, filter dengan aturan, dan unduh item baru secara otomatis." },
       { k: "Antrean & jadwal", v: "Antrean bernama dengan urutan sendiri dan jadwal mulai/berhenti harian." },
       { k: "Webhook", v: "Kirimkan peristiwa tugas ke endpoint mana pun, difilter berdasarkan antrean dan jenis peristiwa." },
       { k: "Tema", v: "Tujuh tema bawaan dan warna aksen. Rancang tema Anda sendiri di pembuat tema daring atau pilih dari pasar, serta tukar paket ikon berkas." },

@@ -164,11 +164,6 @@ export default {
       fd: "Herunterfahren (optionale Verzögerung)",
       gd: "Herunterfahren, Neustart, Ruhezustand oder Datei öffnen",
     },
-    rss: {
-      label: "RSS-Autodownload",
-      fd: "Ein-/Ausschluss-/Regex-Filter, Episoden-Deduplizierung, unbeaufsichtigt",
-      gd: "Nicht verfügbar",
-    },
     category: {
       label: "Download-Kategorien",
       fd: "Routing nach Typ, Erweiterung, URL-Wildcard oder Regex",

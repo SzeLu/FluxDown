@@ -10,7 +10,7 @@
 
 ## 引擎：下载与分段
 
-另见 AGENTS.md §4：anyhow 错误一律 `{e:#}`、pg 字节列必须 `BIGINT`、一个 data_dir 只有一个引擎写入者、RSS 无人值守链路、宿主下载走统一出口。
+另见 AGENTS.md §4：anyhow 错误一律 `{e:#}`、pg 字节列必须 `BIGINT`、一个 data_dir 只有一个引擎写入者、无人值守入口链路、宿主下载走统一出口。
 - **逐任务「重命名」必须撤销全局覆盖授权**：只写 `exists_decision=rename` 不够，恢复路径还得生成 `OverwritePolicy::Never`，否则序幕和最终占名仍可能覆盖原文件 → `native/engine/src/download_manager.rs`。
 - **缺失文件重下先原子复位，再占新路径**：`db.rs::reset_missing_task_for_restart` 同时提交待下载状态、进度清零和 `RestartPending`；启动序幕重新占名后才撤销旧路径保护。复位不清理旧路径，也不把同名 `.fdownloading` 当作自身断点 → 回归 `failed_missing_restart_reset_leaves_adoption_protected` 与 `redownload_cleared_file_does_not_reuse_stale_outputs_or_checkpoints`。
 - **批删不能拼接不同时刻的文件名与归属**：先等下载退出，再从同一任务行读取路径、状态和归属标记。否则重下时可能拿到旧路径和新归属，误删别人的残片 → `download_manager.rs::plan_batch_deletion`、回归 `batch_delete_uses_the_name_claimed_when_the_worker_exits`。

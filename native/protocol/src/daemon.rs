@@ -85,7 +85,7 @@ pub struct PluginSiteDefaultDto {
     pub identity: String,
     /// 记录时的冲突插件集合（升序）；出现集合外的新插件时会重新询问。
     pub candidates: Vec<String>,
-    /// `true` = 无人值守下载（RSS / 远程派发 / 免打扰跳过二次选择）自动选用、尚未经用户
+    /// `true` = 无人值守下载（远程派发 / 免打扰跳过二次选择）自动选用、尚未经用户
     /// 确认；有界面的下载仍会询问。`false` = 用户确认过的站点默认插件。
     pub automatic: bool,
 }
@@ -1953,9 +1953,6 @@ pub struct TaskDto {
     /// 所属任务组 ID（空 = 不属于任何组）。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub group_id: String,
-    /// 由哪条 RSS 订阅自动创建（空 = 非 RSS 来源）。P5 任务溯源。
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub rss_source_id: String,
     /// 展示用原始来源链接（空 = 用 `url`）。`.torrent` 任务的 `url` 是
     /// `torrent-file://local` 哨兵，客户端「复制链接」应优先取本字段。
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -2395,9 +2392,6 @@ pub struct PluginDto {
     /// 是否声明平台登录入口。
     #[serde(default)]
     pub auth_supported: bool,
-    /// manifest 声明的订阅 provider ID，供订阅创建界面生成可选来源。
-    #[serde(default)]
-    pub subscription_provider_ids: Vec<String>,
     /// manifest resolvers[0].match.urls（glob，语义见 url_glob_match）。
     #[serde(default)]
     pub resolver_urls: Vec<String>,
@@ -3558,183 +3552,6 @@ pub struct LinkOkResponse {
     pub ok: bool,
 }
 
-/// 一个 RSS 订阅（`GET/POST /api/v1/rss`、`PUT /api/v1/rss/{id}`）。
-///
-/// 写请求复用同一结构：全字段 `#[serde(default)]`，客户端只需给关心的字段；
-/// 运行态字段（`lastFetchAt`/`lastError`/`failCount`/`seeded`/`unreadCount`）
-/// 只读，写入时被引擎忽略。
-///
-/// # Examples
-///
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct RssSourceDto {
-    #[serde(default)]
-    pub source_id: String,
-    /// 来源 provider 的稳定 ID；缺省为内置 RSS provider。
-    #[serde(default = "default_rss_provider_id")]
-    pub provider_id: String,
-    /// provider 专属配置 JSON；缺省为空。
-    #[serde(default)]
-    pub provider_config: String,
-    pub url: String,
-    /// 空 = 用 feed 标题回填。
-    #[serde(default)]
-    pub name: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    /// false = 收集模式（只收集条目供手动挑选）。
-    #[serde(default = "default_true")]
-    pub auto_download: bool,
-    /// 自动创建的任务以 paused 落库。
-    #[serde(default)]
-    pub start_paused: bool,
-    /// 空 = 内置主队列。
-    #[serde(default)]
-    pub queue_id: String,
-    /// 空 = 队列目录 → 全局目录。
-    #[serde(default)]
-    pub save_dir: String,
-    /// 抓取间隔（分钟）；0 = 引擎默认 30。
-    #[serde(default)]
-    pub interval_minutes: i32,
-    /// 包含关键词（`|` = 或，空格 = 且；空 = 不过滤）。
-    #[serde(default)]
-    pub include_pattern: String,
-    #[serde(default)]
-    pub exclude_pattern: String,
-    #[serde(default)]
-    pub use_regex: bool,
-    #[serde(default)]
-    pub smart_episode: bool,
-    /// 体积下限（字节，0 = 不限）。
-    #[serde(default)]
-    pub size_min_bytes: i64,
-    /// 体积上限（字节，0 = 不限）。
-    #[serde(default)]
-    pub size_max_bytes: i64,
-    #[serde(default = "default_true")]
-    pub send_referer: bool,
-    #[serde(default = "default_true")]
-    pub notify_on_download: bool,
-    /// 每轮最多新建任务数（1..=100）；0 = 引擎默认 20。
-    #[serde(default)]
-    pub max_per_fetch: i32,
-    #[serde(default)]
-    pub cookies: String,
-    #[serde(default)]
-    pub user_agent: String,
-    #[serde(default)]
-    pub proxy_url: String,
-    /// 只读：上次发起抓取的 Unix 秒（0 = 从未）。
-    #[serde(default)]
-    pub last_fetch_at: i64,
-    /// 只读：上次成功抓取的 Unix 秒（0 = 从未）。
-    #[serde(default)]
-    pub last_success_at: i64,
-    /// 只读：上次失败原因（空 = 健康）。
-    #[serde(default)]
-    pub last_error: String,
-    /// 只读：连续失败次数（驱动指数退避）。
-    #[serde(default)]
-    pub fail_count: i32,
-    /// 只读：首轮抓取是否已完成。
-    #[serde(default)]
-    pub seeded: bool,
-    #[serde(default)]
-    pub position: i32,
-    /// 只读：未处理条目数（侧边栏 badge）。
-    #[serde(default)]
-    pub unread_count: i32,
-}
-
-fn default_rss_provider_id() -> String {
-    "rss".to_string()
-}
-
-/// 订阅流中的一个条目（`GET /api/v1/rss/{id}/items`）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct RssItemDto {
-    pub source_id: String,
-    /// 去重主键。
-    pub guid: String,
-    pub title: String,
-    pub link: String,
-    /// Number of available description image thumbnails.
-    #[serde(default)]
-    #[cfg_attr(feature = "openapi", schema(default = 0))]
-    pub image_count: u8,
-    /// enclosure 直链（空 = 回退 `link`）。
-    pub enclosure_url: String,
-    /// enclosure 声明大小（字节，0 = 未知）。
-    pub enclosure_length: i64,
-    /// 发布时间（Unix 秒，0 = 未知）。
-    pub pub_date: i64,
-    pub fetched_at: i64,
-    /// 0=新 1=已下载 2=已忽略 3=规则未命中 4=重复剧集 5=首轮历史条目。
-    pub status: i32,
-    /// `status == 1` 时回链的任务 ID。
-    pub task_id: String,
-    /// 智能剧集归一键（空 = 未识别）。
-    pub episode_key: String,
-    /// 稳定原因码（`excluded`/`too_large`/`dup_episode`/`seed_skipped`/…；
-    /// 空 = 无）。**客户端负责本地化**。
-    pub reason: String,
-}
-
-/// 对条目执行手动操作（`POST /api/v1/rss/{id}/items/action`）。
-///
-/// guid 走请求体而不是路径段：真实 feed 的 guid 常常就是一整条 URL，
-/// 塞进路径要双重编码，且被反向代理规范化后会静默改写。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct RssItemActionRequest {
-    /// `action = "readAll"` 时忽略。
-    #[serde(default)]
-    pub guid: String,
-    /// `download`（绕过规则强制下载）/ `ignore` / `readAll`（全部标记已读）。
-    pub action: String,
-}
-
-/// 验证一个订阅地址（`POST /api/v1/rss/validate`，只读、不落库）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct RssValidateRequest {
-    /// 订阅来源 provider；缺省/空为内置 RSS provider。
-    #[serde(default = "default_rss_provider_id")]
-    pub provider_id: String,
-    /// provider 专属配置 JSON；缺省为空。
-    #[serde(default)]
-    pub provider_config: String,
-    pub url: String,
-    #[serde(default)]
-    pub cookies: String,
-    #[serde(default)]
-    pub user_agent: String,
-    #[serde(default)]
-    pub proxy_url: String,
-}
-
-/// feed 验证结果。`error` 非空即验证失败（HTTP 状态仍是 200——这是一次
-/// **诊断**调用，失败原因本身就是有效载荷）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct RssValidateResponse {
-    pub url: String,
-    /// feed 标题（供回填订阅名）。
-    pub feed_title: String,
-    /// 最近条目预览。
-    pub items: Vec<RssItemDto>,
-    /// 无错误时为空。
-    pub error: String,
-}
-
 // ---------------------------------------------------------------------------
 // WS 服务端 → 客户端
 // ---------------------------------------------------------------------------
@@ -3982,26 +3799,6 @@ pub enum WsServerMsg {
     /// 任务组列表变化（组建/删除/改名/回收后）；组进度仍由前端按
     /// `groupId` 对 `taskProgress` SUM 聚合，本消息不含进度字段。
     GroupsChanged { groups: Vec<GroupDto> },
-    /// RSS 订阅列表变化（增删改 / 抓取状态 / 未读计数）；订阅数量少，直接
-    /// 全量推，客户端整表替换。
-    RssSourcesChanged { sources: Vec<RssSourceDto> },
-    /// 某订阅的条目流快照（新→旧）。只在该源确有变化时下发——定时轮询抓到
-    /// 0 条新条目时引擎静默，不打扰 UI。`notifyTitles` 是本轮自动建任务的
-    /// 条目标题，客户端据此弹**一条**合批通知（无自动下载时为空数组）。
-    RssItemsChanged {
-        source_id: String,
-        items: Vec<RssItemDto>,
-        notify_titles: Vec<String>,
-    },
-    /// 新建订阅向导的 feed 验证结果。`error` 非空即验证失败——这是诊断
-    /// 信息而非传输错误，客户端照常展示。
-    RssFeedValidated {
-        request_id: String,
-        url: String,
-        feed_title: String,
-        items: Vec<RssItemDto>,
-        error: String,
-    },
     /// 组件安装/下载进度（`component` 固定 `"ffmpeg"`；`totalBytes=0` 表示未知）。
     ComponentProgress {
         component: String,
@@ -4547,21 +4344,19 @@ pub enum StorageProbeRole {
     DefaultSaveDir,
     /// 队列的默认保存目录。
     Queue,
-    /// RSS 源的保存目录。
-    Rss,
     /// 分类保存目录（agent 偏好，经 [`DiagnosticsProbeParams::extra_dirs`] 传入）。
     Category,
     /// daemon 数据目录（下载数据库、BT 会话、托管组件、日志）。
     DataDir,
 }
 
-/// 待探测的目录。daemon 自己持有的目录（默认 / 队列 / RSS / 数据目录）由 daemon 收集，
+/// 待探测的目录。daemon 自己持有的目录（默认 / 队列 / 数据目录）由 daemon 收集，
 /// 调用方只追加 daemon 不知道的目录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageProbeTarget {
     pub role: StorageProbeRole,
-    /// 展示用名称（队列名 / RSS 源名 / 分类名）；默认目录与数据目录为空。
+    /// 展示用名称（队列名 / 分类名）；默认目录与数据目录为空。
     #[serde(default)]
     pub label: String,
     pub path: String,

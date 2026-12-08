@@ -124,7 +124,6 @@ flux_icons! {
     Printer => "printer",
     RotateCw => "rotate-cw",
     Rows3 => "rows-3",
-    Rss => "rss",
     Rocket => "rocket",
     Search => "search",
     Shield => "shield",

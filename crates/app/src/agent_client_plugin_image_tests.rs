@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
-use super::{AgentClientConfig, fetch_plugin_image, fetch_rss_image, protocol_error};
+use super::{AgentClientConfig, fetch_plugin_image, protocol_error};
 
 #[tokio::test]
 async fn desktop_image_get_uses_gateway_route_bearer_and_bounded_png_body() {
@@ -48,11 +48,7 @@ async fn desktop_image_get_uses_gateway_route_bearer_and_bounded_png_body() {
                 }
             }
             let request = String::from_utf8(request).expect("request headers are UTF-8");
-            let target = if index == 0 {
-                "/api/web/plugin-images/s1/123e4567-e89b-42d3-a456-426614174000"
-            } else {
-                "/api/web/rss-images?sourceId=s%2B%26&guid=https%3A%2F%2Fexample.test%2F%3Fa%3D1%26b%3D%E5%9B%BE&index=2"
-            };
+            let target = "/api/web/plugin-images/s1/123e4567-e89b-42d3-a456-426614174000";
             assert!(request.starts_with(&format!("GET {target} HTTP/1.1\r\n")));
             let request_headers = request.to_ascii_lowercase();
             assert!(
@@ -65,7 +61,7 @@ async fn desktop_image_get_uses_gateway_route_bearer_and_bounded_png_body() {
                 stream
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 524289\r\n\r\n")
                     .await
-                    .expect("write oversized RSS response headers");
+                    .expect("write oversized image response headers");
                 break;
             }
             let png = base64::engine::general_purpose::STANDARD
@@ -91,13 +87,12 @@ async fn desktop_image_get_uses_gateway_route_bearer_and_bounded_png_body() {
         .await
         .expect("update test bearer");
 
-    let guid = "https://example.test/?a=1&b=图";
-    let rss_image = fetch_rss_image(&config, "s+&", guid, 2)
+    let second = fetch_plugin_image(&config, "s1", "123e4567-e89b-42d3-a456-426614174000")
         .await
-        .expect("fetch RSS image");
-    assert_eq!(rss_image, image);
+        .expect("fetch second plugin image");
+    assert_eq!(second, image);
     assert_eq!(
-        fetch_rss_image(&config, "s+&", guid, 2).await,
+        fetch_plugin_image(&config, "s1", "123e4567-e89b-42d3-a456-426614174000").await,
         Err(protocol_error()),
     );
     server.await.expect("finish image test server");

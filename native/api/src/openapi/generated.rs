@@ -20,11 +20,11 @@ use utoipa::{Modify, OpenApi};
 - **aria2**：提供兼容的 JSON-RPC 接口，可连接 AriaNg 等 aria2 客户端。\n\
 - **MCP**：供 AI 客户端查询和调用下载工具。\n\
 - **管理 API（management）**：直接创建和管理下载任务，无需界面确认；支持队列查询与站点凭据管理。\n\
-- **任务组、插件与 RSS**：管理多文件下载、插件和自动订阅下载。\n\
+- **任务组与插件**：管理多文件下载与插件。\n\
 - **BT 防吸血（bt）**：查看防吸血状态与事件日志，管理封禁、限速与白名单条目。\n\
 - **设备互联（link）**：发现、配对设备，并向已配对设备发送下载任务。\n\n\
 ## 访问认证\n\n\
-管理 API、MCP、任务组、插件和 RSS 接口必须提供访问令牌：\
+管理 API、MCP、任务组与插件接口必须提供访问令牌：\
 使用 `Authorization: Bearer <token>` 或 `X-FluxDown-Token: <token>` 请求头。\
 设备互联的配对和设备通信接口使用独立认证机制，具体要求见各接口说明。",
         license(name = "MIT", identifier = "MIT")
@@ -58,14 +58,6 @@ use utoipa::{Modify, OpenApi};
         crate::server::api_delete_group,
         crate::server::api_group_pause,
         crate::server::api_group_continue,
-        crate::server::api_list_rss_sources,
-        crate::server::api_create_rss_source,
-        crate::server::api_update_rss_source,
-        crate::server::api_delete_rss_source,
-        crate::server::api_refresh_rss_source,
-        crate::server::api_list_rss_items,
-        crate::server::api_rss_item_action,
-        crate::server::api_validate_rss_feed,
         crate::server::api_bt_guard_state,
         crate::server::api_bt_guard_entries_list,
         crate::server::api_bt_guard_entries_add,
@@ -107,7 +99,6 @@ use utoipa::{Modify, OpenApi};
         (name = "management", description = "下载任务与站点凭据管理"),
         (name = "groups", description = "任务组与文件预览"),
         (name = "plugins", description = "插件安装与管理"),
-        (name = "rss", description = "RSS 订阅与自动下载"),
         (name = "bt", description = "BT 防吸血：状态、过滤条目与事件日志"),
         (name = "link", description = "设备发现、配对与任务传输"),
     ),
@@ -185,12 +176,6 @@ mod tests {
             routes::API_GROUP,
             routes::API_GROUP_PAUSE,
             routes::API_GROUP_CONTINUE,
-            routes::API_RSS,
-            routes::API_RSS_SOURCE,
-            routes::API_RSS_REFRESH,
-            routes::API_RSS_ITEMS,
-            routes::API_RSS_ITEM_ACTION,
-            routes::API_RSS_VALIDATE,
             routes::API_BT_GUARD_STATE,
             routes::API_BT_GUARD_ENTRIES,
             routes::API_BT_GUARD_ENTRY,

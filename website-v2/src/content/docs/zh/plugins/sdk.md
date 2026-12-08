@@ -157,7 +157,6 @@ my-plugin/
 
 ## 入口辅助函数
 
-引擎在求值脚本之后会读取固定的全局名：`resolve`、`onStart` / `onError` / `onDone` / `onMetaProbed` / `onCancel`、`authenticate`、`subscribe`、`intercept` 和 `archive`。`fluxdown-plugin-sdk/runtime` 里的辅助函数会（用 `Reflect.set(globalThis, …)`）把你的函数赋给这些全局名，所以每个入口文件都可以写成普通模块。每个辅助函数都会原样返回你传入的函数。
 
 | 辅助函数 | 安装的全局名 | 使引擎调用它的 manifest 字段 |
 |---|---|---|
@@ -184,7 +183,6 @@ defineHooks({
 
 注意：
 
-- 只在脚本顶层调用辅助函数，顶层的其他代码也不要碰 `flux`（安装时的检查会在空白上下文里求值 resolver、hooks、auth、订阅脚本）。一个插件最多一个 resolver 和一个订阅 provider；对同一个辅助函数调用两次，后者直接覆盖全局名。
 - `defineMain` 是在常驻 `main` 脚本里做带类型注册的方式，生成的模板就是这么写的。`ui`、`commands`、`rpc`、`events`、`timers` 和 `tasks` 只存在于 `main` 中，所以由所有入口脚本共用的全局 `flux` 类型不声明它们，`MainFlux` 才声明（`tasks` 可选：需要 `tasks` 权限）。不用 `defineMain` 的话，就得自己把全局 `flux` 强转成 `MainFlux`。
 - 运行时的值请从 `fluxdown-plugin-sdk/runtime` 导入，包根只导入**类型**（`import type { ViewEvent } from "fluxdown-plugin-sdk"`，构建时会被擦除）。包根模块同时重新导出了 manifest 校验器和运行时辅助函数；值的导入都走专用子路径，产物更小也更可预期。
 

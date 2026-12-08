@@ -108,15 +108,6 @@ export const METHOD = {
   DAEMON_NET_INTERFACES: 'daemon.net.interfaces',
   DAEMON_NET_MEASURE_ROUTES: 'daemon.net.measureRoutes',
 
-  DAEMON_RSS_LIST_SOURCES: 'daemon.rss.listSources',
-  DAEMON_RSS_GET_ITEMS: 'daemon.rss.getItems',
-  DAEMON_RSS_GET_IMAGE: 'daemon.rss.getImage',
-  DAEMON_RSS_CREATE_SOURCE: 'daemon.rss.createSource',
-  DAEMON_RSS_UPDATE_SOURCE: 'daemon.rss.updateSource',
-  DAEMON_RSS_DELETE_SOURCE: 'daemon.rss.deleteSource',
-  DAEMON_RSS_REFRESH_SOURCE: 'daemon.rss.refreshSource',
-  DAEMON_RSS_ITEM_ACTION: 'daemon.rss.itemAction',
-  DAEMON_RSS_VALIDATE: 'daemon.rss.validate',
   DAEMON_LINK_PROBE: 'daemon.link.probe',
 
   DAEMON_PLUGIN_LIST: 'daemon.plugin.list',
@@ -288,7 +279,6 @@ export const CAPABILITY_DAEMON_TASKS = 'daemon.tasks';
 export const CAPABILITY_DAEMON_QUEUES = 'daemon.queues';
 export const CAPABILITY_DAEMON_GROUPS = 'daemon.groups';
 export const CAPABILITY_DAEMON_CONFIG = 'daemon.config';
-export const CAPABILITY_DAEMON_RSS = 'daemon.rss';
 export const CAPABILITY_DAEMON_PLUGINS = 'daemon.plugins';
 export const CAPABILITY_DAEMON_COMPONENTS = 'daemon.components';
 export const CAPABILITY_DAEMON_WEBHOOKS = 'daemon.webhooks';

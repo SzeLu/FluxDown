@@ -653,14 +653,6 @@ function applyEngineMessage(draft: DaemonDraft, message: WsServerMsg): void {
     case 'groupsChanged':
       draft.set('groups', message.groups)
       return
-    case 'rssSourcesChanged':
-      draft.set('rssSources', message.sources)
-      return
-    case 'rssItemsChanged': {
-      const revisions = draft.snapshot.rssItemRevisions
-      draft.set('rssItemRevisions', { ...revisions, [message.sourceId]: (revisions[message.sourceId] ?? 0) + 1 })
-      return
-    }
     case 'webhookDeliveriesChanged':
       draft.set('webhookDeliveries', mergeWebhookDeliveries(draft.snapshot.webhookDeliveries, message.deliveries))
       return
@@ -749,9 +741,6 @@ function applyDaemonEventTo(draft: DaemonDraft, event: DaemonEvent): void {
       return
     case 'configChanged':
       draft.set('config', event.data)
-      return
-    case 'rssChanged':
-      draft.set('rssItemRevisions', { ...draft.snapshot.rssItemRevisions, [event.data.sourceId]: event.data.itemRevision })
       return
     case 'pluginsChanged':
       draft.set('plugins', event.data)

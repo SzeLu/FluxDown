@@ -31,7 +31,7 @@ describe('canCopyUrls', () => {
   test('单选磁力与导入种子隐藏，其余保留', () => {
     expect(canCopyUrls([magnet])).toBe(false)
     expect(canCopyUrls([imported])).toBe(false)
-    expect(canCopyUrls([task('bt', 'torrent-file://local', 'https://rss.example/a.torrent')])).toBe(true)
+    expect(canCopyUrls([task('bt', 'torrent-file://local', 'https://feed.example/a.torrent')])).toBe(true)
     expect(canCopyUrls([task('http', 'https://e.com/a.zip')])).toBe(true)
   })
 

@@ -270,7 +270,7 @@ function runScenario(seed: number, steps: number, viaApply: boolean): void {
     sortKey: 'smart',
     sortDir: 'desc',
   }
-  let daemon = { tasks: scenario.tasks, taskRuntime: {}, pendingSelections: [], rssItemRevisions: {}, priority: [], plugins: [] } as unknown as DaemonSnapshot
+  let daemon = { tasks: scenario.tasks, taskRuntime: {}, pendingSelections: [], priority: [], plugins: [] } as unknown as DaemonSnapshot
   /** 经 apply 层应用一批任务事件（有时连应用几批再出帧，模拟消费者漏帧）。 */
   const applyTaskEvents = (events: DaemonEvent[]): void => {
     const cut = Math.floor(random() * (events.length + 1))
@@ -530,7 +530,7 @@ describe('RowEngine 基本语义', () => {
         .sort((left, right) => compareViews({ sort_key: 'smart', sort_dir: 'desc' }, left, right))
         .map((view) => view.key)
     const engine = new RowEngine()
-    let snapshot = { tasks: all, taskRuntime: {}, pendingSelections: [], rssItemRevisions: {}, priority: [], plugins: [] } as unknown as DaemonSnapshot
+    let snapshot = { tasks: all, taskRuntime: {}, pendingSelections: [], priority: [], plugins: [] } as unknown as DaemonSnapshot
     const smart = (tasks: readonly TaskDto[]): RowEngineInput => base(tasks as TaskDto[], { sortKey: 'smart', sortDir: 'desc' })
     expect(keys(engine.update(smart(snapshot.tasks), clock()))).toEqual(expected(snapshot.tasks as TaskDto[]))
     // 删 40 个（超过逐个 splice 上限、走分段复制）。

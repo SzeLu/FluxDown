@@ -164,11 +164,6 @@ export default {
       fd: "Wyłącz komputer (opcjonalne opóźnienie)",
       gd: "Wyłącz komputer, uruchom ponownie, przejdź do trybu hibernacji lub otwórz plik",
     },
-    rss: {
-      label: "Automatyczne pobieranie RSS",
-      fd: "Filtry włączenia/wyłączenia/regex, unikalizacja odcinków, działanie bezobsługowe",
-      gd: "Niedostępne",
-    },
     category: {
       label: "Kategorie pobierania",
       fd: "Przekierowanie według typu, rozszerzenia, maski URL lub wyrażenia regularnego",

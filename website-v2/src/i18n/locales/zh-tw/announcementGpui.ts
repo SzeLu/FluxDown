@@ -99,7 +99,7 @@ export default {
     {
       id: "fluxdownd",
       role: "下載核心",
-      desc: "擁有引擎與資料庫：任務、佇列、排程、RSS、外掛程式及 Webhook。",
+ desc: "擁有引擎與資料庫：任務、佇列、排程外掛程式及 Webhook。",
     },
   ],
   archAfter:

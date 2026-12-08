@@ -98,10 +98,6 @@ export async function exportLogs(): Promise<void> {
 }
 
 const PLUGIN_IMAGE_MAX_BYTES = 4 * 1024 * 1024
-const RSS_IMAGE_MAX_BYTES = 512 * 1024
-
-export class RssImageProxyUnverifiableError extends Error {}
-
 /** Fetch one authenticated, bounded PNG resource for a live plugin view session. */
 export function fetchPluginImage(session: string, id: string, signal: AbortSignal): Promise<Blob> {
   return fetchBoundedPng(
@@ -110,12 +106,6 @@ export function fetchPluginImage(session: string, id: string, signal: AbortSigna
     'plugin image',
     signal,
   )
-}
-
-/** Fetch one stored RSS image via the agent, using the current bearer rather than a URL token. */
-export function fetchRssImage(sourceId: string, guid: string, index: number, signal: AbortSignal): Promise<Blob> {
-  const query = new URLSearchParams({ sourceId, guid, index: String(index) })
-  return fetchBoundedPng(`/api/web/rss-images?${query}`, RSS_IMAGE_MAX_BYTES, 'RSS image', signal)
 }
 
 async function fetchBoundedPng(url: string, maxBytes: number, label: string, signal: AbortSignal): Promise<Blob> {
@@ -132,10 +122,6 @@ async function fetchBoundedPng(url: string, maxBytes: number, label: string, sig
       redirect: 'error',
       signal: controller.signal,
     })
-    if (response.status === 403 && response.headers.get('X-FluxDown-Rss-Image-Proxy-Unverifiable') === '1') {
-      controller.abort()
-      throw new RssImageProxyUnverifiableError('RSS image proxy cannot verify the destination')
-    }
     if (
       !response.ok
       || response.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'image/png'

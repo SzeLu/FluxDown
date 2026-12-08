@@ -11,7 +11,7 @@ describe('dynamic chrome catalog', () => {
     setPluginChromeSpecs([spec])
     expect(notified).toBe(1)
     expect(getChromeCatalog().length).toBe(CHROME_CATALOG.length + 1)
-    expect(normalizeLayout(null, getChromeCatalog()).railTop).toEqual(['downloads', 'rss', 'webhooks', 'dht-radar', 'plugin:a@x:dash'])
+    expect(normalizeLayout(null, getChromeCatalog()).railTop).toEqual(['downloads', 'webhooks', 'dht-radar', 'plugin:a@x:dash'])
     // 存储里把插件项放到标题栏，目录带着它时被找回
     const stored = { titleLeading: ['plugin:a@x:dash'] }
     expect(normalizeLayout(stored, getChromeCatalog()).titleLeading.includes('plugin:a@x:dash')).toBe(true)
@@ -26,9 +26,9 @@ describe('dynamic chrome catalog', () => {
     expect(CHROME_CATALOG.filter((spec) => spec.fixed).map((spec) => spec.id)).toEqual(['downloads', 'settings'])
     const spec = { id: 'plugin:a@x:dash', defaultZone: 'railTop' as const, families: ['rail', 'title'] as const }
     setPluginChromeSpecs([spec])
-    const layout = normalizeLayout({ hidden: ['plugin:a@x:dash', 'downloads', 'settings', 'rss'] }, getChromeCatalog())
+    const layout = normalizeLayout({ hidden: ['plugin:a@x:dash', 'downloads', 'settings', 'dht-radar'] }, getChromeCatalog())
     // 存储值没摆放 diskFree：默认隐藏条目按目录顺序加入。
-    expect(layout.hidden).toEqual(['rss', 'diskFree', 'plugin:a@x:dash'])
+    expect(layout.hidden).toEqual(['dht-radar', 'diskFree', 'plugin:a@x:dash'])
     setPluginChromeSpecs([])
   })
 })
@@ -44,7 +44,7 @@ describe('static chrome catalog', () => {
   })
 
   test('旧布局里存的 assistant / account 条目被丢弃', () => {
-    const layout = normalizeLayout({ railTop: ['downloads', 'assistant', 'rss'], railBottom: ['account'] }, CHROME_CATALOG)
+    const layout = normalizeLayout({ railTop: ['downloads', 'assistant', 'dht-radar'], railBottom: ['account'] }, CHROME_CATALOG)
     expect(layout.railTop.includes('assistant')).toBe(false)
     expect(layout.railBottom.includes('account')).toBe(false)
   })

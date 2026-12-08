@@ -46,7 +46,6 @@ The key you set during setup is also the **Access Token** shown under **Settings
 
 ![Web UI main screen with activity rail, sidebar, toolbar, task list and status bar](/docs/web-ui/main.en.webp)
 
-- **Activity rail** (far left) - **Downloads**, **RSS**, and **Push Notifications** pages; the account entry and **Settings** sit at the bottom. Plugins can add their own entries.
 - **Sidebar** - the **Status** folder, **Queues**, and optionally **Devices**. See below.
 - **Title bar / toolbar** - **New Task**, **Pause All**, **Resume All**, **Retry failed tasks**, a search box, and the **View** button. A dot on the right shows the connection state.
 - **Task list** - one row per task, with a detail panel for the selected task.

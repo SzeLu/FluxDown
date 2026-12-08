@@ -3,7 +3,7 @@
 
 import type { CustomCategoryDto } from '../../../lib/rpc'
 import { compileWildcard } from '../../../lib/categoryRoute'
-import { compileEngineRegex } from '../../rss/filter'
+import { compileEngineRegex } from '../../../lib/engineRegex'
 import { extensionOf, shareUrl } from './task'
 import type { DownloadTaskView } from './task'
 

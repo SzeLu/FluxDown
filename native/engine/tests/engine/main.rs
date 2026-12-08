@@ -41,7 +41,6 @@ mod post_only;
 mod proxy_rules;
 mod proxy_switch;
 mod realtest;
-mod rss_pipeline;
 mod site_auth_flow;
 mod task_referrer_snapshot;
 mod tls_client_hello;

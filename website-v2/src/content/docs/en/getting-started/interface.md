@@ -8,7 +8,6 @@ The main window has five areas: an activity rail, a sidebar, a toolbar, the task
 
 ![FluxDown desktop main window with numbered callouts for the activity rail, sidebar, toolbar, task list, and status bar](/docs/desktop/main-window-annotated.en.webp)
 
-1. **Activity rail** - switches between pages (Downloads, RSS, Notifications); account and **Settings** sit at the bottom.
 2. **Sidebar** - filters the list by status, category, and queue.
 3. **Toolbar** - New Task, task actions, search, and the **View** menu.
 4. **Task list** - one row per task.
@@ -19,7 +18,6 @@ The main window has five areas: an activity rail, a sidebar, a toolbar, the task
 The narrow icon column on the far left:
 
 - **Downloads** - the page described here.
-- **RSS** and **Notifications** - RSS subscriptions and push-notification channels. Each can be hidden under **Settings → General → Activity Bar**.
 - **Account** and **Settings** - at the bottom of the rail.
 
 ## Sidebar

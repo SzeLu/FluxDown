@@ -373,7 +373,6 @@ To test the package the way a user would install it, first **uninstall the dev c
 ## 8. Where to go next
 
 - **Ship it:** bump `version` in `manifest.json` for every release, then follow [Packaging & market](/docs/en/plugins/packaging/) to publish the `.fxplug` to the plugin index.
-- **More capabilities:** [Hooks guide](/docs/en/plugins/hooks-guide/) (retries, ffmpeg, yt-dlp), [Auth guide](/docs/en/plugins/auth-guide/) (login flows), [Subscription guide](/docs/en/plugins/subscription-guide/), [UI guide](/docs/en/plugins/ui-guide/) (inputs, tables, timers, settings and task-detail tabs), [Desktop UI guide](/docs/en/plugins/desktop-ui-guide/).
 - **When something is off:** [Debugging](/docs/en/plugins/debugging/).
 - **Reference:** [SDK & CLI](/docs/en/plugins/sdk/), [Manifest](/docs/en/plugins/manifest/), [API](/docs/en/plugins/api-reference/), [Views](/docs/en/plugins/views/).
 - **Full examples** in the repository: [`feature-demo`](https://github.com/zerx-lab/FluxDown/tree/main/packages/plugin-sdk/examples/feature-demo) (every capability, with an acceptance checklist) and [`youtube-down`](https://github.com/zerx-lab/FluxDown/tree/main/packages/plugin-sdk/examples/youtube-down) (a self-contained site parser, bundled third-party scripts, `memoryLimitMb`, multi-file listings, DOM sniffing rules).

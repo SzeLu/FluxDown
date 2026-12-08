@@ -1,8 +1,7 @@
 //! MCP（Model Context Protocol）兼容端点（`POST /mcp`）。
 //!
 //! 让 AI 客户端（Claude Desktop / Cursor / Cline 等）把 FluxDown 当作 MCP
-//! server：以自然语言驱动「新建下载 / 查询任务 / 暂停恢复 / 删除 / 列队列 /
-//! 管理 RSS 订阅」。
+//! server：以自然语言驱动「新建下载 / 查询任务 / 暂停恢复 / 删除 / 列队列」。
 //!
 //! # 传输层
 //!
@@ -29,7 +28,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::service::ApiHost;
-use fluxdown_protocol::daemon::{CreateTaskRequest, RssSourceDto};
+use fluxdown_protocol::daemon::CreateTaskRequest;
 
 /// 服务端声明支持的 MCP 协议版本（初始化时若客户端未指定则回退到此值）。
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -181,38 +180,8 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "queue_list",
-            "description": "List the named download queues and their settings — concurrency limit, speed limit and default directory. Takes no arguments; returns `{ queues }`. Use a queue's ID as the `queueId` of download_add or rss_add.",
+            "description": "List the named download queues and their settings — concurrency limit, speed limit and default directory. Takes no arguments; returns `{ queues }`. Use a queue's ID as the `queueId` of download_add.",
             "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "rss_list",
-            "description": "List the RSS subscriptions with their configuration and runtime state — unread count, last fetch time and last failure reason. Takes no arguments; returns `{ sources }`.",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "rss_add",
-            "description": "Subscribe to an RSS feed and start polling it on a schedule. Only `url` is required; omitted options fall back to engine defaults. Returns `{ sourceId }`.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "url": str_prop("Address of the RSS feed to poll. Required."),
-                    "name": str_prop("Display name for the subscription. Empty = backfilled from the feed title."),
-                    "queueId": str_prop("Named queue for tasks created from this feed; see queue_list. Empty = the default queue."),
-                    "saveDir": str_prop("Absolute destination directory for tasks created from this feed. Empty = the queue's directory, falling back to the global default."),
-                    "intervalMinutes": { "type": "integer", "description": "Minutes between feed fetches. 0 = the engine default of 30." },
-                    "autoDownload": { "type": "boolean", "description": "Automatically create a download task for each new item that matches the feed's rules. Defaults to true; false only collects items for manual picking." }
-                },
-                "required": ["url"]
-            }
-        },
-        {
-            "name": "rss_remove",
-            "description": "Delete an RSS subscription along with the items it collected. Download tasks already created from it are kept. Returns `{ removed: sourceId }`.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "sourceId": str_prop("ID of the subscription to delete, as returned by rss_list or rss_add. Required.") },
-                "required": ["sourceId"]
-            }
         }
     ])
 }
@@ -355,31 +324,6 @@ async fn call_tool(name: &str, args: &Value, host: &dyn ApiHost) -> Result<Value
             let queues = host.list_queues().await.map_err(|e| e.to_string())?;
             Ok(json!({ "queues": queues }))
         }
-        "rss_list" => {
-            let sources = host.list_rss_sources().await.map_err(|e| e.to_string())?;
-            Ok(json!({ "sources": sources }))
-        }
-        "rss_add" => {
-            // args 与 RssSourceDto 同为 camelCase，直接反序列化；未给的字段走
-            // serde 默认值，再由引擎归一（间隔 0 → 30 分钟等）。
-            let req: RssSourceDto = serde_json::from_value(args.clone())
-                .map_err(|e| format!("invalid arguments: {e}"))?;
-            if req.url.trim().is_empty() {
-                return Err("url is required".to_string());
-            }
-            let source_id = host
-                .create_rss_source(req)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "sourceId": source_id }))
-        }
-        "rss_remove" => {
-            let source_id = require_source_id(args)?;
-            host.delete_rss_source(source_id)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "removed": source_id }))
-        }
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -389,14 +333,6 @@ fn require_task_id(args: &Value) -> Result<&str, String> {
     match args.get("taskId").and_then(|v| v.as_str()) {
         Some(id) if !id.is_empty() => Ok(id),
         _ => Err("taskId is required".to_string()),
-    }
-}
-
-/// 从 `arguments` 取出非空 `sourceId`。
-fn require_source_id(args: &Value) -> Result<&str, String> {
-    match args.get("sourceId").and_then(|v| v.as_str()) {
-        Some(id) if !id.is_empty() => Ok(id),
-        _ => Err("sourceId is required".to_string()),
     }
 }
 
@@ -446,7 +382,6 @@ mod tests {
     #[derive(Default)]
     struct FakeHost {
         tasks: Vec<TaskDto>,
-        rss_sources: Vec<RssSourceDto>,
         calls: Mutex<Vec<String>>,
     }
 
@@ -477,7 +412,6 @@ mod tests {
             file_hash: String::new(),
             referrer: String::new(),
             group_id: String::new(),
-            rss_source_id: String::new(),
             origin_url: String::new(),
             auto_route: String::new(),
             source_bytes: Default::default(),
@@ -497,17 +431,6 @@ mod tests {
             bt_download_limit_bps: 0,
             bt_super_seeding: false,
         }
-    }
-
-    /// 只给必填 `url` 与两个可读字段，其余走 serde 默认值——与真实客户端的
-    /// 最小载荷一致。
-    fn sample_rss_source(id: &str) -> RssSourceDto {
-        serde_json::from_value(json!({
-            "sourceId": id,
-            "url": "https://example.com/feed.xml",
-            "name": "示例订阅",
-        }))
-        .unwrap()
     }
 
     #[async_trait]
@@ -544,17 +467,6 @@ mod tests {
         }
         async fn list_queues(&self) -> Result<Vec<QueueDto>, ApiError> {
             Ok(vec![])
-        }
-        async fn list_rss_sources(&self) -> Result<Vec<RssSourceDto>, ApiError> {
-            Ok(self.rss_sources.clone())
-        }
-        async fn create_rss_source(&self, req: RssSourceDto) -> Result<String, ApiError> {
-            self.record(&format!("rss_create:{}:{}", req.url, req.interval_minutes));
-            Ok("new-source-id".to_string())
-        }
-        async fn delete_rss_source(&self, id: &str) -> Result<(), ApiError> {
-            self.record(&format!("rss_delete:{id}"));
-            Ok(())
         }
         async fn submit_external(&self, _req: DownloadRequest) -> Result<(), ApiError> {
             Ok(())
@@ -611,7 +523,7 @@ mod tests {
             .await
             .unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12);
+        assert_eq!(tools.len(), 9);
         assert!(tools.iter().any(|t| t["name"] == "download_add"));
         // 每个工具都必须带 inputSchema。
         assert!(tools.iter().all(|t| t["inputSchema"].is_object()));
@@ -717,7 +629,6 @@ mod tests {
                 sample_task("b", 2),
                 sample_task("c", 1),
             ],
-            rss_sources: vec![],
             calls: Mutex::new(vec![]),
         };
         let resp = call(
@@ -741,62 +652,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(host.calls.lock().unwrap()[0], "delete:t1:true");
-    }
-
-    #[tokio::test]
-    async fn rss_tools_dispatch_to_host_with_camel_case_arguments() {
-        let host = FakeHost {
-            rss_sources: vec![sample_rss_source("s1")],
-            ..Default::default()
-        };
-
-        let listed = call(
-            &host,
-            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"rss_list","arguments":{}}}"#,
-        )
-        .await
-        .unwrap();
-        let text = listed["result"]["content"][0]["text"].as_str().unwrap();
-        let payload: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(payload["sources"][0]["sourceId"], "s1");
-
-        let added = call(
-            &host,
-            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"rss_add","arguments":{"url":"https://example.com/feed.xml","intervalMinutes":15,"autoDownload":false}}}"#,
-        )
-        .await
-        .unwrap();
-        assert_eq!(added["result"]["isError"], false);
-        assert!(
-            added["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("new-source-id")
-        );
-
-        call(
-            &host,
-            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"rss_remove","arguments":{"sourceId":"s1"}}}"#,
-        )
-        .await
-        .unwrap();
-
-        // 缺 url 在派发层就被拦下，不打到宿主。
-        let bad = call(
-            &host,
-            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"rss_add","arguments":{}}}"#,
-        )
-        .await
-        .unwrap();
-        assert_eq!(bad["result"]["isError"], true);
-
-        assert_eq!(
-            *host.calls.lock().unwrap(),
-            [
-                "rss_create:https://example.com/feed.xml:15",
-                "rss_delete:s1"
-            ]
-        );
     }
 
     #[tokio::test]

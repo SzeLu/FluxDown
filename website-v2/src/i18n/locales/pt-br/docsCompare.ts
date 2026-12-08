@@ -164,11 +164,6 @@ export default {
       fd: "Desligar (com atraso opcional)",
       gd: "Desligar, reiniciar, hibernar ou abrir um arquivo",
     },
-    rss: {
-      label: "Auto-download de RSS",
-      fd: "Filtros de inclusão/exclusão/regex, desduplicação de episódios, modo automático",
-      gd: "Não disponível",
-    },
     category: {
       label: "Categorias de download",
       fd: "Rotear por tipo, extensão, curinga de URL ou regex",

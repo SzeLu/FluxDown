@@ -1,10 +1,8 @@
 ---
-description: RSS 过滤 / 文件名解析 / Webhook 事件与端点 / 线程数风险档 / 代理直连名单归一化 / 站点代理与 UA 规则 / 防吸血名字规则改动须同步 Web、扩展、agent 与各端
+description: 文件名解析 / Webhook 事件与端点 / 线程数风险档 / 代理直连名单归一化 / 站点代理与 UA 规则 / 防吸血名字规则改动须同步 Web、扩展、agent 与各端
 condition: '[\s\S]'
 scope: "tool:edit, tool:write"
 globs:
-  - '**/native/engine/src/rss/filter.rs'
-  - '**/web/src/pages/rss/filter{,.test}.ts'
   - '**/native/engine/src/naming/**'
   - '**/fluxDown/utils/filename{,.test}.ts'
   - '**/native/engine/src/webhook.rs'
@@ -32,11 +30,7 @@ globs:
 interruptMode: never
 ---
 
-你正在改动引擎侧纯逻辑（RSS 过滤 / 文件名 / Webhook / 线程数 / 代理直连名单 / 站点代理规则）的一侧。下列条目里，标题是事实源一侧、「→」后是必须同回合同步的镜像端：改任一侧都要把另一侧过一遍；有共享夹具的先改夹具用例，再改两侧实现，两侧测试都要跑（`/verify` 第 3 步）。只改了一侧就交付 = 不完整。
-
-## `engine/src/rss/filter.rs`
-
-→ `web/src/pages/rss/filter.ts`（两份逐条对齐，`filter.test.ts` 复用 Rust 用例；预览与实际下载必须一致）
+你正在改动引擎侧纯逻辑（文件名 / Webhook / 线程数 / 代理直连名单 / 站点代理规则）的一侧。下列条目里，标题是事实源一侧、「→」后是必须同回合同步的镜像端：改任一侧都要把另一侧过一遍；有共享夹具的先改夹具用例，再改两侧实现，两侧测试都要跑（`/verify` 第 3 步）。只改了一侧就交付 = 不完整。
 
 ## `native/engine/src/naming/{disposition,charset}.rs`（Content-Disposition 解析、旧式字节打分解码、TLD / 页面字符集先验）
 

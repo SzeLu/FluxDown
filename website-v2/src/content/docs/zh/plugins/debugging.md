@@ -107,7 +107,6 @@ Web 端没有可打开的文件夹，请用**导出日志**。（旧版服务端
 
 ### 熔断器
 
-resolver、拦截器、订阅 provider 或 `main` 调用中，**连续** 3 次超时或内存超限，会让插件被自动禁用（出现其他结果即清零；hooks 和 `authenticate` 不计入）。你会收到提示（「插件「…」已因连续失败被自动禁用，可在「设置 → 扩展 → 插件」中重新启用」），日志里有 `[plugin] <identity> 连续超时，已自动熔断禁用`，需要这个插件的任务会失败，报 `插件 <identity> 已被熔断自动禁用；重新启用插件，或选择「忽略插件重试」按原始链接下载`。常见原因：`flux.fetch` 在等一个永远不回应的主机、死循环、把巨大的响应读进内存。可以在 manifest 里调低 `timeoutMs` 来比默认值（resolver 10 秒，拦截器 5 秒）更快失败，给 `flux.fetch` 加上错误处理，然后重新启用。
 
 ## 安装与校验报错
 
@@ -128,7 +127,6 @@ resolver、拦截器、订阅 provider 或 `main` 调用中，**连续** 3 次�
 | `identity '…' 非法：须匹配 ^[a-z0-9_-]+@[a-z0-9_-]+$` | identity 不是由小写字母、数字、`_`、`-` 组成的 `作者@名称`。 | 改名，例如 `me@my-plugin`。不能有点，不能有大写。 |
 | `name 不可为空` | `name` 为空。 | 填上。 |
 | `version '…' 非法：须为 MAJOR.MINOR.PATCH` | 不是用点分隔的三个数字。 | 用 `1.0.0`。SDK 和插件索引更严格：不能有 `v` 前缀和后缀。 |
-| `v1 每插件至多一个 resolver` / `v1 每插件至多一个 subscription provider` | `resolvers` / `subscriptions` 里有多个条目。 | 只保留一个。 |
 | `resolver entry 路径 '…' 非法`（`hooks entry`、`auth entry`、`subscription entry`、`main entry`、`icon`、`sniffRules` 同理） | 绝对路径、盘符、`..`、空段或控制字符。 | 使用包内的相对路径，例如 `resolve.js`。 |
 | `resolver match.urls 不可为空` / `hooks match.urls 不可为空` | 规则列表为空。 | 添加一条规则，或者干脆不写 `hooks.match`。 |
 | `interceptors entry 路径 '…' 非法` | 路径规则与其他入口相同。 | 使用包内的相对路径，例如 `intercept.js`。 |
@@ -157,7 +155,6 @@ resolver、拦截器、订阅 provider 或 `main` 调用中，**连续** 3 次�
 | `setting key 不可为空` | 设置项的 key 为空。 | 填上。 |
 | `setting '<key>': …` | 某个设置项有问题——widget 与类型不匹配、`select` 没有 `options`、`default` 不在选项里、`min` > `max`、数字或布尔的默认值不对。 | 见 [Manifest 参考](/docs/zh/plugins/manifest/)。 |
 | `setting '<key>': pattern 非法（JS RegExp 编译失败）` | `pattern` 不是合法的 JavaScript 正则表达式。 | 修正正则。 |
-| `包内缺少文件 '…'` | manifest 声明的某个文件不在文件夹或 zip 里：`main`、`resolvers`、`hooks`、`interceptors`、`auth` 或 `subscriptions` 的入口，某个 `desktop` 入口，或 `sniffRules`。信息里的路径与 `manifest.json` 中的写法一致。`dist/` 被清空或从未构建的开发模式插件，在安装和**重新加载**时就会这样报错（该行显示**加载失败**），而不是等到任务调用 resolver 时才发现。SDK 校验还会检查 `icon`。 | 创建该文件，或改对路径。SDK 项目要检查：脚本是否列在 `fluxdown-plugin.config.json` 的 `entries` 里，输出名是否一致。重新构建后点**重新加载**。 |
 | `读取入口文件 '…' 失败: …` | 入口文件存在但读不出来（没有权限、路径是个目录，或文件不是合法的 UTF-8）；冒号之后是系统错误。出现的场合同上。 | 修好权限或文件（UTF-8 文本），然后**重新加载**。 |
 | `main entry '…' 扩展名须为 .js` | `main` 不是 `.js` 文件。 | 改名。 |
 | `sniffRules '…' 扩展名须为 .json` / `sniffRules format 须为 fluxdown-sniff-pack` / `sniffRules 至多 500 条规则` / `sniffRules 文件超过 262144 字节` | 嗅探规则包有问题。 | 见 [Manifest 参考](/docs/zh/plugins/manifest/)。 |
@@ -201,7 +198,6 @@ resolver 失败时，任务会进入**下载失败**，信息以 `[插件] <iden
 | 信息 | 原因 | 解决 |
 |---|---|---|
 | `插件运行时错误: <你的错误信息>` | 你的脚本抛了异常（或者某个被拒绝的 `await` 没有捕获）。`<你的错误信息>` 就是 `error.message`。 | 看它前面的日志行；想自己处理失败，就给 `flux.fetch` 包上 `try/catch`。 |
-| `插件运行时错误: 入口 resolve 未定义` | 脚本跑了，但没有在 `globalThis.resolve` 上放函数——漏了 `defineResolver(...)`、函数名写错，或者用了 ES 的 `export` 而不是全局函数。 | 定义 `resolve`。hook 的名字是 `onStart`/`onError`/`onDone`/`onMetaProbed`/`onCancel`；auth 是 `authenticate`；订阅是 `subscribe`。 |
 | `脚本编译失败: …` | 脚本有语法错误。 | 修正。 |
 | `脚本执行超时` | 调用没有在预算内完成（默认 10 秒；resolver 最多 120 秒，其他类别最多 30 秒），或脚本用尽了 CPU 预算（以前显示为 `插件运行时错误: Error: interrupted …`）。计入熔断。 | 提速或减少请求数；确实有慢站点时调大 `timeoutMs`（resolver 最多 120000，其他最多 30000）。 |
 | `脚本超出内存上限` | 使用超过内存预算（默认 64 MB）。计入熔断。 | 不要持有大响应；谨慎对待被 `truncated` 截断的响应体。确实需要更多内存的 resolver 可声明 `memoryLimitMb`（最多 512）。 |

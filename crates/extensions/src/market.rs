@@ -489,7 +489,6 @@ mod tests {
             settings_values: HashMap::new(),
             permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
             auth_supported: false,
-            subscription_provider_ids: Vec::new(),
             resolver_urls: Vec::new(),
             resolver_url_conflicts: Vec::new(),
             load_status: "Loaded".to_owned(),

@@ -28,16 +28,15 @@ pub(crate) const CHROME_LAYOUT_PREF: &str = "ui.chrome_layout";
 pub(crate) fn catalog() -> Vec<ChromeItemSpec> {
     let activity = ActivityEntry::ALL.into_iter().map(|entry| {
         let (zone, families) = match entry {
-            ActivityEntry::Downloads
-            | ActivityEntry::Rss
-            | ActivityEntry::Webhooks
-            | ActivityEntry::DhtRadar => (ChromeZone::RailTop, ChromeFamilies::ALL),
+            ActivityEntry::Downloads | ActivityEntry::Webhooks | ActivityEntry::DhtRadar => {
+                (ChromeZone::RailTop, ChromeFamilies::ALL)
+            }
             ActivityEntry::Settings => (ChromeZone::RailBottom, ChromeFamilies::ALL),
         };
         let spec = ChromeItemSpec::new(entry.layout_id(), zone, families);
         match entry {
             ActivityEntry::Downloads | ActivityEntry::Settings => spec.fixed(),
-            ActivityEntry::Rss | ActivityEntry::Webhooks | ActivityEntry::DhtRadar => spec,
+            ActivityEntry::Webhooks | ActivityEntry::DhtRadar => spec,
         }
     });
     let widgets = DownloadWidget::ALL.into_iter().map(|widget| {

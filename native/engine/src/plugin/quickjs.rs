@@ -26,7 +26,7 @@ use super::runtime::{
     ArchiveRequest, ArchiveResult, AuthRequest, AuthResult, ExecutionBudget, FfmpegSpec,
     HostContext, HostEvents, PluginBridge, PluginEntryKind, PluginError, PluginEvent, PluginHost,
     PluginLogLevel, PluginScript, PluginTaskPort, ResolveRequest, ResolveResult, ScriptRuntime,
-    SubscriptionRequest, YtdlpSpec,
+    YtdlpSpec,
 };
 
 /// 硬顶（**CPU/中断**预算）：单次调用的 JS 字节码执行不得跨过该墙——interrupt
@@ -67,7 +67,7 @@ pub struct QuickJsScriptRuntime {
     runtime: Option<tokio::runtime::Runtime>,
     /// runtime 的 handle（cheap clone，供 `spawn_handle` 恒可用，与 runtime 生命周期同步）。
     handle: tokio::runtime::Handle,
-    /// resolve/subscription 共用信号量：容量 `max(max_concurrent, workers)`，随宿主并发上限
+    /// resolve 共用信号量：容量 `max(max_concurrent, workers)`，随宿主并发上限
     /// 经 [`ScriptRuntime::set_resolve_capacity`] 同步调整。
     resolve_sema: Arc<Semaphore>,
     /// `resolve_sema` 当前的目标容量（调整时据此算增减量）。
@@ -81,7 +81,7 @@ pub struct QuickJsScriptRuntime {
     ext_hook_sema: Arc<Semaphore>,
     /// `ext_hook_sema` 的排队中数量（防无界堆积）。
     ext_hook_waiters: Arc<AtomicUsize>,
-    /// auth 平面独立信号量（M-2）：与 resolve/subscription 物理隔离，登录轮询
+    /// auth 平面独立信号量（M-2）：与 resolve 物理隔离，登录轮询
     /// 不会挤占正常下载任务的 resolve permit，反之亦然。
     auth_sema: Arc<Semaphore>,
     /// 归档脚本使用独立信号量，限制不可信脚本运行时的并发数。
@@ -513,7 +513,7 @@ impl ScriptRuntime for QuickJsScriptRuntime {
         budget: ExecutionBudget,
         host: HostContext,
     ) -> Result<AuthResult, PluginError> {
-        // auth 平面独立信号量（M-2）：不与 resolve/subscription 共用容量，登录
+        // auth 平面独立信号量（M-2）：不与 resolve 共用容量，登录
         // 轮询挤不掉正常下载任务的 resolve permit。
         let permit = tokio::time::timeout(
             RESOLVE_ACQUIRE_TIMEOUT,
@@ -551,44 +551,6 @@ impl ScriptRuntime for QuickJsScriptRuntime {
             ));
         }
         Ok(result)
-    }
-
-    async fn invoke_subscription(
-        &self,
-        plugin: &PluginScript,
-        req: SubscriptionRequest,
-        settings_json: String,
-        bridge: Arc<dyn PluginBridge>,
-        budget: ExecutionBudget,
-        host: HostContext,
-    ) -> Result<String, PluginError> {
-        let permit = tokio::time::timeout(
-            RESOLVE_ACQUIRE_TIMEOUT,
-            self.resolve_sema.clone().acquire_owned(),
-        )
-        .await
-        .map_err(|_| PluginError::Overloaded)?
-        .map_err(|_| PluginError::Overloaded)?;
-        let _permit = permit;
-
-        let arg_json =
-            serde_json::to_string(&req).map_err(|e| PluginError::Runtime(e.to_string()))?;
-        let info_json = info_json(&plugin.identity, &plugin.version, &plugin.app_version);
-        self.run_script(
-            plugin.source.clone(),
-            "subscribe",
-            true,
-            arg_json,
-            settings_json,
-            info_json,
-            None,
-            None,
-            Some(bridge),
-            plugin.identity.clone(),
-            budget,
-            host,
-        )
-        .await
     }
 
     async fn invoke_hook(
@@ -1452,7 +1414,7 @@ mod tests {
     use crate::plugin::runtime::{
         ArchiveRequest, AuthRequest, BridgeHttpRequest, BridgeHttpResponse, ExecutionBudget,
         HostContext, PluginBridge, PluginEntryKind, PluginError, PluginLogLevel, PluginScript,
-        ResolveRequest, ResolveResult, ScriptRuntime, SubscriptionRequest,
+        ResolveRequest, ResolveResult, ScriptRuntime,
     };
 
     /// 测试桩：全空实现（OOM 测试不触网/不落盘）。
@@ -1610,57 +1572,6 @@ mod tests {
             matches!(err, PluginError::Timeout),
             "expected Timeout, got: {err:?}"
         );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn subscription_entry_returns_normalized_json() {
-        let rt = QuickJsScriptRuntime::new(1).expect("runtime");
-        let script = PluginScript {
-            identity: "test@subscription".to_string(),
-            source: r#"
-                globalThis.subscribe = async (ctx) => ({
-                  title: "Demo feed",
-                  link: ctx.url,
-                  items: [{
-                    guid: ctx.providerConfig,
-                    title: "Episode 1",
-                    link: ctx.url,
-                    enclosureUrl: "https://cdn.example/episode-1.mp4",
-                    enclosureLength: 42,
-                    pubDate: 1710000000
-                  }]
-                });
-            "#
-            .to_string(),
-            entry_fn_hint: PluginEntryKind::Subscription,
-            version: "1.0.0".to_string(),
-            app_version: "0.0.0".to_string(),
-        };
-        let raw = rt
-            .invoke_subscription(
-                &script,
-                SubscriptionRequest {
-                    provider_id: "demo-json".to_string(),
-                    source_id: "source-1".to_string(),
-                    url: "https://example.com/feed".to_string(),
-                    provider_config: "item-1".to_string(),
-                    cookies: String::new(),
-                    user_agent: "FluxDown/test".to_string(),
-                },
-                "{}".to_string(),
-                Arc::new(NullBridge),
-                ExecutionBudget {
-                    timeout: Duration::from_secs(5),
-                    memory_limit_bytes: 16 * 1024 * 1024,
-                },
-                HostContext::default(),
-            )
-            .await
-            .expect("subscription entry");
-        let value: serde_json::Value = serde_json::from_str(&raw).expect("json");
-        assert_eq!(value["title"], "Demo feed");
-        assert_eq!(value["items"][0]["guid"], "item-1");
-        assert_eq!(value["items"][0]["enclosureLength"], 42);
     }
 
     /// 用给定 host 上下文跑一段 resolver，返回其 `url` 字段（测试探针）。

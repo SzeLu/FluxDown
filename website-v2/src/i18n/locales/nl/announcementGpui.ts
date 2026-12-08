@@ -99,7 +99,7 @@ export default {
     {
       id: "fluxdownd",
       role: "Downloadkern",
-      desc: "Beheert de engine en de database: taken, wachtrijen, schema's, RSS, plugins en webhooks.",
+ desc: "Beheert de engine en de database: taken, wachtrijen, schema's plugins en webhooks.",
     },
   ],
   archAfter:

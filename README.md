@@ -38,14 +38,13 @@
 - **One engine, multiple clients** — native GPUI desktop, React Web UI and CLI
 - **Browser integration** — Chrome / Edge / Firefox extension with a 3-layer interception engine, plus a userscript
 - **AI-agent ready** — built-in MCP (Model Context Protocol) server: let Claude, Cursor & other AI clients manage your downloads
-- **Automation & remote management** — RSS subscriptions, scheduled queues, webhooks, plugins and LAN device direct connections
+- **Automation & remote management** — scheduled queues, webhooks, plugins and LAN device direct connections
 - **Local-first** — free and open source, no ads, no account required for local downloads; resumable state stored locally by default
 
 In Desktop or Web, group downloads by **Series title** to fold individual episodes together without moving files. Names like `Show.S01E100` and `剧名第05话` are recognised. A trailing ` - 05` also works for extensionless names, videos, common subtitle files and `.nfo` files. Release suffixes like `v2`, `END` and `[1080p]` are supported. Subtitles can include language tags, flags and the video extension, as in `Show - 05.mkv.pt_BR.forced.srt`. Existing task groups and torrent bundles keep their own structure.
 
 For a single local download in Desktop, **Use a named subfolder** reuses or creates a folder under the displayed save location. Recognised episodes use the series title; other downloads use the file or magnet name. Folder names follow the filesystem's case rules: `Show` and `show` group together in the view but can be separate folders on case-sensitive storage. A manually entered or picked directory takes precedence.
 
-Desktop RSS only collects history on the first fetch. **Download all eligible** queues new and initially collected items matching the current search after confirmation. If the eligible items change, review the new results and confirm again.
 
 ## Features
 
@@ -56,14 +55,14 @@ Desktop RSS only collects history on the first fetch. **Download all eligible** 
 | **Multi-Protocol** | Dedicated engines for HTTP/HTTPS, FTP, BitTorrent (DHT/UPnP/magnet), eD2K (server + Kad DHT source finding, MD4 verification), HLS (AES-decrypt) and DASH |
 | **BitTorrent Web Seeds** | On desktop and Web, right-click a torrent to add a BEP 19 source: a direct HTTP(S) file URL for a single-file torrent, or the root of a mirror that preserves the original torrent folder and file paths for a multi-file torrent. The server must support HTTP range requests. The address is saved with the task. |
 | **Queues & Speed Control** | Named queues, scheduling and token-bucket global rate limiting |
+| **Webhooks & Automation** | Task-event webhooks, JavaScript plugins, managed FFmpeg/yt-dlp components |
 | **Persistence & Resume** | SQLite with WAL by default; server deployments can use PostgreSQL; recover downloads from persisted state |
 | **Browser Integration** | Download interception, streaming media sniffing, Alt+Click bypass, right-click send and connection diagnostics |
 | **Desktop & Web UI** | GPUI desktop and React Web management, light/dark themes, custom themes, task details and segment visualization; desktop tray keeps the service available after the UI closes |
 | **Batch TXT Export** | Select tasks or select all in the download list, or use **Export task information (.txt)** from the new-download batch or resolved file list. Available in desktop and Web; resolved plugin lists are available in desktop and Web. |
-| **RSS & Automation** | Feed filters, unattended downloads, JavaScript plugins, managed FFmpeg/yt-dlp components and task-event webhooks |
 | **Torrent Radar** | Desktop and Web passively collect torrents announced on the DHT and let you browse them (off by default). Every 1,000 newly discovered entries (configurable) are copied into re-importable gzip JSON under `dht_radar_archive/` in the app data directory; copies are kept until you delete them |
 | **Remote Devices** | LAN device pairing and direct connections, no account required |
-| **APIs & CLI** | REST/OpenAPI, aria2-compatible JSON-RPC, MCP with 12 tools, and a CLI for scripts or standalone downloads |
+| **APIs & CLI** | REST/OpenAPI, aria2-compatible JSON-RPC, MCP with 9 tools, and a CLI for scripts or standalone downloads |
 
 Download-list exports include selected tasks from the current host.
 
@@ -151,7 +150,6 @@ Standalone mode cannot share a data directory with a running engine: stop the se
 
 | Interface | Endpoint | Purpose |
 |---|---|---|
-| REST management API | `/api/v1/*` | Tasks, queues, RSS and other management operations |
 | OpenAPI | `/api/v1/openapi.json` | Machine-readable API schema |
 | aria2-compatible JSON-RPC | `/jsonrpc` (HTTP / WebSocket) | Integration with aria2-compatible clients |
 | MCP | `/mcp` | AI-agent tools |
@@ -178,9 +176,6 @@ FluxDown ships a built-in **MCP server** so AI agents (Claude Desktop, Cursor, C
 | `download_pause_all` / `download_resume_all` | Pause / resume all tasks |
 | `download_remove` | Remove a task, optionally deleting downloaded files |
 | `queue_list` | List named queues and their configuration |
-| `rss_list` | List RSS subscriptions with their configuration and runtime state |
-| `rss_add` | Subscribe to an RSS feed and start polling it on a schedule |
-| `rss_remove` | Delete an RSS subscription and the items it collected |
 
 ### Client configuration
 
@@ -215,7 +210,7 @@ flowchart TD
     ENGINE --> DB[("SQLite / PostgreSQL")]
 ```
 
-- **Daemon owns downloads:** engine, download database, queues, RSS, plugins and webhooks.
+- **Daemon owns downloads:** engine, download database, queues, plugins and webhooks.
 - **Agent owns integration:** UI gateway, LAN device links, browser capture and desktop tray/lifecycle.
 - **Shared contracts:** `native/protocol` defines transport-independent DTOs, methods and events; `native/api` exposes REST, aria2 and MCP through `ApiHost`, without depending on the engine.
 - **Engine independence:** `EventSink` and `HostSelection` connect the engine to hosts. Only one engine may write to a data directory at a time; the diagram shows alternative hosts, not concurrent writers.

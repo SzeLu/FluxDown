@@ -12,7 +12,6 @@ Plugins can:
 - rewrite a task's URL before it starts (turn a share-page link into a direct link),
 - react to task events and post-process finished downloads,
 - log in to sites and reuse the credentials,
-- provide new subscription sources next to the built-in RSS,
 - add pages, settings tabs, task-detail tabs and commands to the app,
 - contribute sniffing rules to the browser extension.
 
@@ -26,7 +25,6 @@ Every row links to the tutorial for that capability and to the reference that li
 | **React to task events**, run ffmpeg / ffprobe / yt-dlp on finished files | `hooks` | `ffmpeg`, `ytdlp` (only for those tools) | [Hooks guide](/docs/en/plugins/hooks-guide/) | [API reference](/docs/en/plugins/api-reference/) |
 | **Intercept downloads** — read and change a task's request (URL, headers, cookies, body), connection count, streaming segments, credentials mid-run, and the finished file; decide whether a failed task is retried | `interceptors` | `intercept` | [Interceptors guide](/docs/en/plugins/interceptors-guide/) | [API reference](/docs/en/plugins/api-reference/) |
 | **Account login** (QR code, verification code, …) and authenticated requests | `auth` | `auth` | [Auth guide](/docs/en/plugins/auth-guide/) | [API reference](/docs/en/plugins/api-reference/) |
-| **Subscription provider** | `subscriptions` | none | [Subscription guide](/docs/en/plugins/subscription-guide/) | [API reference](/docs/en/plugins/api-reference/) |
 | **Portable UI** — pages, settings tab, task-detail tabs, commands, timers; the same code renders on desktop and Web | `main`, `contributes.views`, `contributes.commands`, `settings` | `tasks` to manage tasks, `background` to stay resident | [UI guide](/docs/en/plugins/ui-guide/) | [Views](/docs/en/plugins/views/) |
 | **Native desktop UI** — GPUI scripts with full desktop access | `contributes.views[].desktop` | `desktop` | [Desktop UI guide](/docs/en/plugins/desktop-ui-guide/) | [Views](/docs/en/plugins/views/) |
 | **Browser sniffing rules** | `contributes.sniffRules` | `browserRules` | [Manifest reference](/docs/en/plugins/manifest/) | [Manifest reference](/docs/en/plugins/manifest/) |
@@ -74,7 +72,6 @@ Scripts are loaded as classic scripts, not ES modules. Entry functions must end 
 - **Off the main loop.** Resolution runs on a dedicated thread pool; a slow script cannot freeze the app.
 - **Fail-closed.** If your script throws, times out, or returns garbage, the task goes to the *error* state with a message prefixed `[插件] <identity>:` (the marker means “plugin”). FluxDown never falls back to downloading the original page URL — that would save an HTML page as a video file. The user can explicitly bypass a broken plugin with **Ignore plugin retry** on the failed task.
 
-When several enabled plugins match the same URL, FluxDown asks the user which plugin to use the first time such a task starts (the dialog lists every matching plugin, sorted by `identity`) and can remember the choice as the site's default plugin; users manage these under Settings → Extensions → Site Defaults. Unattended downloads (RSS, remote dispatch, silent mode with follow-up choices skipped) never ask: they use the site's default plugin, otherwise the plugin with the lexicographically smallest `identity`.
 
 Tasks handled by a resolver skip the normal metadata probe, so if the same plugin also subscribes to `onMetaProbed`, that hook never fires for its own tasks (FluxDown logs a warning at load time).
 
@@ -148,6 +145,5 @@ A view that has both a `desktop` entry and `"portable": true` uses the native on
 
 1. [Your first plugin](/docs/en/plugins/your-first-plugin/) — a working resolver in plain JavaScript.
 2. [TypeScript project](/docs/en/plugins/typescript-project/) — resolver, hook, view and settings with the SDK, up to a packed `.fxplug`.
-3. Guides: [Hooks](/docs/en/plugins/hooks-guide/), [Interceptors](/docs/en/plugins/interceptors-guide/), [Page scripts](/docs/en/plugins/page-scripts-guide/), [Auth](/docs/en/plugins/auth-guide/), [Subscriptions](/docs/en/plugins/subscription-guide/), [Portable UI](/docs/en/plugins/ui-guide/), [Desktop UI](/docs/en/plugins/desktop-ui-guide/).
 4. [Debugging](/docs/en/plugins/debugging/) — logs, reload semantics, error messages and fixes.
 5. Reference: [Manifest](/docs/en/plugins/manifest/), [API](/docs/en/plugins/api-reference/), [Views](/docs/en/plugins/views/), [SDK & CLI](/docs/en/plugins/sdk/), [Permissions](/docs/en/plugins/permissions/), [Packaging & market](/docs/en/plugins/packaging/).

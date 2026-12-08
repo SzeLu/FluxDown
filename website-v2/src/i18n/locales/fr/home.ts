@@ -79,7 +79,6 @@ export default {
     layers: [
       { id: "fluxdown-desktop", role: "Interface", life: "À la demande", desc: "Fenêtres rendues par le GPU. S’ouvre instantanément, se ferme lorsque vous la fermez." },
       { id: "fluxdown-agent", role: "Passerelle", life: "Résident", desc: "Zone de notification, capture dans le navigateur, presse-papiers, compte, synchronisation, tâches entre appareils et API locale." },
-      { id: "fluxdownd", role: "Démon", life: "Résident", desc: "Gère les tâches, les files d'attente, les plans, le RSS, les plugins et les webhooks." },
       { id: "fluxdown_engine", role: "Moteur", life: "En processus", desc: "Cœur Async Rust : protocoles, segmentation, persistance via SQLite ou PostgreSQL." },
     ],
     links: ["Écouteur local", "Écouteur local", "Appels en cours d’exécution"],
@@ -144,7 +143,6 @@ export default {
     items: [
       { k: "Plugins", v: "Les résolveurs transforment les pages en liens directs ; les hooks réagissent lorsque les tâches démarrent, se terminent ou échouent. JavaScript en bac à sable avec permissions déclarées." },
       { k: "Composants gérés", v: "FFmpeg et yt-dlp sont installés à la demande et appelés dans un environnement isolé — pas besoin de manipuler le PATH." },
-      { k: "Automatisation RSS", v: "Abonnez-vous aux flux, filtrez avec des règles et téléchargez automatiquement les nouveaux éléments." },
       { k: "Files d’attente et horaires", v: "Fiches nommées avec leur propre ordre et leurs horaires quotidiens de démarrage et d’arrêt." },
       { k: "Webhooks", v: "Envoyez les événements de tâche vers n’importe quel endpoint, filtrés par file d’attente et type d’événement." },
       { k: "Thèmes", v: "Sept thèmes intégrés et couleurs d’accent. Concevez le vôtre dans le générateur de thèmes en ligne ou choisissez-en un sur le marché, et changez les packs d’icônes de fichiers." },

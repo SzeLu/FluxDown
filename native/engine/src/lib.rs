@@ -117,8 +117,6 @@ pub mod queue_order;
 pub mod raster;
 /// `ProxyMode::Auto` 各路径单连接速率的跨重启折扣先验。
 pub mod route_health;
-/// RSS 订阅自动下载（feed 轮询 → 规则过滤 → 建任务）。
-pub mod rss;
 /// 站点代理规则的逐请求路由（`RequestSpec.egress`）。
 pub mod rule_route;
 pub mod segment_advisor;
@@ -134,8 +132,6 @@ pub mod speed_history;
 pub mod speed_limiter;
 /// 界面速度的统一口径（固定窗口 + EMA），下载与 BT 上传共用。
 pub(crate) mod speed_meter;
-/// 通用订阅 provider 接口（RSS 与插件订阅共用）。
-pub mod subscription;
 pub mod task_activity;
 /// Unified task editing and write-only credential references.
 pub mod task_edit;
@@ -312,7 +308,7 @@ impl Engine {
     ///
     /// 该入口与 [`Self::new`] 的运行时行为相同，只跳过数据库打开与 schema
     /// 初始化。调用方必须传入与 `config.database_url`、数据目录相对应的
-    /// [`Db`]；引擎仍会执行队列播种、缓存恢复和插件/RSS/Webhook 装载。
+    /// [`Db`]；引擎仍会执行队列播种、缓存恢复和插件/Webhook 装载。
     ///
     /// # Errors
     ///
@@ -449,13 +445,9 @@ impl Engine {
             ));
             pm.load_all().await;
             pm.start_archive_rule_updates();
-            manager.rss.set_fallback_provider(pm.subscription_router());
             manager.install_plugin_manager(pm, engine_bridge);
         }
-        // 装载 RSS 订阅到内存镜像——放在引擎构造而非交给宿主，保证任何
-        // 宿主（daemon / CLI --local）都不必记得这一步就能让轮询生效。
-        manager.rss.load().await;
-        // 同理装载 webhook 端点表：桌面 / headless / CLI --local 共享 config
+        // 装载 webhook 端点表：桌面 / headless / CLI --local 共享 config
         // 表，任何宿主都无需额外接线即可获得任务事件推送。
         manager.load_webhook_endpoints().await;
         // 回灌投递日志：面板在重启后仍能看到「昨晚那批到底发出去没有」。

@@ -42,7 +42,6 @@ This page is the field-by-field reference. For a guided walkthrough see [Your fi
 }
 ```
 
-A plugin may declare any combination of `resolvers`, `subscriptions`, `hooks`, `interceptors`, `auth`, `main` and `contributes`. A manifest that declares none of them is valid but does nothing.
 
 ## Top-level fields
 
@@ -56,7 +55,6 @@ A plugin may declare any combination of `resolvers`, `subscriptions`, `hooks`, `
 | `icon` | no | string | Path inside the package. No `..`, no absolute path, no drive letter, no leading `/` or `\`, no empty segments. |
 | `minAppVersion` | no | string | Minimum FluxDown version, same parsing as `version`. See [`minAppVersion` behaviour](#minappversion-behaviour). |
 | `resolvers` | no | array | **At most one entry.** See [`resolvers[0]`](#resolvers0). |
-| `subscriptions` | no | array | **At most one entry.** Subscription provider. See [`subscriptions[0]`](#subscriptions0). |
 | `hooks` | no | object | Download lifecycle callbacks. See [`hooks`](#hooks). |
 | `interceptors` | no | object | Task interceptors (request rewrite, segment filtering, post-processing). See [`interceptors`](#interceptors). |
 | `auth` | no | object | Platform login entry. See [`auth`](#auth). |
@@ -111,7 +109,6 @@ The `resolve(ctx)` contract and its return shapes are in the [API reference](/do
 
 ## `subscriptions[0]`
 
-A subscription provider feeds the subscription feature from a source other than plain RSS — for example a site's API that lists new episodes.
 
 ```json
 {
@@ -123,11 +120,9 @@ A subscription provider feeds the subscription feature from a source other than 
 
 | Field | Required | Rules |
 |---|---|---|
-| `providerId` | yes | `^[a-z0-9_-]{1,64}$`. Stable: it is stored on subscription records. `rss` is reserved for the built-in provider and is rejected. |
 | `entry` | yes | Script file; safe relative path. Must define `globalThis.subscribe`; the function name is fixed. |
 | `timeoutMs` | no | Per-call timeout in milliseconds. Must not be `0`. Default 10 s; can be set up to the 30 s hard ceiling. |
 
-At most one provider per plugin. The `subscribe(ctx)` contract, the item shape and the validation applied to returned items are explained in the [Subscription guide](/docs/en/plugins/subscription-guide/).
 
 ## `hooks`
 
@@ -493,7 +488,6 @@ The manifest is validated when the plugin is installed and every time it is load
 
 ### Order of checks
 
-identity format → `name` non-empty → `version` format → `minAppVersion` format → `icon` path safety → at most one resolver → resolver `entry` path, non-empty `match.urls`, `timeoutMs ≠ 0`, `memoryLimitMb ≠ 0` → at most one subscription → `providerId` format and not `rss`, `entry` path, `timeoutMs ≠ 0` → hooks `entry` path, non-empty valid `events`, non-empty `match.urls` if present → auth `entry` path, `auth` permission present, `timeoutMs ≠ 0` → `main` (path, `.js`, valid `events`, `background` permission) → `contributes` (view and command limits and ids, `settings` location at most once, `portable` only with `desktop`, `main` required for portable views and commands, desktop entry and size and hosts rules, `desktop` permission, view `icon` path / `.svg` extension, `sniffRules` path / extension / `browserRules` permission, `archive` package-relative path / `.js` extension / `archive` permission, then `pageScripts`: at most 16 → `pageScripts` permission → per script: `id` format and uniqueness, `title` length, `matches` count and patterns, `excludeMatches` count and patterns, `js` count, safe `.js` paths, no duplicates) → `settings` (keys unique, per-field rules and widget × type matrix) → every `permissions` value known.
 
 ### Files that must exist
 

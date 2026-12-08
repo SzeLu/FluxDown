@@ -99,7 +99,7 @@ export default {
     {
       id: "fluxdownd",
       role: "Jądro pobierania",
-      desc: "Zarządza silnikiem i bazą danych: zadania, kolejki, harmonogramy, RSS, wtyczki i webhooks.",
+ desc: "Zarządza silnikiem i bazą danych: zadania, kolejki, harmonogramy wtyczki i webhooks.",
     },
   ],
   archAfter:

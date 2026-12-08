@@ -27,33 +27,6 @@ pub fn status_name(status: i32) -> &'static str {
     }
 }
 
-/// RSS 条目状态码 → 人类可读名（与 `RssItemDto.status` 对齐）。
-///
-/// 与 [`status_name`] 分开：两者共用 `i32` wire 编码但语义完全不同，
-/// 合并映射只会让 `1` 同时意味着「downloading」和「已下载」。
-///
-/// # Examples
-///
-/// ```
-/// use fluxdown_cli::format::rss_item_status_name;
-///
-/// assert_eq!(rss_item_status_name(0), "new");
-/// assert_eq!(rss_item_status_name(4), "dup");
-/// assert_eq!(rss_item_status_name(99), "unknown");
-/// ```
-#[must_use]
-pub fn rss_item_status_name(status: i32) -> &'static str {
-    match status {
-        0 => "new",
-        1 => "downloaded",
-        2 => "ignored",
-        3 => "filtered",
-        4 => "dup",
-        5 => "seeded",
-        _ => "unknown",
-    }
-}
-
 /// 字节数 → 人类可读字符串（1024 进制，两位小数）。
 ///
 /// # Examples

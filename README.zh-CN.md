@@ -38,14 +38,13 @@
 - **一套引擎，多种客户端** —— 原生 GPUI 桌面、React Web 管理界面与 CLI
 - **浏览器集成** —— Chrome / Edge / Firefox 扩展，三层下载拦截引擎，另有用户脚本
 - **AI 智能体就绪** —— 内置 MCP（Model Context Protocol）服务器，Claude、Cursor 等 AI 客户端可直接管理下载
-- **自动化与远程管理** —— RSS 订阅、定时队列、Webhook、插件，以及局域网设备直连
+- **自动化与远程管理** —— 定时队列、Webhook、插件，以及局域网设备直连
 - **本地优先** —— 免费开源、无广告，本地下载无需账号，续传状态默认保存在本地
 
 桌面端或 Web 端可按「剧集名称」折叠下载任务，不移动文件。支持 `剧名.S01E100`、`剧名第05话` 等命名；末尾的 ` - 05` 也可识别无扩展名、视频、常见字幕和 `.nfo` 文件。支持 `v2`、`END`、`[1080p]` 等发布后缀。字幕可以保留正片扩展名、语言和用途标记，例如 `剧名 - 05.mkv.zh_CN.forced.srt`。已有任务组和种子合集保留原来的结构。
 
 桌面端新建单个本机下载时，可开启「按名称使用子文件夹」，在当前保存位置下复用或创建目录。能识别为剧集时用剧名，其他下载用文件名或磁力链接中的名称。目录匹配遵循文件系统的大小写规则：`Show` 和 `show` 在视图里属于同一组，但在区分大小写的存储上可能是两个目录。手动输入或浏览选择的目录优先。
 
-桌面端 RSS 首次抓取只收录历史。「下载全部可下载条目」确认后，将当前搜索结果中的新条目和首次收录的历史条目入队。可下载条目变化后，需要查看新结果并重新确认。
 
 ## 功能特性
 
@@ -56,14 +55,14 @@
 | **多协议** | HTTP/HTTPS、FTP、BitTorrent（DHT/UPnP/磁力）、eD2K（服务器 + Kad DHT 找源、MD4 校验）、HLS（AES 解密）、DASH 专属引擎 |
 | **BT HTTP 源** | 在桌面或 Web 界面右键种子任务，添加 BEP 19 来源：单文件使用 HTTP(S) 文件直链，多文件使用保留种子原始目录和文件路径的镜像根地址。服务器须支持 HTTP 范围请求。地址随任务保存。 |
 | **队列与速度控制** | 命名队列、定时调度与 Token bucket 全局限速 |
+| **Webhook 与自动化** | 任务事件 Webhook、JavaScript 插件、受管 FFmpeg/yt-dlp 组件 |
 | **持久化与续传** | 默认使用 SQLite（WAL 模式），服务器可使用 PostgreSQL；从已持久化的状态恢复下载 |
 | **浏览器集成** | 下载拦截、流媒体资源嗅探、Alt+Click 绕过、右键发送与连接诊断 |
 | **桌面与 Web 界面** | GPUI 桌面与 React Web 管理，深浅主题、自定义主题、任务详情与分段可视化；桌面托盘支持关闭界面后继续提供服务 |
 | **批量导出 TXT** | 在下载列表多选或全选，或在新建下载的链接批次与解析出的文件清单中，选择「导出任务信息（.txt）」。支持桌面与 Web；解析后的插件清单同样在两端提供。 |
-| **RSS 与自动化** | 订阅过滤、无人值守下载、JavaScript 插件、受管 FFmpeg/yt-dlp 组件与任务事件 Webhook |
 | **种子雷达** | 桌面与 Web 端被动采集 DHT 上出现的种子并浏览（默认关闭）。每累计 1000 条新发现的种子（可配置）会复制为可重新导入的 gzip JSON，放在应用数据目录下的 `dht_radar_archive/`；副本不会被自动删除 |
 | **远程设备** | 局域网设备配对与直连，无需账号 |
-| **API 与 CLI** | REST/OpenAPI、aria2 兼容 JSON-RPC、含 12 个工具的 MCP，以及用于脚本或独立下载的 CLI |
+| **API 与 CLI** | REST/OpenAPI、aria2 兼容 JSON-RPC、含 9 个工具的 MCP，以及用于脚本或独立下载的 CLI |
 
 下载列表可导出选中的当前主机任务。
 
@@ -150,7 +149,6 @@ fluxdown add --local "https://example.com/file.zip"
 
 | 接口 | 端点 | 用途 |
 |---|---|---|
-| REST 管理 API | `/api/v1/*` | 任务、队列、RSS 等管理操作 |
 | OpenAPI | `/api/v1/openapi.json` | 机器可读的 API 规范 |
 | aria2 兼容 JSON-RPC | `/jsonrpc`（HTTP / WebSocket） | 接入 aria2 兼容客户端 |
 | MCP | `/mcp` | AI 智能体工具 |
@@ -177,9 +175,6 @@ FluxDown 内置 **MCP 服务器**，AI 智能体（Claude Desktop、Cursor、Cli
 | `download_pause_all` / `download_resume_all` | 暂停 / 恢复全部任务 |
 | `download_remove` | 删除任务，可选同时删除磁盘文件 |
 | `queue_list` | 列出命名队列及其配置 |
-| `rss_list` | 列出 RSS 订阅及其配置与运行态 |
-| `rss_add` | 新增 RSS 订阅并开始定期抓取 |
-| `rss_remove` | 删除 RSS 订阅及其已收集条目 |
 
 ### 客户端配置
 
@@ -214,7 +209,6 @@ flowchart TD
     ENGINE --> DB[("SQLite / PostgreSQL")]
 ```
 
-- **daemon 拥有下载事实：** 引擎、下载数据库、队列、RSS、插件与 Webhook。
 - **agent 负责外部集成：** UI 网关、局域网设备直连、浏览器捕获、桌面托盘与生命周期管理。
 - **共用协议契约：** `native/protocol` 定义传输无关的 DTO、方法与事件；`native/api` 通过 `ApiHost` 提供 REST、aria2 与 MCP，不依赖引擎。
 - **引擎独立：** 通过 `EventSink` 与 `HostSelection` 对接宿主。同一数据目录只允许一个引擎写入；图中展示可选宿主，并非多个宿主同时写同一数据库。

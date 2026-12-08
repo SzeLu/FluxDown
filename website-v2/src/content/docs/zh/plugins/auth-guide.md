@@ -436,7 +436,6 @@ async function begin(ctx) {
 2. **`ctx.authRef` 跟随任务 URL。** 在 `resolve` 里，`ctx.authRef` 是*任务 URL 所在站点*的默认引用，而不是你调用的 API 域名的。只在访问同一站点的请求里使用它；或者干脆不写 `authRef`，让宿主按每个请求推导。
 3. **不跟随跨源重定向。** 附加了凭据的请求，如果被重定向到不同的 scheme、host 或端口，**不会**被跟随：你拿到的是 3xx 响应本身（含它的 `location` 头）。如果你接受不带凭据，就自己再请求；或者修正 URL（例如把 `http` 改成 `https`）。
 4. **显式头优先。** 请求上已有的 `Cookie` 或 `Authorization` 头绝不会被凭据里的 Cookie 或 token 覆盖。
-5. **钩子和订阅源**也可以用同样的方式使用凭据：声明了该权限后，`flux.auth` 与自动注入在钩子和 `subscribe` 里同样可用，但那里没有 `ctx.authRef`——请依赖隐式默认引用。
 
 ## 宿主替你做的事
 

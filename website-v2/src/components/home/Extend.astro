@@ -1,6 +1,6 @@
 ---
-/** 06 · 扩展:插件、托管组件、RSS、队列定时、Webhook、主题。 */
-import { ArrowRight, Boxes, CalendarClock, Palette, Puzzle, Rss, Webhook } from "lucide-react";
+/** 06 · 扩展:插件、托管组件、队列定时、Webhook、主题。 */
+import { ArrowRight, Boxes, CalendarClock, Palette, Puzzle, Webhook } from "lucide-react";
 import { home } from "../../i18n/messages/home";
 import { href } from "../../i18n/routing";
 import type { Lang } from "../../i18n/config";
@@ -11,7 +11,7 @@ interface Props {
 const { lang } = Astro.props;
 const t = home[lang].extend;
 const title = t.title.replace(/<em>(.*?)<\/em>/g, '<span class="serif">$1</span>');
-const icons = [Puzzle, Boxes, Rss, CalendarClock, Webhook, Palette];
+const icons = [Puzzle, Boxes, CalendarClock, Webhook, Palette];
 ---
 
 <section class="frame">

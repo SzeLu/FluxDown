@@ -183,7 +183,7 @@ import { call, close, navigate } from "fluxdown";
 export default class Window extends View {
   init() {
     const closed = close();
-    navigate("rss");
+    navigate("webhooks");
     navigate({ view: "dash" });
     const rejected = [];
     for (const target of ["settings", { view: "" }, 5, { view: "ghost" }]) {
@@ -231,7 +231,7 @@ export default class Window extends View {
     assert_eq!(
         *navigated.borrow(),
         [
-            ("tester@window".to_owned(), "rss".to_owned()),
+            ("tester@window".to_owned(), "webhooks".to_owned()),
             (
                 "tester@window".to_owned(),
                 "plugin:tester@window:dash".to_owned()

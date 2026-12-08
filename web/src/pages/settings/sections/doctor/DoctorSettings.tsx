@@ -139,7 +139,7 @@ export function DoctorSettings() {
     }
   }
 
-  /** `tag` 带行序：同名队列 / RSS 源 / 分类会产生相同的 id·target。修复失败也重新诊断（可能只完成了一部分）。 */
+  /** `tag` 带行序：同名队列 / 分类会产生相同的 id·target。修复失败也重新诊断（可能只完成了一部分）。 */
   const repair = async (check: DiagnosticCheckDto, tag: string) => {
     if (!check.repair || repairingTag !== null) return
     setRepairingTag(tag)

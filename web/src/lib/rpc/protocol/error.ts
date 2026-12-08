@@ -46,7 +46,6 @@ export type ErrorReason =
   | 'taskFileClearPending'
   | 'browserRequestRequired'
   | 'taskRestartTimeout'
-  | 'rssImageProxyUnverifiable'
   | 'pairingCodeInvalid'
   | 'pairingSessionExpired'
   | 'pairingTimeout'

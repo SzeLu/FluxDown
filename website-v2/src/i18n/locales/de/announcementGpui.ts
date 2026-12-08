@@ -99,7 +99,7 @@ export default {
     {
       id: "fluxdownd",
       role: "Download-Kern",
-      desc: "Verfügt über die Engine und die Datenbank: Aufgaben, Warteschlangen, Zeitpläne, RSS, Plugins und Webhooks.",
+ desc: "Verfügt über die Engine und die Datenbank: Aufgaben, Warteschlangen, Zeitpläne Plugins und Webhooks.",
     },
   ],
   archAfter:

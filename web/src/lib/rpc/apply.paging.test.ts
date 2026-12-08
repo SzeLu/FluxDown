@@ -40,8 +40,7 @@ function daemon(patch: Partial<DaemonSnapshot> = {}): DaemonSnapshot {
     queuePositions: [],
     taskRuntime: {},
     pendingSelections: [],
-    rssItemRevisions: {},
-    priority: [],
+        priority: [],
     plugins: [],
     ...patch,
   } as unknown as DaemonSnapshot

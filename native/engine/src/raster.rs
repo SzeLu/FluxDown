@@ -5,13 +5,12 @@ use std::io::{self, Cursor, Write};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, codecs::png::PngEncoder};
 use tokio::sync::Semaphore;
 
-/// Largest encoded source image accepted by [`thumbnail`] and [`rss_thumbnail`], in bytes.
+/// Largest encoded source image accepted by [`thumbnail`], in bytes.
 pub const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_THUMBNAIL_DIMENSION: u32 = 2048;
 const MAX_SOURCE_PIXELS: u64 = 16_000_000;
 const MAX_SOURCE_DIMENSION: u32 = 8192;
 const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
-const RSS_MAX_OUTPUT_BYTES: usize = 512 * 1024;
 static DECODE_SLOTS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Clone, Copy, Default)]
@@ -109,37 +108,6 @@ pub(crate) async fn thumbnail_with_mask(
         return Err(ThumbnailError::InvalidThumbnailDimensions);
     }
     make_thumbnail(bytes, max_width, max_height, max_output_bytes, &[], mask).await
-}
-
-/// Decode PNG, JPEG or WebP into a metadata-free RSS preview.
-///
-/// The preview fits in 640×640 without upscaling. If the PNG exceeds 512 KiB,
-/// the already decoded preview is resized further until it fits.
-///
-/// # Errors
-///
-/// Returns the same errors as [`thumbnail`] for malformed input, unsupported
-/// formats, or exceeded limits.
-///
-/// ```
-/// # async fn example() {
-/// use fluxdown_engine::raster::{ThumbnailError, rss_thumbnail};
-///
-/// let result = rss_thumbnail(b"not an image".to_vec()).await;
-/// assert!(matches!(result, Err(ThumbnailError::UnrecognizedFormat)));
-/// # }
-/// ```
-pub async fn rss_thumbnail(bytes: Vec<u8>) -> Result<Vec<u8>, ThumbnailError> {
-    // At 224px even an uncompressed RGBA16 image leaves room for PNG overhead.
-    make_thumbnail(
-        bytes,
-        640,
-        640,
-        RSS_MAX_OUTPUT_BYTES,
-        &[384, 224],
-        ThumbnailMask::default(),
-    )
-    .await
 }
 
 async fn make_thumbnail(
@@ -364,15 +332,9 @@ impl Write for PngOutput {
 mod tests {
     use std::io::Cursor;
 
-    use image::{
-        DynamicImage, ExtendedColorType, ImageBuffer, ImageFormat, ImageReader, Rgb, RgbImage,
-        Rgba, codecs::jpeg::JpegEncoder,
-    };
+    use image::{DynamicImage, ImageFormat, ImageReader, Rgb, RgbImage};
 
-    use super::{
-        MAX_SOURCE_BYTES, RSS_MAX_OUTPUT_BYTES, ThumbnailError, check_dimensions,
-        check_jpeg_budget, rss_thumbnail, thumbnail,
-    };
+    use super::{MAX_SOURCE_BYTES, ThumbnailError, check_dimensions, check_jpeg_budget, thumbnail};
 
     fn image_bytes(format: ImageFormat, width: u32, height: u32) -> Vec<u8> {
         let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(width, height, Rgb([20, 40, 60])));
@@ -397,60 +359,6 @@ mod tests {
         }
     }
 
-    fn noise(state: &mut u32) -> u32 {
-        *state ^= *state << 13;
-        *state ^= *state >> 17;
-        *state ^= *state << 5;
-        *state
-    }
-
-    fn rss_png_dimensions(bytes: Vec<u8>) -> (u32, u32) {
-        assert!(bytes.len() <= RSS_MAX_OUTPUT_BYTES);
-        assert_eq!(image::guess_format(&bytes).unwrap(), ImageFormat::Png);
-        ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png)
-            .into_dimensions()
-            .unwrap()
-    }
-
-    #[tokio::test]
-    async fn rss_keeps_first_pass_for_jpeg_that_fits() {
-        let jpeg = image_bytes(ImageFormat::Jpeg, 800, 400);
-        let png = rss_thumbnail(jpeg).await.unwrap();
-        assert_eq!(rss_png_dimensions(png), (640, 320));
-    }
-
-    #[tokio::test]
-    async fn rss_shrinks_jpeg_when_first_png_exceeds_wire_cap() {
-        let mut state = 0x437a_37b9;
-        let image = RgbImage::from_fn(640, 640, |_, _| {
-            let [r, g, b, _] = noise(&mut state).to_le_bytes();
-            Rgb([r, g, b])
-        });
-        let mut jpeg = Vec::new();
-        JpegEncoder::new_with_quality(&mut jpeg, 95)
-            .encode(image.as_raw(), 640, 640, ExtendedColorType::Rgb8)
-            .unwrap();
-
-        assert!(matches!(
-            thumbnail(jpeg.clone(), 640, 640, RSS_MAX_OUTPUT_BYTES).await,
-            Err(ThumbnailError::OutputTooLarge { .. })
-        ));
-        let png = rss_thumbnail(jpeg).await.unwrap();
-        assert_eq!(rss_png_dimensions(png), (384, 384));
-    }
-
-    #[tokio::test]
-    async fn rss_further_shrinks_high_entropy_rgba16_png() {
-        let mut state = 0x437a_37b9;
-        let image = DynamicImage::ImageRgba16(ImageBuffer::from_fn(640, 640, |_, _| {
-            Rgba(std::array::from_fn(|_| noise(&mut state) as u16))
-        }));
-        let mut source = Cursor::new(Vec::new());
-        image.write_to(&mut source, ImageFormat::Png).unwrap();
-        let png = rss_thumbnail(source.into_inner()).await.unwrap();
-        assert_eq!(rss_png_dimensions(png), (224, 224));
-    }
-
     #[tokio::test]
     async fn rejects_jpeg_over_decode_budget_before_reading_pixels() {
         // Keep the small JPEG's scan data, but advertise a frame whose unpadded
@@ -465,7 +373,7 @@ mod tests {
         assert!(check_dimensions(2300, 2329).is_ok());
         assert!(check_jpeg_budget(2300, 2300, 2300 * 2300 * 3).is_ok());
         assert!(matches!(
-            rss_thumbnail(jpeg).await,
+            thumbnail(jpeg, 640, 640, 512 * 1024).await,
             Err(ThumbnailError::SourceDimensions)
         ));
     }

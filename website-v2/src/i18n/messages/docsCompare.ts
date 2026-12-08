@@ -170,11 +170,6 @@ export const docsCompare = defineMessages("docsCompare", {
         fd: "Shut down (optional delay)",
         gd: "Shut down, restart, hibernate or open a file",
       },
-      rss: {
-        label: "RSS auto-download",
-        fd: "Include/exclude/regex filters, episode de-dup, unattended",
-        gd: "Not available",
-      },
       category: {
         label: "Download categories",
         fd: "Route by type, extension, URL wildcard or regex",
@@ -384,11 +379,6 @@ export const docsCompare = defineMessages("docsCompare", {
         label: "全部完成后动作",
         fd: "关机(可延迟)",
         gd: "关机、重启、休眠或打开文件",
-      },
-      rss: {
-        label: "RSS 订阅自动下载",
-        fd: "包含 / 排除 / 正则过滤、剧集去重、无人值守",
-        gd: "不支持",
       },
       category: {
         label: "下载分类",

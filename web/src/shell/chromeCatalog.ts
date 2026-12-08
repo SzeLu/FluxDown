@@ -1,13 +1,12 @@
 // Web 外壳条目目录：id / 默认区域 / 可放置的区域族。
 // 默认区域与 GPUI 目录一致（顺序即目录顺序）；文本类条目（速度 / 剩余空间）放不进 48px 活动栏。
-// id 与 GPUI 共用（GPUI 另有 `shutdown`，Web 没有；离线下载 `offline` 在 Web 页面实现前只在 GPUI，接入时放 railTop、`rss` 之后）。
+// id 与 GPUI 共用（GPUI 另有 `shutdown`，Web 没有；离线下载 `offline` 在 Web 页面实现前只在 GPUI，接入时放 railTop）。
 // `fixed` 条目（下载 / 设置）可移动但不能隐藏，保证主入口始终可达；插件条目可隐藏。
 
 import type { ChromeItemSpec } from './chromeLayout'
 
 export const CHROME_CATALOG: readonly ChromeItemSpec[] = [
   { id: 'downloads', defaultZone: 'railTop', families: ['rail', 'title', 'status'], fixed: true },
-  { id: 'rss', defaultZone: 'railTop', families: ['rail', 'title', 'status'] },
   { id: 'webhooks', defaultZone: 'railTop', families: ['rail', 'title', 'status'] },
   { id: 'dht-radar', defaultZone: 'railTop', families: ['rail', 'title', 'status'] },
   { id: 'settings', defaultZone: 'railBottom', families: ['rail', 'title', 'status'], fixed: true },

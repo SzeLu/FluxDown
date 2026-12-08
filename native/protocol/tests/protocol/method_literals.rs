@@ -9,7 +9,6 @@ fn canonical_capability_literals_are_exact_and_unique() {
         "daemon.queues",
         "daemon.groups",
         "daemon.config",
-        "daemon.rss",
         "daemon.plugins",
         "daemon.components",
         "daemon.webhooks",

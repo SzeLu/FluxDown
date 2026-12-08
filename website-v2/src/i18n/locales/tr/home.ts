@@ -79,7 +79,6 @@ export default {
     layers: [
       { id: "fluxdown-masaüstü", role: "Arayüz", life: "İsteğe bağlı", desc: "GPU ile render edilen pencereler. Anında açılır, kapattığınızda sonlanır." },
       { id: "fluxdown-aracı", role: "Ağ geçidi", life: "Sabit çalışan", desc: "Sistem tepsisi, tarayıcı yakalama, panikodu, hesap, bulut eşitleme, cihazlar arası görevler ve yerel API." },
-      { id: "fluxdownd", role: "İndirme arka plan programı", life: "Sabit çalışan", desc: "Görevleri, kuyrukları, zamanlamaları, RSS'yi, eklentileri ve webwebhook'leri yönetir." },
       { id: "fluxdown_engine", role: "Motor", life: "Süreç içi", desc: "Async Rust çekirdeği: protokoller, segmentasyon, SQLite veya PostgreSQL kalıcılığı." },
     ],
     links: ["yerel RPC", "yerel RPC", "süreç içi çağrılar"],
@@ -144,7 +143,6 @@ export default {
     items: [
       { k: "Eklentiler", v: "Çözücüler sayfaları doğrudan bağlantıya dönüştürür; işlevler görevler başladığında, bittiğinde veya başarısız olduğunda tepki verir. Bildirilen izinlere sahip kumlandırılmiş JS." },
       { k: "Yönetilen bileşenler", v: "ffmpeg ve yt-dlp isteğe bağlı olarak yüklenir ve bir sandık içinde çağrılır — Yol ayarlamasına gerek yok." },
-      { k: "RSS otomasyonu", v: "Akışlara abone olun, kurallarla filtreleyin ve yeni öğeleri izinsiz olarak indirin." },
       { k: "Kuyruklar ve zamanlamalar", v: "Her birinin kendi sırası ve günlük başlatma/durdurma zamanlaması olan adlandırılmış kuyruklar." },
       { k: "Webhook'lar", v: "Görev olaylarını, kuyruk ve olay türüne göre filtrelenmiş şekilde herhangi bir uç noktaya gönderin." },
       { k: "Tema", v: "Yedi yerleşik tema ve vurgu renkleri. Çevrimiçi tema oluşturucuda kendi temanızı tasarlayın veya pazardan birini seçin ve dosya simgesi paketlerini değiştirin." },

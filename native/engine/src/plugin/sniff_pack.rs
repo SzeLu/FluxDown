@@ -333,7 +333,6 @@ mod tests {
             settings_values: Vec::new(),
             permissions: vec!["browserRules".into()],
             auth_supported: false,
-            subscription_provider_ids: Vec::new(),
             resolver_urls: Vec::new(),
             load_status: "Loaded".into(),
             load_detail: None,

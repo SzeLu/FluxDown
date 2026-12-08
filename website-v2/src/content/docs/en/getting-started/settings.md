@@ -44,7 +44,6 @@ If the system tray is unavailable (for example a Linux desktop without a StatusN
 | **Show Category** | Nest category sub-items inside the **All** status folder. | On |
 | **Show device sync** | Show the device section in the sidebar. Left unset, it appears automatically once another device is added. | Auto |
 | **Hide task source** | Hide the source site under file names in the task list and details. | Off |
-| Activity bar entries (**Account**, **RSS subscriptions**, **Notifications**) | Choose which optional entries appear in the activity bar; the bar hides when all are off. | On |
 
 See [Interface Overview](/docs/en/getting-started/interface/) for the layout these switches affect.
 
@@ -209,7 +208,6 @@ Three tabs. See the [eD2K guide](/docs/en/protocols/ed2k/) for link handling and
 
 ## Proxy
 
-**Proxy Settings** is the global mode for HTTP, FTP, HLS and DASH downloads, RSS feeds and plugin requests:
 
 | Mode | Behavior |
 |---|---|
@@ -224,7 +222,6 @@ Other groups on this page:
 
 - **BitTorrent** - **Use a proxy for BitTorrent** (off) with **Proxy source** (**Manual proxy** or **System proxy**) and **Proxy peer connections too** (on). HTTP and SOCKS4 proxies cannot relay UDP, so UDP trackers and uTP are turned off; SOCKS5 has no such limit.
 - **Protocol-specific proxies** - separate endpoints for **HTTP and HTTPS**, **FTP**, **HLS**, **DASH**, **BitTorrent** and **eD2K**. They override the global proxy for that protocol; task proxies and site rules still win. Leave empty for the previous behavior, or enter `direct://` to connect directly. eD2K needs a SOCKS5/5h URL.
-- **Site rules** - send specific sites through a chosen exit. Each rule matches a **Domain** or a **Regular expression** and uses **Direct**, **System proxy**, **Manual proxy** or **Custom proxy**. Rules apply in every proxy mode, including **No Proxy** and **Auto**; the first match from the top wins. Rules cover HTTP/HTTPS, FTP, HLS/DASH, RSS, plugin requests and FluxDown's own downloads (updates, components, plugin packages), but not tasks or feeds with their own proxy, nor webhook deliveries. **Test a URL** shows which exit a URL would use. Rules are stored on this device only.
 - **Saved Site Credentials** - HTTP authentication saved per site, stored only on this device and applied to new downloads; delete one or clear all.
 
 The proxy picker in the status bar changes the same global mode.

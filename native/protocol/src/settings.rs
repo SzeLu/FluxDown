@@ -107,8 +107,6 @@ pub const SYNC_SETTING_SPECS: &[SettingSpec] = &[
     spec!("ui.show_sidebar_status", Preferences),
     spec!("ui.show_sidebar_queues", Preferences),
     spec!("ui.show_sidebar_category", Preferences),
-    spec!("ui.show_sidebar_rss", Preferences),
-    spec!("ui.show_activity_rss", Preferences),
     spec!("ui.show_activity_webhooks", Preferences),
     spec!("ui.show_activity_assistant", Preferences),
     spec!("ui.show_activity_theme", Preferences),
@@ -630,8 +628,6 @@ fn boolean_key(key: &str) -> bool {
             | "ui.show_sidebar_status"
             | "ui.show_sidebar_queues"
             | "ui.show_sidebar_category"
-            | "ui.show_sidebar_rss"
-            | "ui.show_activity_rss"
             | "ui.show_activity_webhooks"
             | "ui.show_activity_assistant"
             | "ui.show_activity_theme"
@@ -738,15 +734,15 @@ mod tests {
             .iter()
             .filter(|spec| spec.since_generation == 1)
             .count();
-        assert_eq!(gen1, 83);
-        assert_eq!(SYNC_SETTING_SPECS.len(), 132);
+        assert_eq!(gen1, 81);
+        assert_eq!(SYNC_SETTING_SPECS.len(), 130);
         assert_eq!(
             SYNC_SETTING_SPECS
                 .iter()
                 .map(|spec| spec.key)
                 .collect::<HashSet<_>>()
                 .len(),
-            132
+            130
         );
         let spec = setting_spec("download.max_concurrent_tasks").expect("download spec");
         assert_eq!(spec.owner, SettingOwner::Daemon);
@@ -1064,16 +1060,6 @@ mod frozen_catalog_tests {
             "ui.show_sidebar_category",
             SettingOwner::Preferences,
             "ui.show_sidebar_category",
-        ),
-        (
-            "ui.show_sidebar_rss",
-            SettingOwner::Preferences,
-            "ui.show_sidebar_rss",
-        ),
-        (
-            "ui.show_activity_rss",
-            SettingOwner::Preferences,
-            "ui.show_activity_rss",
         ),
         (
             "ui.show_activity_webhooks",

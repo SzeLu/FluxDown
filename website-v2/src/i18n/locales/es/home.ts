@@ -79,7 +79,6 @@ export default {
     layers: [
       { id: "fluxdown-desktop", role: "Interfaz", life: "Bajo demanda", desc: "Ventanas renderizadas por GPU. Se abre al instante y se cierra cuando tú lo haces." },
       { id: "fluxdown-agent", role: "Puerta de enlace", life: "Residente", desc: "Bandeja del sistema, captura en el navegador, portapapeles, cuenta, sincronización en la nube, tareas entre dispositivos y la API local." },
-      { id: "fluxdownd", role: "Demonio", life: "Residente", desc: "Administra tareas, colas, programaciones, RSS, complementos y webhooks." },
       { id: "fluxdown_engine", role: "Motor", life: "En proceso", desc: "Núcleo Async Rust: protocolos, segmentación, persistencia con SQLite o PostgreSQL." },
     ],
     links: ["RPC local", "RPC local", "llamadas en proceso"],
@@ -144,7 +143,6 @@ export default {
     items: [
       { k: "Complementos", v: "Los resolutores convierten páginas en enlaces directos; los ganchos reaccionan cuando las tareas comienzan, finalizan o fallan. JS en sandbox con permisos declarados." },
       { k: "Componentes gestionados", v: "ffmpeg y yt-dlp se instalan bajo demanda y se invocan en un entorno aislado — sin complicaciones con la Ruta." },
-      { k: "Automatización RSS", v: "Suscríbete a fuentes, filtra con reglas y descarga nuevos elementos sin intervención." },
       { k: "Colas y horarios", v: "Colas con nombre, cada una con su propio orden y horarios diarios de inicio y parada." },
       { k: "Webhooks", v: "Envía eventos de tareas a cualquier endpoint, filtrados por cola y tipo de evento." },
       { k: "Temas", v: "Siete temas integrados con colores de acento. Diseña el tuyo en el creador de temas en línea o elige uno del mercado, y cambia los paquetes de iconos de archivo." },

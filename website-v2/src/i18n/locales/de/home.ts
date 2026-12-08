@@ -79,7 +79,6 @@ export default {
     layers: [
       { id: "fluxdown-desktop", role: "Schnittstelle", life: "Auf Anfrage", desc: "GPU-gerenderte Fenster. Öffnet sich sofort, beendet sich, wenn Sie es schließen." },
       { id: "fluxdown-agent", role: "Gateway", life: "Resident", desc: "Infobereich, Browser-Erfassung, Zwischenablage, Konto, Cloud-Synchronisierung, geräteübergreifende Aufgaben und die lokale API." },
-      { id: "fluxdownd", role: "Daemon", life: "Resident", desc: "Verfügt über Aufgaben, Warteschlangen, Zeitpläne, RSS, Plugins und Webhooks." },
       { id: "fluxdown_engine", role: "Engine", life: "Im Prozess", desc: "Asynchroner Rust-Kern: Protokolle, Segmentierung, SQLite- oder PostgreSQL-Persistenz." },
     ],
     links: ["Lokaler RPC", "Lokaler RPC", "In-Prozess-Aufrufe"],
@@ -144,7 +143,6 @@ export default {
     items: [
       { k: "Plug-ins", v: "Resolver wandeln Seiten in direkte Links um; Hooks reagieren, wenn Aufgaben starten, abgeschlossen werden oder fehlschlagen. Sandgestaltetes JS mit deklarierten Berechtigungen." },
       { k: "Verwaltete Komponenten", v: "FFmpeg und yt-dlp werden bei Bedarf installiert und in einer Sandbox aufgerufen — keine PATH-Manipulation." },
-      { k: "RSS-Automatisierung", v: "Abonniere Feeds, filtere mit Regeln und lade neue Elemente unbeaufsichtigt herunter." },
       { k: "Warteschlangen & Zeitpläne", v: "Benannte Warteschlangen mit eigener Reihenfolge und täglichen Start-/Stopp-Zeitplänen." },
       { k: "Webhooks", v: "Sende Aufgabenereignisse an beliebige Endpunkte, gefiltert nach Warteschlange und Ereignistyp." },
       { k: "Designs", v: "Sieben integrierte Designs und Akzentfarben. Gestalte dein eigenes im Online-Theme-Builder oder wähle eines aus dem Markt und tausche Datei-Icon-Pakete aus." },

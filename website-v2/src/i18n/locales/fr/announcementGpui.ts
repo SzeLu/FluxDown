@@ -99,7 +99,7 @@ export default {
     {
       id: "fluxdownd",
       role: "Noyau de téléchargement",
-      desc: "Gère le moteur et la base de données : tâches, files d'attente, plans, RSS, plugins et webhooks.",
+ desc: "Gère le moteur et la base de données : tâches, files d'attente, plans plugins et webhooks.",
     },
   ],
   archAfter:

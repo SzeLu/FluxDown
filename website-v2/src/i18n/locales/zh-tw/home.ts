@@ -79,7 +79,6 @@ export default {
     layers: [
       { id: "fluxdown-desktop", role: "介面", life: "按需", desc: "GPU 繪製的視窗。瞬間開啟，關閉時退出。" },
       { id: "fluxdown-agent", role: "閘道", life: "常駐", desc: "系統匣、瀏覽器擷取、剪貼簿、帳號、雲端同步、跨裝置任務及本機 API。" },
-      { id: "fluxdownd", role: "下載守護程式", life: "常駐", desc: "擁有任務、佇列、排程、RSS、外掛程式及 Webhook。" },
       { id: "fluxdown_engine", role: "下載引擎", life: "程序內", desc: "Async Rust 核心：協定、分段下載、SQLite 或 PostgreSQL 持久化儲存。" },
     ],
     links: ["本機 RPC", "本機 RPC", "同一處理程序內的引擎呼叫"],
@@ -144,7 +143,6 @@ export default {
     items: [
       { k: "外掛", v: "解析器可將網頁轉換為直接連結；鉤子則在任務開始、完成或失敗時作出反應。沙盒化的 JavaScript 具有宣告的權限。" },
       { k: "管理組件", v: "ffmpeg 和 yt-dlp 會按需安裝，並在隔離環境中調用——無需處理 PATH 設定。" },
-      { k: "RSS 自動化", v: "訂閱資訊源，使用規則過濾，新項目無需人為操作即可自動下載。" },
       { k: "佇列與排程", v: "命名佇列，可設定各自的順序及每日啟動／停止時間表。" },
       { k: "Webhook", v: "將任務事件推送到任何端點，並可按佇列和事件類型進行過濾。" },
       { k: "主題", v: "內建七種主題及強調色。您可在線上主題編輯器中設計自己的主題，或從市場中選擇一個，還可以切換檔案圖示套件。" },

@@ -3284,8 +3284,6 @@ pub struct NewTaskSpec {
     /// 「全部文件」落库（**不弹文件选择框**），HLS/DASH 画质与插件 resolve
     /// 变体在 start/resume 时静默取默认值（持久化于 `tasks.unattended`）。
     ///
-    /// RSS 订阅这类自动化入口必须置 true——半夜抓到 5 集就弹 5 次对话框是
-    /// 不可接受的，而且用户点「取消」后条目已被标记「已下载」，状态就撒谎了。
     /// 外部接管入口（浏览器扩展/脚本/aria2 免打扰路径）由宿主按
     /// 「免打扰跳过二次选择」设置（config `silent_skip_selection`）决定。
     /// 手动新建下载保持 false，用户仍然自己挑文件/画质。
@@ -4694,9 +4692,6 @@ pub struct DownloadManager {
     sink: Arc<dyn EventSink>,
     /// 需要宿主介入决策的选择接口(HLS 画质/BT 文件选择)——由宿主注入。
     selector: Arc<dyn HostSelection>,
-    /// RSS 订阅子系统（轮询调度 + 条目状态机）。任务创建仍收敛在
-    /// [`DownloadManager::create_task`]，`RssManager` 只产出建任务指令。
-    pub rss: crate::rss::RssManager,
     /// 任务事件 Webhook 推送（免费自托管）。`emit` 同步返回、网络 IO 自 spawn，
     /// 因此可以直接在生命周期点位上调用，不影响 actor。
     webhook: Arc<crate::webhook::WebhookDispatcher>,
@@ -4812,9 +4807,6 @@ impl DownloadManager {
         let (plugin_retry_tx, plugin_retry_rx) = mpsc::unbounded_channel();
         let limiter = SpeedLimiter::new(speed_limit_bps);
         limiter.spawn_refill_task();
-        // RSS 子系统与 manager 共享同一个 DB 池与事件出口（两者都只是句柄
-        // 克隆，不额外开连接）。
-        let (rss_db, rss_sink) = (db.clone(), sink.clone());
         let webhook = Arc::new(crate::webhook::WebhookDispatcher::new(&proxy_config));
         // 防吸血宿主：持有 guard、策略对象与事件泵（空闲时不占任何唤醒源）。
         #[cfg(feature = "bt")]
@@ -4907,7 +4899,6 @@ impl DownloadManager {
             checksum_preludes: HashMap::new(),
             sink,
             selector,
-            rss: crate::rss::RssManager::new(rss_db, rss_sink),
             webhook,
             occupied_queues: HashSet::new(),
             restoring_on_start: false,
@@ -5098,7 +5089,7 @@ impl DownloadManager {
     }
 
     /// 没有显式绑定时的自动路由：任务组成员按预览同款规则 `match_multi_resolver`（保证
-    /// 成员与清单同源），其余任务（含 RSS 二段解析条目）按 `route_resolver`。无命中为空串。
+    /// 成员与清单同源），其余任务（含二段解析条目）按 `route_resolver`。无命中为空串。
     #[cfg(feature = "plugins")]
     async fn plugin_auto_resolver(&self, url: &str, group_member: bool) -> (String, bool) {
         let Some(pm) = &self.plugin_manager else {
@@ -5423,7 +5414,7 @@ impl DownloadManager {
             // 收敛为单一直链后再回流。stale 场景由 on_resolve_ready 世代守卫兜底。
             // 用户关闭选择框时回流取消，不切换出口。
             // 二段解析（resolver_item 非空）与无人值守任务（tasks.unattended，
-            // RSS/免打扰接管）绝不弹选择框：静默取默认变体（引擎自动裂变场景
+            // 外部免打扰接管）绝不弹选择框：静默取默认变体（引擎自动裂变场景
             // 不为 N 个子任务弹 N 个选择框，A1 契约）。
             let mut cancelled = None;
             let mut choice = None;
@@ -9173,11 +9164,10 @@ impl DownloadManager {
                 self.auto_failover_pending.remove(task_id);
                 self.auto_failover_attempts.remove(task_id);
                 match self.db.delete_duplicate_torrent_task(task_id).await {
-                    Ok(sources) => {
+                    Ok(()) => {
                         if let Some(bt) = &self.bt_session {
                             bt.clear_web_seeds(task_id).await;
                         }
-                        self.broadcast_deleted_rss_sources(sources).await;
                     }
                     Err(e) => log_info!(
                         "[manager] duplicate cleanup {}: DB delete error: {}",
@@ -10150,10 +10140,9 @@ impl DownloadManager {
                             tid
                         );
                         match self.db.delete_duplicate_torrent_task(tid).await {
-                            Ok(sources) => {
+                            Ok(()) => {
                                 #[cfg(feature = "plugins")]
                                 self.pending_failure_diagnostics.remove(tid);
-                                self.broadcast_deleted_rss_sources(sources).await;
                                 orphans.swap(removed, index);
                                 removed += 1;
                             }
@@ -11247,7 +11236,7 @@ impl DownloadManager {
             .plugin_bind_resolver(&url, &explicit_resolver, &group_id, &resolver_item)
             .await;
         // 二段解析任务（resolver_item 非空）不进入多插件选择：组成员由预览同款规则 / 显式
-        // 绑定定案，RSS 条目沿用 `route_resolver` 的首选。
+        // 绑定定案，其余沿用 `route_resolver` 的首选。
         let resolver_choice_pending = choice_pending && resolver_item.is_empty();
         // 稍后下载的 hint 任务（一次性 URL，不探测）：名字为空时按 URL 推断占位名
         // （含预签名 URL 的 `response-content-disposition`），随创建行一并落库，
@@ -12752,10 +12741,10 @@ impl DownloadManager {
                 }
 
                 // 首启也要尊重**已持久化**的文件选择，而不是无脑弹框：无人值守
-                // 入口（RSS）在 `create_task` 里已经把「全部文件」写进 DB，读到
+                // 入口在 `create_task` 里已经把「全部文件」写进 DB，读到
                 // `Some([])` 就该直接跳过对话框。此前这里硬编码 `false`，与
-                // `do_resume_task` 的三态读取行为分叉，导致 RSS 每建一个 BT 任务
-                // 都弹一次选择框（且用户点「取消」后条目仍被标记「已下载」）。
+                // `do_resume_task` 的三态读取行为分叉，导致无人值守每建一个 BT
+                // 任务都弹一次选择框。
                 let (bt_pre_selected, bt_skip_selection) = match self
                     .db
                     .load_bt_selected_files(&task_id)
@@ -15144,17 +15133,6 @@ impl DownloadManager {
         self.maybe_release_bt_session().await;
     }
 
-    /// 删任务事务提交后，只广播实际修改过回链的源和一次 badge 快照。
-    async fn broadcast_deleted_rss_sources(&mut self, sources: Vec<String>) {
-        if sources.is_empty() {
-            return;
-        }
-        for source_id in sources {
-            self.rss.broadcast_items(&source_id, Vec::new()).await;
-        }
-        self.rss.broadcast_sources().await;
-    }
-
     /// Delete a task record and its owned partials, optionally removing its published files.
     ///
     /// If the task is actively downloading, the cancellation token is triggered
@@ -15453,7 +15431,7 @@ impl DownloadManager {
             Vec::new()
         };
         match self.db.delete_task(task_id).await {
-            Ok(sources) => self.broadcast_deleted_rss_sources(sources).await,
+            Ok(()) => {}
             Err(error) => {
                 crate::logger::report_error("download-manager", "delete task record", &error);
                 self.drain_queue().await;
@@ -15708,7 +15686,7 @@ impl DownloadManager {
 
         if !deleted.is_empty() {
             match self.db.delete_tasks_batch(&deleted).await {
-                Ok(sources) => {
+                Ok(()) => {
                     for task_id in &deleted {
                         self.checksum_preludes.remove(task_id);
                         self.replayable_requests.remove(task_id);
@@ -15719,7 +15697,6 @@ impl DownloadManager {
                             bt.clear_web_seeds(task_id).await;
                         }
                     }
-                    self.broadcast_deleted_rss_sources(sources).await;
                     self.prune_group_dirs(group_dirs, &deleted).await;
                 }
                 Err(error) => {
@@ -18546,97 +18523,6 @@ impl DownloadManager {
         }
     }
 
-    /// RSS 轮询节拍：派发全部到期订阅的 off-actor 抓取。
-    ///
-    /// 与 [`Self::tick_queue_schedules`] 同款——宿主只提供节拍，判定与派发
-    /// 全在引擎内；抓取本身不在 actor 上跑，本方法立即返回。
-    pub fn tick_rss_sources(&mut self) {
-        let now = crate::rss::unix_now();
-        let (proxy, ua) = (self.proxy_config.clone(), self.global_user_agent.clone());
-        self.rss.tick(now, &proxy, &ua);
-    }
-
-    /// 新建订阅并**立刻抓一次**，返回新订阅 ID（`url` 为空时 `None`）。
-    ///
-    /// 光靠 `last_fetch_at = 0` 等下一次 tick 不够：节拍是分钟级的，用户点完
-    /// 「订阅」看到的是一条空列表，只能自己再按一次「立即抓取」。订阅这个动作
-    /// 本身就是「我要这个源的内容」，抓取必须同步跟上。
-    ///
-    /// 所有入口（daemon RPC / REST / MCP / CLI）都应走这里而不是
-    /// `rss.create_source`——后者只落库，代理与 UA 也不在 `RssManager` 手上。
-    pub async fn create_rss_source(
-        &mut self,
-        source: crate::rss::model::RssSourceInfo,
-    ) -> Option<String> {
-        let id = self.rss.create_source(source).await?;
-        let (proxy, ua) = (self.proxy_config.clone(), self.global_user_agent.clone());
-        self.rss.refresh_now(&id, &proxy, &ua);
-        Some(id)
-    }
-
-    /// 立即抓取一个订阅（「立即刷新」）。已在抓取中视为成功（幂等，
-    /// [`crate::rss::RssRefreshOutcome::AlreadyRunning`]），只有订阅不存在才是
-    /// [`crate::rss::RssRefreshOutcome::NotFound`]。
-    pub fn refresh_rss_source(&mut self, source_id: &str) -> crate::rss::RssRefreshOutcome {
-        let (proxy, ua) = (self.proxy_config.clone(), self.global_user_agent.clone());
-        self.rss.refresh_now(source_id, &proxy, &ua)
-    }
-
-    /// 只读验证一个订阅地址（新建订阅向导）。结果经 RSS 回流通道返回。
-    /// `provider_id` 为空按内置 RSS 处理，其余走插件订阅 provider。
-    #[allow(clippy::too_many_arguments)]
-    pub fn validate_rss_feed(
-        &self,
-        request_id: String,
-        provider_id: String,
-        provider_config: String,
-        url: String,
-        cookies: String,
-        user_agent: String,
-        proxy_url: String,
-    ) {
-        let (proxy, ua) = (self.proxy_config.clone(), self.global_user_agent.clone());
-        self.rss.validate(
-            request_id,
-            provider_id,
-            provider_config,
-            url,
-            cookies,
-            user_agent,
-            proxy_url,
-            &proxy,
-            &ua,
-        );
-    }
-
-    /// 只读验证的**请求-应答**变体（REST `POST /api/v1/rss/validate`、CLI）。
-    ///
-    /// 返回一个可在 actor 之外 `await` 的 future——调用方拿到它后立刻
-    /// [`tokio::spawn`] 并等 oneshot，actor 本身不会被网络 IO 阻塞
-    /// （与 `spawn_resolve_preview` 的先例同款）。
-    pub fn rss_validate_future(
-        &self,
-        provider_id: String,
-        provider_config: String,
-        url: String,
-        cookies: String,
-        user_agent: String,
-        proxy_url: String,
-    ) -> impl Future<Output = crate::rss::RssValidateOutcome> + Send + use<> {
-        let (proxy, ua) = (self.proxy_config.clone(), self.global_user_agent.clone());
-        self.rss.validate_future(
-            String::new(),
-            provider_id,
-            provider_config,
-            url,
-            cookies,
-            user_agent,
-            proxy_url,
-            &proxy,
-            &ua,
-        )
-    }
-
     /// Replace the default request headers captured by future download runs and probes.
     pub fn set_site_request_headers(
         &mut self,
@@ -18947,178 +18833,6 @@ impl DownloadManager {
             }
         });
     }
-
-    /// RSS off-actor 回流的唯一入口（宿主 actor 的 `rss_rx` 分支调用）。
-    ///
-    /// 抓取结果先经 `RssManager` 完成去重/过滤/落库，再把「应下载」的条目
-    /// 逐条走 [`Self::create_task`]——任务创建的唯一收敛点不因 RSS 而分叉。
-    pub async fn on_rss_event(&mut self, event: crate::rss::RssEvent) {
-        let outcome = match event {
-            crate::rss::RssEvent::Validated(v) => {
-                self.rss.emit_validated(*v);
-                return;
-            }
-            crate::rss::RssEvent::TorrentReady(t) => {
-                self.on_rss_torrent_ready(*t).await;
-                return;
-            }
-            crate::rss::RssEvent::Fetched(f) => *f,
-        };
-        let source_id = outcome.source_id.clone();
-        let plans = self.rss.apply_fetch(outcome).await;
-        if plans.is_empty() {
-            return;
-        }
-        let notified = self.create_rss_tasks(plans).await;
-        if !notified.is_empty() {
-            // 条目状态刚被改写为「已下载」，重播一次条目流让 UI 立即反映，
-            // 并把合批通知标题挂在同一条事件上（宿主弹一条通知，不是 N 条）。
-            self.rss.broadcast_items(&source_id, notified).await;
-        }
-        // 不论是否通知都重读一次未读计数：无变化的后续拉取只推内存镜像，
-        // 这里不刷新的话 badge 会一直计入已转为下载的条目。
-        self.rss.broadcast_sources().await;
-    }
-
-    /// `.torrent` 字节到手 → 建**真正的 BT 任务**（见
-    /// [`crate::rss::RssDownloadPlan::is_torrent_file`]）。
-    ///
-    /// 抓取失败时**不**退化成「把 .torrent 当普通文件下下来」——那正是要修的
-    /// 老毛病；条目留在 `New` 并进入指数退避，到期后自动重试（临时网络抖动自愈）。
-    async fn on_rss_torrent_ready(&mut self, outcome: crate::rss::RssTorrentOutcome) {
-        let plan = *outcome.plan;
-        if !outcome.error.is_empty() {
-            log_info!(
-                "[rss] torrent fetch failed, item backs off before the next auto attempt: {} ({})",
-                plan.title,
-                outcome.error
-            );
-            // 记录失败码与失败次数而非静默：条目保持 New，指数退避期内不参与自动派发，
-            // 到期后排在没失败过的条目之后，失效种子不会长期占住 max_per_fetch 的名额。
-            self.rss
-                .record_torrent_failure(&plan.source_id, &plan.guid)
-                .await;
-            return;
-        }
-        let spec = NewTaskSpec {
-            // BT 任务的 url 由 create_task 换成 `torrent-file://local` 哨兵，
-            // 真正的内容走 torrent_file_bytes 持久化。
-            url: plan.url.clone(),
-            save_dir: self.resolve_rss_save_dir(&plan.save_dir, &plan.queue_id),
-            torrent_file_bytes: outcome.bytes,
-            proxy_url: plan.proxy_url.clone(),
-            user_agent: plan.user_agent.clone(),
-            queue_id: plan.queue_id.clone(),
-            start_paused: plan.start_paused,
-            unattended_selection: true,
-            ..Default::default()
-        };
-        let notify = plan.notify;
-        let title = plan.title.clone();
-        let source_id = plan.source_id.clone();
-        if self.finish_rss_task(&plan, spec).await.is_none() {
-            return;
-        }
-        self.rss
-            .broadcast_items(&source_id, if notify { vec![title] } else { Vec::new() })
-            .await;
-        self.rss.broadcast_sources().await;
-    }
-
-    /// 手动下载一个 RSS 条目（「仍要下载」/「补下」，绕过规则与剧集去重）。
-    /// 手动下载不受种子抓取退避限制，并清零该条目累积的失败计数。
-    pub async fn download_rss_item(&mut self, source_id: &str, guid: &str) {
-        let Some(plan) = self.rss.manual_download(source_id, guid).await else {
-            return;
-        };
-        self.rss.clear_item_backoff(source_id, guid).await;
-        self.create_rss_tasks(vec![*plan]).await;
-        self.rss.broadcast_items(source_id, Vec::new()).await;
-        self.rss.broadcast_sources().await;
-    }
-
-    /// 按建任务指令批量创建任务，返回需要进通知的条目标题。
-    ///
-    /// `.torrent` 条目在这里**不直接建任务**：先 off-actor 抓种子字节，等
-    /// `TorrentReady` 回流再建，因此不计入本次返回的通知标题（通知随第二段
-    /// 单独发出）。
-    async fn create_rss_tasks(&mut self, plans: Vec<crate::rss::RssDownloadPlan>) -> Vec<String> {
-        let mut notify_titles = Vec::new();
-        let (proxy, ua) = (self.proxy_config.clone(), self.global_user_agent.clone());
-        for plan in plans {
-            if plan.is_torrent_file() {
-                self.rss.spawn_torrent_fetch(Box::new(plan), &proxy, &ua);
-                continue;
-            }
-            let spec = NewTaskSpec {
-                url: plan.url.clone(),
-                save_dir: self.resolve_rss_save_dir(&plan.save_dir, &plan.queue_id),
-                cookies: plan.cookies.clone(),
-                referrer: plan.referrer.clone(),
-                resolver_item: plan.resolver_item.clone(),
-                proxy_url: plan.proxy_url.clone(),
-                user_agent: plan.user_agent.clone(),
-                queue_id: plan.queue_id.clone(),
-                start_paused: plan.start_paused,
-                unattended_selection: true,
-                ..Default::default()
-            };
-            let notify = plan.notify;
-            let title = plan.title.clone();
-            if self.finish_rss_task(&plan, spec).await.is_some() && notify {
-                notify_titles.push(title);
-            }
-        }
-        notify_titles
-    }
-
-    /// 建任务 + 打溯源指针 + 回写条目状态（两条建任务路径的共同收尾）。
-    async fn finish_rss_task(
-        &mut self,
-        plan: &crate::rss::RssDownloadPlan,
-        spec: NewTaskSpec,
-    ) -> Option<String> {
-        let task_id = self.create_task(spec).await?;
-        if let Err(e) = self.db.set_task_rss_source(&task_id, &plan.source_id).await {
-            log_info!("[rss] set_task_rss_source error: {}", e);
-        }
-        self.rss
-            .mark_downloaded(&plan.source_id, &plan.guid, &task_id)
-            .await;
-        // 补一次全量任务快照：`create_task` 只发单条 `TaskProgress`，而该事件
-        // **不带 queue_id**——客户端「按进度新建任务」只能拿到一个 queue_id 为
-        // 空的条目，于是新任务不属于任何队列、队列视图里根本看不见，得手动
-        // 停/启队列触发全量刷新才归位。客户端自己发起的创建不受影响（它本来
-        // 就知道队列），RSS 是引擎自发的，必须由引擎把归属补上。
-        self.send_tasks_snapshot().await;
-        Some(task_id)
-    }
-
-    /// 保存目录兜底链：订阅目录 → 队列默认目录 → 全局默认目录（§3.1）。
-    fn resolve_rss_save_dir(&self, source_dir: &str, queue_id: &str) -> String {
-        if !source_dir.is_empty() {
-            return source_dir.to_string();
-        }
-        let queue_dir = self
-            .queues
-            .get(if queue_id.is_empty() {
-                MAIN_QUEUE_ID
-            } else {
-                queue_id
-            })
-            .map(|q| q.default_save_dir.as_str())
-            .unwrap_or("");
-        if queue_dir.is_empty() {
-            self.default_save_dir.clone()
-        } else {
-            queue_dir.to_string()
-        }
-    }
-
-    /// 全局恢复：恢复所有「运行中队列」内的 paused 任务；停止队列内的任务
-    /// 不动（由「启动队列」显式恢复）。对齐 qBittorrent Start all，另外恢复
-    /// 用户手动停止做种的已完成 BT 任务（见 [`Self::resume_user_stopped_seeds`]）。
-    /// 返回尝试恢复的任务数。
     pub async fn resume_all_eligible(&mut self) -> usize {
         let resumed = match self.db.eligible_resume_task_ids().await {
             Ok(ids) => {
@@ -26410,237 +26124,6 @@ mod tests {
             let t = db.load_task_by_id(id).await.expect("load").expect("task");
             assert_eq!(t.status, 2, "排队任务必须批量持久化为 paused");
         }
-    }
-
-    #[tokio::test]
-    async fn deleting_tasks_broadcasts_only_affected_rss_sources_after_commit() {
-        use crate::rss::model::{RssItemInfo, RssItemStatus, RssSourceInfo};
-
-        let db = Db::connect("sqlite::memory:")
-            .await
-            .expect("connect mem db");
-        let save_dir = unique_dedup_dir("rss-deletion-events");
-        let save_dir = save_dir.to_str().expect("temporary path is UTF-8");
-        for (source_id, task_id) in [("first", "t1"), ("second", "t2"), ("unaffected", "other")] {
-            db.insert_rss_source(&RssSourceInfo {
-                source_id: source_id.into(),
-                ..Default::default()
-            })
-            .await
-            .expect("insert source");
-            db.insert_rss_items(&[RssItemInfo {
-                source_id: source_id.into(),
-                guid: "episode".into(),
-                status: RssItemStatus::Downloaded,
-                task_id: task_id.into(),
-                ..Default::default()
-            }])
-            .await
-            .expect("insert item");
-        }
-        for task_id in ["t1", "t2"] {
-            db.insert_task(
-                task_id,
-                "https://feed.test/file",
-                "file",
-                save_dir,
-                3,
-                0,
-                "",
-                "",
-                "",
-                0,
-            )
-            .await
-            .expect("insert task");
-        }
-        let sink = Arc::new(RecordingSink::new());
-        let mut mgr = DownloadManager::new(
-            db.clone(),
-            DownloadManagerConfig {
-                max_concurrent: 1,
-                speed_limit_bps: 0,
-                upload_limit_bps: 0,
-                default_save_dir: save_dir.into(),
-                app_data_dir: String::new(),
-                data_dir: std::env::temp_dir(),
-                bt_config: BtConfig::default(),
-                proxy_config: ProxyConfig::default(),
-                user_agent: String::new(),
-            },
-            sink.clone(),
-            Arc::new(crate::NoopSelection),
-        )
-        .expect("construct manager");
-
-        mgr.delete_task("t1", false).await.expect("delete task");
-        let first = sink.events();
-        let items: Vec<_> = first
-            .iter()
-            .filter_map(|event| match event {
-                EngineEvent::RssItemsChanged {
-                    source_id,
-                    items,
-                    notify_titles,
-                } => {
-                    assert!(notify_titles.is_empty());
-                    assert_eq!(items[0].status, RssItemStatus::Ignored);
-                    assert_eq!(items[0].reason, "task_removed");
-                    assert!(items[0].task_id.is_empty());
-                    Some(source_id.as_str())
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(items, ["first"]);
-        assert_eq!(
-            first
-                .iter()
-                .filter(|event| matches!(event, EngineEvent::RssSourcesChanged(_)))
-                .count(),
-            1
-        );
-
-        let outcome = mgr
-            .delete_tasks_batch(&["t2".into()], false)
-            .await
-            .expect("batch delete");
-        assert_eq!(outcome.deleted, 1);
-        let events = sink.events();
-        let second = &events[first.len()..];
-        let items: Vec<_> = second
-            .iter()
-            .filter_map(|event| match event {
-                EngineEvent::RssItemsChanged {
-                    source_id, items, ..
-                } => {
-                    assert_eq!(items[0].status, RssItemStatus::Ignored);
-                    assert_eq!(items[0].reason, "task_removed");
-                    Some(source_id.as_str())
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(items, ["second"]);
-        assert_eq!(
-            second
-                .iter()
-                .filter(|event| matches!(event, EngineEvent::RssSourcesChanged(_)))
-                .count(),
-            1
-        );
-    }
-
-    #[cfg(feature = "bt")]
-    #[tokio::test]
-    async fn rss_duplicate_cleanup_on_task_done_preserves_disposition() {
-        assert_rss_duplicate_cleanup(false).await;
-    }
-
-    #[cfg(feature = "bt")]
-    #[tokio::test]
-    async fn rss_duplicate_cleanup_at_startup_preserves_disposition() {
-        assert_rss_duplicate_cleanup(true).await;
-    }
-
-    #[cfg(feature = "bt")]
-    async fn assert_rss_duplicate_cleanup(at_startup: bool) {
-        use crate::rss::RssFetchOutcome;
-        use crate::rss::model::{RssItemInfo, RssItemStatus, RssSourceInfo};
-        use crate::rss::parser::{ParsedFeed, ParsedItem};
-
-        let db = Db::connect("sqlite::memory:")
-            .await
-            .expect("connect mem db");
-        let save_dir = unique_dedup_dir("rss-duplicate-cleanup");
-        let save_dir = save_dir.to_str().expect("temporary path is UTF-8");
-        insert_task_at_status(&db, "owner", save_dir, "original.bin", 2).await;
-        insert_task_at_status(&db, "placeholder", save_dir, "duplicate.bin", 4).await;
-        let marker = format!("{}owner", bt_downloader::DUPLICATE_TORRENT_MSG_PREFIX);
-        db.update_task_status("placeholder", 4, &marker)
-            .await
-            .expect("mark duplicate");
-        db.insert_rss_source(&RssSourceInfo {
-            source_id: "feed".into(),
-            seeded: true,
-            auto_download: true,
-            ..Default::default()
-        })
-        .await
-        .expect("insert source");
-        db.insert_rss_items(&[RssItemInfo {
-            source_id: "feed".into(),
-            guid: "episode".into(),
-            status: RssItemStatus::Downloaded,
-            task_id: "placeholder".into(),
-            ..Default::default()
-        }])
-        .await
-        .expect("insert linked RSS item");
-
-        let sink = Arc::new(RecordingSink::new());
-        let mut manager = sched_manager_with_sink(&db, 1, sink.clone());
-        manager.rss.load().await;
-        if at_startup {
-            manager.load_and_send_all_tasks().await;
-        } else {
-            manager.active_tasks.insert(
-                "placeholder".into(),
-                ActiveTaskEntry {
-                    hls_discard: None,
-                    token: CancellationToken::new(),
-                    generation: 7,
-                    handle: None,
-                    is_bt: true,
-                    queue_id: String::new(),
-                    site_user_agent_rules: None,
-                    active_identity: None,
-                },
-            );
-            manager
-                .on_task_done(&TaskDone::finished("placeholder".into(), 7))
-                .await;
-        }
-
-        let plans = manager
-            .rss
-            .apply_fetch(RssFetchOutcome {
-                source_id: "feed".into(),
-                feed: ParsedFeed {
-                    items: vec![ParsedItem {
-                        guid: "episode".into(),
-                        enclosure_url: "https://feed.test/episode.torrent".into(),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                },
-                error: String::new(),
-            })
-            .await;
-        assert!(
-            plans.is_empty(),
-            "next fetch must not redispatch the episode"
-        );
-        let tasks = db.load_all_tasks().await.expect("load surviving tasks");
-        assert_eq!(tasks.len(), 1);
-        assert_eq!(tasks[0].task_id, "owner");
-        let item = db
-            .rss_item("feed", "episode")
-            .await
-            .expect("load RSS item")
-            .expect("keep RSS item");
-        assert_eq!(item.status, RssItemStatus::Ignored);
-        assert_eq!(item.reason, "duplicate_torrent");
-        assert!(item.task_id.is_empty());
-        assert!(sink.events().iter().any(|event| matches!(
-            event,
-            EngineEvent::RssItemsChanged { source_id, items, .. }
-                if source_id == "feed"
-                    && items.iter().any(|item| item.guid == "episode"
-                        && item.status == RssItemStatus::Ignored
-                        && item.reason == "duplicate_torrent"
-                        && item.task_id.is_empty())
-        )));
     }
 
     /// 删除队列时 DB 重归属任务，事件流必须把受影响的任务定向迁回主队列。

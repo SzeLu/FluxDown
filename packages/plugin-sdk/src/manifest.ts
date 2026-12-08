@@ -55,14 +55,12 @@ export const PACKAGE_MAX_BYTES = 10 * 1024 * 1024;
 export const PACKAGE_MAX_ENTRIES = 200;
 export const PACKAGE_MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
 
-const RSS_PROVIDER_ID = "rss";
-
 export type PluginRisk = "standard" | "elevated" | "full";
 
 export interface ValidateOptions {
   /**
    * Listing-grade checks, stricter than the client: version/minAppVersion must be a plain
-   * three-part number, and every resolver/hooks/auth/subscription entry and `icon` must exist
+   * three-part number, and every resolver/hooks/auth entry and `icon` must exist
    * in the package. The client only requires `main`, `desktop`, `sniffRules` and `archive` files at install.
    */
   strict?: boolean;
@@ -784,27 +782,8 @@ export function validateManifest(
     }
   }
 
-  const subscriptions = manifest.subscriptions ?? [];
-  if (!Array.isArray(subscriptions)) errors.push("subscriptions 须为数组");
-  else {
-    if (subscriptions.length > 1) errors.push("v1 每插件至多一个 subscription provider");
-    for (const subscription of subscriptions) {
-      if (!isObject(subscription)) {
-        errors.push("subscription 须为对象");
-        continue;
-      }
-      unknownKeys(errors, "subscription", subscription, ["providerId", "entry", "timeoutMs"]);
-      const id = subscription.providerId;
-      if (typeof id !== "string" || !/^[a-z0-9_-]{1,64}$/.test(id)) {
-        errors.push(`subscription providerId '${String(id)}' 非法`);
-      } else if (id === RSS_PROVIDER_ID) {
-        errors.push(`subscription providerId '${id}' 为内置 provider 保留字`);
-      }
-      checkEntry(errors, "subscription entry", subscription.entry, fileSet, strict);
-      checkTimeout(errors, "subscription", subscription.timeoutMs);
-    }
-  }
-
+  // 上游的 `subscriptions` 声明被忽略（本 fork 已移除订阅功能），保留其字段名
+  // 只为让带该声明的插件仍通过列表校验。
   const permissions = manifest.permissions ?? [];
   if (!stringArray(permissions)) errors.push("permissions 须为字符串数组");
   else {

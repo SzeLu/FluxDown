@@ -398,7 +398,7 @@ fn ensure_executable(_path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
-/// daemon 自己持有的探测目录：默认保存目录、队列与 RSS 源的自定义目录、数据目录。
+/// daemon 自己持有的探测目录：默认保存目录、队列的自定义目录、数据目录。
 pub(crate) fn daemon_targets(
     snapshot: &fluxdown_protocol::DaemonSnapshot,
     data_dir: &Path,
@@ -424,17 +424,6 @@ pub(crate) fn daemon_targets(
                 role: StorageProbeRole::Queue,
                 label: queue.name.clone(),
                 path: queue.default_save_dir.clone(),
-            }),
-    );
-    targets.extend(
-        snapshot
-            .rss_sources
-            .iter()
-            .filter(|source| source.enabled && !source.save_dir.trim().is_empty())
-            .map(|source| StorageProbeTarget {
-                role: StorageProbeRole::Rss,
-                label: source.name.clone(),
-                path: source.save_dir.clone(),
             }),
     );
     targets.push(StorageProbeTarget {
@@ -480,7 +469,6 @@ mod tests {
             target(StorageProbeRole::DefaultSaveDir, "/data/dl"),
             target(StorageProbeRole::Queue, "/data/dl/"),
             target(StorageProbeRole::Category, "  "),
-            target(StorageProbeRole::Rss, " /data/rss "),
             target(StorageProbeRole::Category, "/"),
             target(StorageProbeRole::Category, "/"),
         ]);
@@ -492,7 +480,6 @@ mod tests {
             kept,
             vec![
                 (StorageProbeRole::DefaultSaveDir, "/data/dl"),
-                (StorageProbeRole::Rss, "/data/rss"),
                 (StorageProbeRole::Category, "/"),
             ]
         );

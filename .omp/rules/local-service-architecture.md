@@ -23,7 +23,7 @@ fluxdown-agent  ---- HTTPS/SSE ----> FluxCloud
 ```
 
 - `native/engine`：下载领域实现；不知道 UI、FluxCloud 账户和进程传输。
-- `native/daemon`（`fluxdown_daemon`，目标二进制 `fluxdownd`）：aria2c 式纯下载核心；拥有下载任务、下载设置、RSS、插件、Webhook、下载 DB 与下载事件。
+- `native/daemon`（`fluxdown_daemon`，目标二进制 `fluxdownd`）：aria2c 式纯下载核心；拥有下载任务、下载设置、插件、Webhook、下载 DB 与下载事件。
 - `native/agent`（`fluxdown_agent`，目标二进制 `fluxdown-agent`）：官方客户端常驻后端；拥有 FluxCloud Token、设备身份、配置同步、Entitlements、远程任务、UI Gateway，以及系统外壳（托盘、关闭 UI 后的驻留策略、剪贴板监听、完成后关机、开机自启入口）。
 - `native/protocol`（`fluxdown_protocol`）：传输无关 wire；只放 DTO、版本、方法名、事件和稳定错误码，不放网络运行时、业务实现、数据库或 UI。
 - headless/NAS 由 `fluxdown-agent --server` + `fluxdownd` 承担，Web SPA 走 agent `/rpc`；旧 headless 宿主 `native/server`（Flutter 时代产物）已移除，不得恢复。

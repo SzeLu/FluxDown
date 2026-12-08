@@ -99,7 +99,7 @@ export default {
     {
       id: "fluxdownd",
       role: "Inti unduh",
-      desc: "Mengelola mesin dan basis data: tugas, antrean, jadwal, RSS, plugin, dan webhook.",
+ desc: "Mengelola mesin dan basis data: tugas, antrean, jadwal plugin, dan webhook.",
     },
   ],
   archAfter:

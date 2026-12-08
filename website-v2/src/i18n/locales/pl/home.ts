@@ -79,7 +79,6 @@ export default {
     layers: [
       { id: "fluxdown-desktop", role: "Interfejs", life: "Na żądanie", desc: "Okna renderowane przez GPU. Otwiera się natychmiast, a gdy je zamkniesz, proces się kończy." },
       { id: "fluxdown-agent", role: "Brama", life: "Rezydent", desc: "Zasobnik systemowy, przechwytywanie w przeglądarce, schowek, konto, synchronizacja w chmurze, zadania między urządzeniami i lokalna API." },
-      { id: "fluxdownd", role: "Daemon", life: "Rezydent", desc: "Zarządza zadaniami, kolejkami, harmonogramami, RSS, wtyczkami i webhookami." },
       { id: "fluxdown_engine", role: "Silnik", life: "W procesie", desc: "Asynchroniczne jądro Rust: protokoły, segmentacja, przechowywanie w SQLite lub PostgreSQL." },
     ],
     links: ["Lokalny RPC", "Lokalny RPC", "Wywołania w trakcie działania silnika"],
@@ -144,7 +143,6 @@ export default {
     items: [
       { k: "Wtyczki", v: "Przetwarzacze zamieniają strony internetowe na linki bezpośrednie; punkty przyczepne reagują, gdy zadania się rozpoczynają, kończą lub zakończą się awarią. Ograniczony kod JavaScript z deklarowanymi uprawnieniami." },
       { k: "Zarządzane komponenty", v: "ffmpeg i yt-dlp są instalowane na żądanie i wywoływane w środowisku izolowanym — bez konieczności edycji zmiennej środowiskowej PATH." },
-      { k: "Automatyzacja RSS", v: "Subskrybuj kanały, filtruj za pomocą reguł, a nowe elementy pobierane są bezobsługowo." },
       { k: "Kolejki i harmonogramy", v: "Nazwane kolejki z własną kolejnością oraz codziennymi harmonogramami uruchamiania/zatrzymywania." },
       { k: "Webhooks", v: "Przesyłaj wydarzenia zadania do dowolnego Endpointu, filtrowane według kolejki i typu wydarzenia." },
       { k: "Motywy", v: "Siedem wbudowanych motywów oraz kolory akcentów. Stwórz własny w internetowym narzędziu do tworzenia motywów lub wybierz jeden z marketu, a także wymieniaj paczki ikon plików." },

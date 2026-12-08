@@ -15,11 +15,9 @@ use crate::app::Desktop;
 
 /// 主窗口路由标识：主窗口装配与命令面板导航共用。
 const DOWNLOADS_ID: &str = "downloads";
-const RSS_ID: &str = "rss";
 const WEBHOOKS_ID: &str = "webhooks";
 const DHT_RADAR_ID: &str = "dhtRadar";
 pub(crate) const DOWNLOADS_ROUTE: RouteId = RouteId::new(DOWNLOADS_ID);
-pub(crate) const RSS_ROUTE: RouteId = RouteId::new(RSS_ID);
 pub(crate) const WEBHOOKS_ROUTE: RouteId = RouteId::new(WEBHOOKS_ID);
 pub(crate) const DHT_RADAR_ROUTE: RouteId = RouteId::new(DHT_RADAR_ID);
 
@@ -30,16 +28,14 @@ pub(crate) const DHT_RADAR_ROUTE: RouteId = RouteId::new(DHT_RADAR_ID);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActivityEntry {
     Downloads,
-    Rss,
     Webhooks,
     DhtRadar,
     Settings,
 }
 
 impl ActivityEntry {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 4] = [
         Self::Downloads,
-        Self::Rss,
         Self::Webhooks,
         Self::DhtRadar,
         Self::Settings,
@@ -49,7 +45,6 @@ impl ActivityEntry {
     pub(crate) const fn button_id(self) -> &'static str {
         match self {
             Self::Downloads => "activity-downloads",
-            Self::Rss => "activity-rss",
             Self::Webhooks => "activity-webhooks",
             Self::DhtRadar => "activity-dht-radar",
             Self::Settings => "activity-settings",
@@ -60,7 +55,6 @@ impl ActivityEntry {
     pub(crate) const fn layout_id(self) -> &'static str {
         match self {
             Self::Downloads => DOWNLOADS_ID,
-            Self::Rss => RSS_ID,
             Self::Webhooks => WEBHOOKS_ID,
             Self::DhtRadar => DHT_RADAR_ID,
             Self::Settings => "settings",
@@ -71,7 +65,6 @@ impl ActivityEntry {
     pub(crate) const fn label_key(self) -> &'static str {
         match self {
             Self::Downloads => fluxdown_ui_i18n::keys::MOBILE_NAV_DOWNLOADS,
-            Self::Rss => "sidebarRss",
             Self::Webhooks => "pushNavTitle",
             Self::DhtRadar => "dhtRadarTitle",
             Self::Settings => fluxdown_ui_i18n::keys::SETTINGS,
@@ -82,7 +75,6 @@ impl ActivityEntry {
     pub(crate) const fn route(self) -> Option<RouteId> {
         match self {
             Self::Downloads => Some(DOWNLOADS_ROUTE),
-            Self::Rss => Some(RSS_ROUTE),
             Self::Webhooks => Some(WEBHOOKS_ROUTE),
             Self::DhtRadar => Some(DHT_RADAR_ROUTE),
             Self::Settings => None,
@@ -93,11 +85,6 @@ impl ActivityEntry {
     pub(crate) const fn toggle(self) -> Option<ActivityBarToggle> {
         match self {
             Self::Downloads | Self::Settings => None,
-            Self::Rss => Some(ActivityBarToggle {
-                pref_key: "ui.show_activity_rss",
-                title_key: "showActivityRss",
-                desc_key: "showActivityRssDesc",
-            }),
             Self::Webhooks => Some(ActivityBarToggle {
                 pref_key: "ui.show_activity_webhooks",
                 title_key: "showActivityWebhooks",

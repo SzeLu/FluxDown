@@ -145,7 +145,7 @@ mod tests {
     fn effect_frame_keeps_seq_and_is_emitted_before_registration() {
         let store = PluginViewStore::default();
         let navigate = || ViewEffect::Navigate {
-            target: "rss".to_owned(),
+            target: "webhooks".to_owned(),
         };
         // 插件在 init 里跳转：会话尚未登记，动作照样成帧（seq 0），交给客户端缓存。
         let early = store.effect("s", navigate());

@@ -154,15 +154,6 @@ pub const DAEMON_NET_INTERFACES: &str = "daemon.net.interfaces";
 /// `NetMeasureParams` → `NetMeasureResultDto`：按真实下载出口逐条路线测量来源吞吐，数据读入内存即丢弃。
 pub const DAEMON_NET_MEASURE_ROUTES: &str = "daemon.net.measureRoutes";
 
-pub const DAEMON_RSS_LIST_SOURCES: &str = "daemon.rss.listSources";
-pub const DAEMON_RSS_GET_ITEMS: &str = "daemon.rss.getItems";
-pub const DAEMON_RSS_GET_IMAGE: &str = "daemon.rss.getImage";
-pub const DAEMON_RSS_CREATE_SOURCE: &str = "daemon.rss.createSource";
-pub const DAEMON_RSS_UPDATE_SOURCE: &str = "daemon.rss.updateSource";
-pub const DAEMON_RSS_DELETE_SOURCE: &str = "daemon.rss.deleteSource";
-pub const DAEMON_RSS_REFRESH_SOURCE: &str = "daemon.rss.refreshSource";
-pub const DAEMON_RSS_ITEM_ACTION: &str = "daemon.rss.itemAction";
-pub const DAEMON_RSS_VALIDATE: &str = "daemon.rss.validate";
 /// 剪贴板识别用的只读链接探测：daemon 以全局代理/UA 只发一次 HEAD（不发 GET），判定是否下载资源。
 pub const DAEMON_LINK_PROBE: &str = "daemon.link.probe";
 
@@ -405,7 +396,6 @@ pub const CAPABILITY_DAEMON_TASKS: &str = "daemon.tasks";
 pub const CAPABILITY_DAEMON_QUEUES: &str = "daemon.queues";
 pub const CAPABILITY_DAEMON_GROUPS: &str = "daemon.groups";
 pub const CAPABILITY_DAEMON_CONFIG: &str = "daemon.config";
-pub const CAPABILITY_DAEMON_RSS: &str = "daemon.rss";
 pub const CAPABILITY_DAEMON_PLUGINS: &str = "daemon.plugins";
 pub const CAPABILITY_DAEMON_COMPONENTS: &str = "daemon.components";
 pub const CAPABILITY_DAEMON_WEBHOOKS: &str = "daemon.webhooks";
@@ -509,15 +499,6 @@ pub const ALL_METHODS: &[&str] = &[
     DAEMON_RUNTIME_STATS,
     DAEMON_FS_LIST,
     DAEMON_FS_DEFAULT_FILE_EXISTS,
-    DAEMON_RSS_LIST_SOURCES,
-    DAEMON_RSS_GET_ITEMS,
-    DAEMON_RSS_GET_IMAGE,
-    DAEMON_RSS_CREATE_SOURCE,
-    DAEMON_RSS_UPDATE_SOURCE,
-    DAEMON_RSS_DELETE_SOURCE,
-    DAEMON_RSS_REFRESH_SOURCE,
-    DAEMON_RSS_ITEM_ACTION,
-    DAEMON_RSS_VALIDATE,
     DAEMON_LINK_PROBE,
     DAEMON_PLUGIN_LIST,
     DAEMON_PLUGIN_SNIFF_RULES,
@@ -654,7 +635,6 @@ pub const ALL_METHODS: &[&str] = &[
 /// 会等待网络、下载或外部 IO 的 daemon 方法。daemon 对这些方法按请求并发处理，
 /// agent 网关也把它们放到独立于普通 daemon 命令的通道，避免长耗时调用堵住暂停/恢复/设置写入。
 pub const SLOW_DAEMON_METHODS: &[&str] = &[
-    DAEMON_RSS_GET_IMAGE,
     DAEMON_COMPONENT_LIST_VERSIONS,
     DAEMON_COMPONENT_INSTALL,
     DAEMON_PLUGIN_AUTH,
@@ -670,7 +650,6 @@ pub const SLOW_DAEMON_METHODS: &[&str] = &[
     DAEMON_PLUGIN_RESOLVE_SOURCE,
     DAEMON_PLUGIN_PAGE_INVOKE,
     DAEMON_GROUP_RESOLVE_PREVIEW,
-    DAEMON_RSS_VALIDATE,
     DAEMON_LINK_PROBE,
     DAEMON_CONFIG_PROXY_TEST,
     DAEMON_CONFIG_PROXY_ROUTE,
@@ -728,7 +707,6 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAPABILITY_DAEMON_QUEUES,
     CAPABILITY_DAEMON_GROUPS,
     CAPABILITY_DAEMON_CONFIG,
-    CAPABILITY_DAEMON_RSS,
     CAPABILITY_DAEMON_PLUGINS,
     CAPABILITY_DAEMON_COMPONENTS,
     CAPABILITY_DAEMON_WEBHOOKS,

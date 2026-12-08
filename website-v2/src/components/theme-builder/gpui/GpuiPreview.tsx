@@ -46,7 +46,6 @@ import {
   Plus,
   Power,
   Rows3,
-  Rss,
   Search,
   Settings,
   SlidersHorizontal,
@@ -804,7 +803,7 @@ export function GpuiPreview({
           {...tokenAttrs("colors.chrome", "colors.hairline")}
         >
           <div className="flex flex-col" style={{ gap: v("spacing.xs") }}>
-            {[Download, Rss, Webhook].map((IconComponent, index) => (
+            {[Download, Webhook].map((IconComponent, index) => (
               <span
                 key={index}
                 className={cn("grid h-8 w-8 place-items-center", index !== 0 && "hover:bg-[var(--gt-colors-navHover)] hover:text-[var(--gt-colors-foreground)]")}

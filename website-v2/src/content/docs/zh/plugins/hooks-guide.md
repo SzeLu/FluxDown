@@ -49,7 +49,6 @@ async function onDone(ctx) {
 - **不计入熔断。** 钩子超时或内存超限，不会累加用于自动禁用 resolver 的「连续三次」计数。
 - **事件会投递给所有匹配的插件**，而不只是处理该任务的那个插件。请用 `hooks.match.urls` 或自己检查 `ctx.url` 来过滤。
 - **`ctx.event`** 是小驼峰的事件名：`"start"`、`"metaProbed"`、`"done"`、`"error"`、`"cancel"`。
-- **设置项。** 可以使用 `flux.settings`。`required: true` 对钩子**不生效**（resolver、`authenticate`、`subscribe` 才会校验），请自行检查缺失的值。没有默认值且未填写的 string/number 设置是 `null`，未填写的 boolean 是 `false`。
 
 ### 预算与背压
 
@@ -530,7 +529,6 @@ async function onCancel(ctx) {
 
 `flux.ytdlp` 运行的是 FluxDown 管理的 yt-dlp（依次查找用户设置的路径、托管安装、系统 `PATH`）。它需要 `permissions` 里有 `"ytdlp"`，并且已在 设置 → 扩展 → 组件 里装好 yt-dlp。没有该权限时 `flux.ytdlp` 是 `undefined`；yt-dlp 缺失时调用会以 `yt-dlp 未安装或不可用` 拒绝。
 
-可用范围：`resolve`、**所有**钩子、`subscribe` 和 `main` 脚本——`authenticate` 里不可用。它的工作目录是每个插件独立的临时目录（与 `flux.fs` 共用），**不是**下载目录。实际使用中，yt-dlp 对插件来说是个*获取元数据*的工具：让它找到直链，再交给 FluxDown 去下载。钩子不能用 yt-dlp 把文件放到下载目录旁边。
 
 ### 允许哪些参数
 

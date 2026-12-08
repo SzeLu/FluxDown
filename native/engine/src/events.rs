@@ -6,7 +6,6 @@
 use crate::model::{
     GroupInfo, ManifestItemInfo, QueueInfo, QueueOrderEntry, QueuePosition, SegmentDetail, TaskInfo,
 };
-use crate::rss::model::{RssItemInfo, RssSourceInfo};
 use crate::transfer_activity::TaskRuntime;
 
 /// 引擎运行期间产生的、宿主需要感知的事件。
@@ -217,7 +216,7 @@ pub enum EngineEvent {
     /// `requested`——插件经 `ctx.close()` 请求关闭承载容器）。
     PluginViewClosed { session: String, reason: String },
     /// 插件经 `ctx.navigate()` 请求主界面跳转；`target` 为已校验的路由 id
-    /// （内置 `downloads` / `rss` / `webhooks` / `share`，或 `plugin:<identity>:<view>`）。
+    /// （内置 `downloads` / `webhooks` / `share`，或 `plugin:<identity>:<view>`）。
     PluginViewNavigate { session: String, target: String },
     /// 插件经 `flux.ui.toast` 请求的提示（`level`：info/success/warning/error）。
     PluginToast {
@@ -285,37 +284,6 @@ pub enum EngineEvent {
         cap: i32,
         /// `pool`：上限是否为自动档推导（文件大小阶梯）。
         auto_cap: bool,
-    },
-
-    /// 全部 RSS 订阅快照——增删改 / 抓取完成 / 条目状态变化后发送（含派生的
-    /// 未读计数，侧边栏 badge 与订阅列表同批更新）。
-    /// daemon（`event_hub.rs`）→ `DaemonEvent`/`WsServerMsg::RssSourcesChanged`。
-    RssSourcesChanged(Vec<RssSourceInfo>),
-
-    /// 某订阅的条目流快照——**只在该源确有变化或客户端显式请求时**发送
-    /// （定时 tick 抓到 0 条新条目时静默，不打扰 UI）。
-    /// daemon（`event_hub.rs`）→ `DaemonEvent`/`WsServerMsg::RssItemsChanged`。
-    RssItemsChanged {
-        source_id: String,
-        /// 该源的条目流（新→旧，上限 `rss::MAX_ITEMS_PER_SOURCE`）。
-        items: Vec<RssItemInfo>,
-        /// 本轮自动创建任务的条目标题；订阅关闭通知或本轮无自动下载时为空。
-        /// 宿主据此弹一条**合批**通知（AutoBangumi #64），引擎不做通知。
-        notify_titles: Vec<String>,
-    },
-
-    /// 新建订阅向导的 feed 验证结果（只读，不落库不建任务）。
-    /// daemon（`event_hub.rs`）→ `DaemonEvent`/`WsServerMsg::RssFeedValidated`。
-    RssFeedValidated {
-        /// 与请求一一对应，用于把结果配回发起的对话框。
-        request_id: String,
-        url: String,
-        /// feed 标题（供回填订阅名）。
-        feed_title: String,
-        /// 最近条目预览（`source_id` 为空的瞬态条目）。
-        items: Vec<RssItemInfo>,
-        /// 无错误时为空。
-        error: String,
     },
 
     /// 投递日志新增记录——**推给宿主，让打开着的日志面板活着更新**。

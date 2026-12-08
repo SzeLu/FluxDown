@@ -1,6 +1,6 @@
 // TanStack Router（history 模式）。
 //   /login /setup            —— 无外壳（AuthLayout）
-//   壳路由 `shell`（需登录）  —— AppShell：`/` 下载、`/rss`、`/webhooks`、`/dht-radar`、`/plugins/$pluginId/$viewId`、`/settings[/$category]`（AI 助手是外壳右侧面板，不走路由）
+//   壳路由 `shell`（需登录）  —— AppShell：`/` 下载、`/webhooks`、`/dht-radar`、`/plugins/$pluginId/$viewId`、`/settings[/$category]`（AI 助手是外壳右侧面板，不走路由）
 // 未登录访问壳内路由 → /login；已登录访问 /login → /。
 
 import { Outlet, createRootRoute, createRoute, createRouter, redirect } from '@tanstack/react-router'
@@ -10,7 +10,6 @@ import { SetupPage } from './pages/auth/SetupPage'
 import { DownloadsPage } from './pages/downloads/DownloadsPage'
 import { PluginViewPage } from './pages/plugins/PluginViewPage'
 import { RadarPage } from './pages/radar/RadarPage'
-import { RssPage } from './pages/rss/RssPage'
 import { SettingsCategoryRoute, SettingsIndex, SettingsLayout } from './pages/settings/SettingsLayout'
 import { WebhooksPage } from './pages/webhooks/WebhooksPage'
 import { AppShell } from './shell'
@@ -45,7 +44,6 @@ const shellRoute = createRoute({
 })
 
 const downloadsRoute = createRoute({ getParentRoute: () => shellRoute, path: '/', component: DownloadsPage })
-const rssRoute = createRoute({ getParentRoute: () => shellRoute, path: '/rss', component: RssPage })
 const webhooksRoute = createRoute({ getParentRoute: () => shellRoute, path: '/webhooks', component: WebhooksPage })
 const radarRoute = createRoute({ getParentRoute: () => shellRoute, path: '/dht-radar', component: RadarPage })
 
@@ -69,7 +67,6 @@ const routeTree = rootRoute.addChildren([
   setupRoute,
   shellRoute.addChildren([
     downloadsRoute,
-    rssRoute,
     webhooksRoute,
     radarRoute,
     pluginViewRoute,

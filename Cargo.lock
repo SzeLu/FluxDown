@@ -3310,23 +3310,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "feed-rs"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "369995dae0733f1fe5ab0e3f345f6503a5f384179df5d8da333702031a131cf9"
-dependencies = [
- "chrono",
- "mediatype",
- "quick-xml 0.41.0",
- "regex",
- "serde",
- "serde_json",
- "siphasher",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "ff"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3579,7 +3562,6 @@ dependencies = [
  "directories",
  "ed25519-dalek",
  "encoding_rs",
- "feed-rs",
  "file-format",
  "flate2",
  "fluxdown_logfile",
@@ -3587,7 +3569,6 @@ dependencies = [
  "futures-util",
  "hex 0.4.3",
  "hmac 0.12.1",
- "html5ever 0.29.1",
  "http",
  "if-addrs",
  "image",
@@ -3598,7 +3579,6 @@ dependencies = [
  "md-5 0.10.6",
  "md4",
  "psl",
- "quick-xml 0.41.0",
  "quickjs-jit",
  "rand 0.9.5",
  "regex",
@@ -3694,7 +3674,6 @@ dependencies = [
  "fluxdown_ui_i18n",
  "fluxdown_ui_icon_pack",
  "fluxdown_ui_plugin_ui",
- "fluxdown_ui_rss",
  "fluxdown_ui_settings",
  "fluxdown_ui_shell",
  "fluxdown_ui_theme",
@@ -3814,19 +3793,6 @@ dependencies = [
  "log",
  "serde_json",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "fluxdown_ui_rss"
-version = "0.1.0"
-dependencies = [
- "fluxdown_protocol",
- "fluxdown_ui_components",
- "fluxdown_ui_i18n",
- "fluxdown_ui_theme",
- "gpui-component",
- "gpui-fast",
- "serde_json",
 ]
 
 [[package]]
@@ -5947,18 +5913,6 @@ dependencies = [
 
 [[package]]
 name = "html5ever"
-version = "0.29.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b7410cae13cbc75623c98ac4cbfd1f0bedddf3227afc24f370cf0f50a44a11c"
-dependencies = [
- "log",
- "mac",
- "markup5ever 0.14.1",
- "match_token",
-]
-
-[[package]]
-name = "html5ever"
 version = "0.40.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "456a1a377e608e555d22ddab27ac0114bc7a7b4199078108e34c2aeae6c9b130"
@@ -7491,20 +7445,6 @@ dependencies = [
 
 [[package]]
 name = "markup5ever"
-version = "0.14.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7a7213d12e1864c0f002f52c2923d4556935a43dec5e71355c2760e0f6e7a18"
-dependencies = [
- "log",
- "phf 0.11.3",
- "phf_codegen 0.11.3",
- "string_cache 0.8.9",
- "string_cache_codegen 0.5.4",
- "tendril 0.4.3",
-]
-
-[[package]]
-name = "markup5ever"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ab3dc68ac4a0f5719e560136778c1ee716e296030d75dbd4484e37e39e3a842"
@@ -7524,17 +7464,6 @@ dependencies = [
  "markup5ever 0.12.1",
  "tendril 0.4.3",
  "xml5ever",
-]
-
-[[package]]
-name = "match_token"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88a9689d8d44bf9964484516275f5cd4c9b59457a6940c1d5d0ecbb94510a36b"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -7610,15 +7539,6 @@ dependencies = [
  "mio",
  "socket-pktinfo",
  "socket2",
-]
-
-[[package]]
-name = "mediatype"
-version = "0.21.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "120fa187be19d9962f0926633453784691731018a2bf936ddb4e29101b79c4a7"
-dependencies = [
- "serde",
 ]
 
 [[package]]
@@ -9619,7 +9539,6 @@ version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
 dependencies = [
- "encoding_rs",
  "memchr",
  "serde",
 ]

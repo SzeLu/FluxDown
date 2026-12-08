@@ -113,7 +113,6 @@ pub use daemon::{
     QueueOrderEntryDto, QueuePositionDto, QueueScheduleRequest, RenameTaskRequest,
     ReorderQueueRequest, RequestBody, ResolvePreviewRequest, ResolvePreviewResponse,
     ResolveSourceResponse, ResolveSourceUnsupported, ResolveVariantOptionDto, ResultMessage,
-    RssItemActionRequest, RssItemDto, RssSourceDto, RssValidateRequest, RssValidateResponse,
     SELECTION_NO_DEADLINE, SeedLocalResultDto, SegmentDetailDto, SelectionKind, SelectionOutcome,
     SelectionRequestDto, SelectionResolutionDto, SetPluginEnabledRequest,
     SetTaskPiecePickingParams, SetTaskProxyParams, SetTaskSegmentsParams, SettingFieldDto,

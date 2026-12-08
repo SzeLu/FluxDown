@@ -422,11 +422,11 @@ fn effects_only_frame_navigates_without_touching_tree_or_seq() {
 fn failed_navigation_and_foreign_sessions_are_ignored() {
     let (mut app, _port, host) = setup();
     let seen = install_navigator(&mut app, true);
-    app.update(|cx| dispatch_frame(navigate_frame(0, "rss"), cx));
+    app.update(|cx| dispatch_frame(navigate_frame(0, "webhooks"), cx));
     assert_eq!(seen.borrow().len(), 1);
     app.update(|cx| assert_eq!(host.read(cx).seq(), 0));
 
-    let mut other = navigate_frame(0, "rss");
+    let mut other = navigate_frame(0, "webhooks");
     other.session = "other".to_owned();
     app.update(|cx| dispatch_frame(other, cx));
     assert_eq!(seen.borrow().len(), 1);

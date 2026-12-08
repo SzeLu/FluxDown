@@ -23,7 +23,7 @@ shell + capability crates + host adapters -> app
 - `crates/i18n`：语言目录、locale 回退、翻译查询；不承载具体页面。
 - `crates/theme`：颜色、排版、间距、圆角等设计 token 及主题注册；不包含业务状态。
 - `crates/components`：无业务含义的通用 UI 积木。业务组件只有被第二个 capability 实际复用后才上移。
-- `crates/shell`：窗口 chrome、标题栏、活动栏、侧栏、内容槽位、路由和窗口级状态；不得实现下载、设置、RSS 等业务页面，不得依赖具体 capability crate。
+- `crates/shell`：窗口 chrome、标题栏、活动栏、侧栏、内容槽位、路由和窗口级状态；不得实现下载、设置等业务页面，不得依赖具体 capability crate。
 - capability crate（如 `downloads`、`settings`）：拥有该能力的页面、领域组件、视图状态、动作和宿主接口；一个能力可包含多个页面，不得一页一 crate。
 - `crates/app`：唯一 composition root；初始化 GPUI、资产、主题、i18n、宿主连接，创建各 feature Entity 并注入 shell。只有 app 可以知道全部 capability。
 - 官方 GPUI/WASM UI 默认只连接 `fluxdown-agent`；页面只依赖能力端口与 `fluxdown_protocol` wire，不直接依赖 `fluxdown_engine`、`fluxdown_daemon`、FluxCloud SDK 或具体 HTTP/WS/IPC 实现。完整服务边界见 `rule://local-service-architecture`。

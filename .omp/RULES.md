@@ -8,7 +8,7 @@
 - `stable` 只能通过合并 `main`（或从 `main` cherry-pick）前进；hotfix 若直接进 `stable`，必须同回合同步回 `main`。
 - 一致性判定：`git log stable --not main --oneline` 必须为空。任何操作后不为空即违规，先修复再继续。
 - 稳定 tag `vX.Y.Z` 只从 `stable` 打；预览 tag `vX.Y.Z-rc.N` 只从 `main` 打（CI 有分支守卫，打错分支整条流水线失败）。
-- 上游同步（用户 2026-12-07 决定）：从 `upstream`（`zerx-lab/FluxDown`）拉取改动时，本 fork 已移除的账户相关部分一律不合入——云账号 / 登录注册 / 配置同步 / 云设备与远程任务 / AI 助手 / 云端推送 / 套餐与推介 / 私有插件商店与收藏 / 客户端主题市场 / 会员下载令牌 / CDN 样本上报 / 防吸血证据上报。冲突以本 fork 的删除为准，不恢复对应代码、DTO、RPC 方法、i18n 键、OpenAPI schema 与文档条目；其余引擎、daemon、API、下载、插件与公共 UI 改动正常合并。
+- 上游同步（用户 2026-12-07 决定，2026-12-08 追加 RSS）：从 `upstream`（`zerx-lab/FluxDown`）拉取改动时，本 fork 已移除的账户相关部分一律不合入——云账号 / 登录注册 / 配置同步 / 云设备与远程任务 / AI 助手 / 云端推送 / 套餐与推介 / 私有插件商店与收藏 / 客户端主题市场 / 会员下载令牌 / CDN 样本上报 / 防吸血证据上报。**RSS 订阅功能同样一律不合入**（用户 2026-12-08 决定）：引擎 `rss/` 与通用 `subscription` provider 抽象、插件 manifest 的 `subscriptions` 与 `subscribe(ctx)`、daemon 的 RSS 轮询与 RPC、API 的 `/api/v1/rss*` / MCP `rss_*` / OpenAPI schema、agent 的 RSS 图片代理与通知 / Doctor 探测、GPUI `crates/rss`、Web `pages/rss`、CLI `rss` 子命令、i18n RSS 键、DB `rss_sources` / `rss_items` 与 `tasks.rss_source_id`、以及官网 / README 的 RSS 功能条目。冲突以本 fork 的删除为准，不恢复对应代码、DTO、RPC 方法、i18n 键、OpenAPI schema、DB DDL 与文档条目；其余引擎、daemon、API、下载、插件与公共 UI 改动正常合并。
 - GPUI 下载页侧栏：「状态」文件夹（全部/下载中/已完成/做种中/失败/已暂停；「做种中」对齐 qBittorrent Seeding 过滤器，用户 2026-10-22 决定新增，做种任务同时计入「已完成」）仅「全部」内嵌分类子项，其余状态不显示分类或展开箭头（用户 2026-11-11 决定）；**不做独立的「分类」分区**（用户 2026-09-09 明确决定）；分类的新建/编辑走「全部」内分类子项的右键菜单。
 - 123 云盘直链只给 ≥ 0.6.0 的应用内更新（UA `fluxdown-agent|android/<版本>`，空 UA 不给）；官网浏览器下载（含大陆访客）不走 123，大陆走 dl-cn（用户 2026-10-25 决定）。
 - 会员下载豁免（用户 2026-11-29 决定；客户端已随云账号移除，不再发送会员令牌）：仅官网服务端保留历史准入逻辑。细则见 `ops.md` 会员下载豁免条。

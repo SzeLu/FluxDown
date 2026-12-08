@@ -1,10 +1,9 @@
-//! 主窗口:shell + 下载页 + RSS 页 + 推送通知页;关闭策略与边界持久化。
+//! 主窗口:shell + 下载页 + 推送通知页;关闭策略与边界持久化。
 
 use std::{rc::Rc, sync::Arc};
 
 use fluxdown_ui_components::FluxIcon;
 use fluxdown_ui_downloads::{DownloadHostActions, DownloadView};
-use fluxdown_ui_rss::RssView;
 use fluxdown_ui_settings::{PushView, VersionButton, VersionHost};
 use fluxdown_ui_shell::{
     ChromeEditingChanged, ShellAction, ShellChrome, ShellRoute, ShellView, main_window_options,
@@ -15,7 +14,6 @@ use gpui_component::{Icon, Root};
 use crate::{
     activity::{self, ActivityEntry},
     app::Desktop,
-    capability_ports::AgentRssPort,
     downloads_port::AgentDownloadsPort,
     session::attach,
     windows::{RememberedWindow, WindowKey, WindowRegistry, confirm_active_tasks},
@@ -55,8 +53,6 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
         let downloads =
             cx.new(|cx| DownloadView::new(translator.clone(), downloads_port, window, cx));
         watch_import_suspension(&client, &downloads, cx);
-        let rss_port = Arc::new(AgentRssPort::new(client.clone()));
-        let rss = cx.new(|cx| RssView::new(translator.clone(), rss_port, window, cx));
         let push = cx.new(|cx| PushView::new(translator.clone(), settings_store.clone(), cx));
         let dht_radar_client = crate::windows::dht_radar::client(cx);
         let dht_radar_translator = translator.read(cx).clone();
@@ -71,8 +67,7 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
         let downloads_title_bar = downloads.update(cx, |downloads, cx| downloads.new_title_bar(cx));
 
         let downloads_sidebar = downloads.read(cx).sidebar_state();
-        let rss_sidebar = rss.read(cx).sidebar_state();
-        // 推送通知页没有侧边菜单，不登记侧栏；RSS 的切换按钮由 shell 提供。
+        // 推送通知页没有侧边菜单，不登记侧栏。
         let mut routes = Vec::new();
         let mut actions = Vec::new();
         for entry in ActivityEntry::ALL {
@@ -90,18 +85,6 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
                     )
                     .with_title_bar(downloads_title_bar.clone())
                     .with_sidebar(downloads_sidebar.clone())
-                    .optional(optional),
-                ),
-                ActivityEntry::Rss => routes.push(
-                    ShellRoute::new(
-                        crate::activity::RSS_ROUTE,
-                        button_id,
-                        "activity-rss-tooltip",
-                        entry.label_key(),
-                        Icon::new(FluxIcon::Rss),
-                        rss.clone().into(),
-                    )
-                    .with_sidebar(rss_sidebar.clone())
                     .optional(optional),
                 ),
                 ActivityEntry::Webhooks => routes.push(
@@ -223,7 +206,6 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
         });
 
         attach(&session, &downloads, cx);
-        attach(&session, &rss, cx);
         {
             let desktop = Desktop::global_mut(cx);
             desktop.main_downloads = Some(downloads.downgrade());

@@ -79,7 +79,6 @@ export default {
     layers: [
       { id: "fluxdown-desktop", role: "Giao diện", life: "Theo yêu cầu", desc: "Cửa sổ được render bằng GPU. Mở ngay lập tức, thoát khi bạn đóng nó." },
       { id: "fluxdown-agent", role: "Cổng", life: "Thường trú", desc: "Khay hệ thống, chụp trình duyệt, khay nhớ tạm, tài khoản, đồng bộ hóa đám mây, tác vụ xuyên thiết bị và API cục bộ." },
-      { id: "fluxdownd", role: "Daemon", life: "Thường trú", desc: "Quản lý các tác vụ, hàng đợi, lịch trình, RSS, plugin và webhook." },
       { id: "fluxdown_engine", role: "Công cụ", life: "Trong tiến trình", desc: "Lõi Async Rust: hỗ trợ các giao thức, phân đoạn và lưu trữ dữ liệu bằng SQLite hoặc PostgreSQL." },
     ],
     links: ["RPC cục bộ", "RPC cục bộ", "gọi trong tiến trình"],
@@ -144,7 +143,6 @@ export default {
     items: [
       { k: "Plugin", v: "Các trình phân giải chuyển đổi trang web thành liên kết trực tiếp; các hook phản hồi khi tác vụ bắt đầu, hoàn tất hoặc thất bại. JavaScript được sandbox hóa với các quyền đã khai báo." },
       { k: "Các thành phần được quản lý", v: "ffmpeg và yt-dlp được cài đặt theo yêu cầu và gọi thực thi trong môi trường cách ly — không cần xử lý PATH." },
-      { k: "Tự động hóa RSS", v: "Đăng ký nguồn cấp, lọc bằng quy tắc và tải xuống các mục mới mà không cần giám sát." },
       { k: "Hàng đợi & lịch trình", v: "Các hàng đợi được đặt tên với thứ tự riêng và lịch bắt đầu/dừng hoạt động hàng ngày." },
       { k: "Webhooks", v: "Gửi sự kiện tác vụ đến bất kỳ Endpoint nào, được lọc theo hàng đợi và loại sự kiện." },
       { k: "Chủ đề", v: "Bảy chủ đề tích hợp sẵn cùng màu nhấn. Tạo chủ đề của riêng bạn trên công cụ tạo chủ đề trực tuyến hoặc chọn một chủ đề từ kho, đồng thời thay đổi gói biểu tượng tệp." },

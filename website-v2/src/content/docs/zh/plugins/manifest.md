@@ -43,7 +43,6 @@ sourceHash: "1b96f0419708"
 }
 ```
 
-插件可以任意组合 `resolvers`、`subscriptions`、`hooks`、`interceptors`、`auth`、`main` 与 `contributes`。一项都不声明的 manifest 合法，只是什么也不做。
 
 ## 顶层字段
 
@@ -57,7 +56,6 @@ sourceHash: "1b96f0419708"
 | `icon` | 否 | string | 包内路径。禁止 `..`、绝对路径、盘符、以 `/` 或 `\` 开头，以及空路径段。 |
 | `minAppVersion` | 否 | string | 要求的最低 FluxDown 版本，解析规则同 `version`。见 [`minAppVersion` 的实际行为](#minappversion-的实际行为)。 |
 | `resolvers` | 否 | array | **至多一项**。见 [`resolvers[0]`](#resolvers0)。 |
-| `subscriptions` | 否 | array | **至多一项**，订阅源 provider。见 [`subscriptions[0]`](#subscriptions0)。 |
 | `hooks` | 否 | object | 下载生命周期回调。见 [`hooks`](#hooks)。 |
 | `interceptors` | 否 | object | 任务拦截器（请求改写、分片过滤、后处理）。见 [`interceptors`](#interceptors)。 |
 | `auth` | 否 | object | 平台登录入口。见 [`auth`](#auth)。 |
@@ -112,7 +110,6 @@ resolver 把一个页面 URL 解析成一个或多个可下载文件。
 
 ## `subscriptions[0]`
 
-订阅 provider 为订阅功能提供 RSS 之外的内容来源，例如某个站点用 API 列出的新剧集。
 
 ```json
 {
@@ -124,11 +121,9 @@ resolver 把一个页面 URL 解析成一个或多个可下载文件。
 
 | 字段 | 必填 | 规则 |
 |---|---|---|
-| `providerId` | 是 | `^[a-z0-9_-]{1,64}$`。必须稳定：它会写入订阅记录。`rss` 是内置 provider 的保留字，会被拒绝。 |
 | `entry` | 是 | 脚本文件，安全相对路径。必须定义 `globalThis.subscribe`，函数名固定。 |
 | `timeoutMs` | 否 | 单次调用超时（毫秒），不能是 `0`。默认 10 秒，可设置到 30 秒硬顶。 |
 
-每个插件至多一个 provider。`subscribe(ctx)` 的契约、条目结构以及对返回条目的校验见[订阅源指南](/docs/zh/plugins/subscription-guide/)。
 
 ## `hooks`
 
@@ -494,7 +489,6 @@ manifest 在安装时和每次加载时都会校验。校验失败的插件不�
 
 ### 检查顺序
 
-identity 格式 → `name` 非空 → `version` 格式 → `minAppVersion` 格式 → `icon` 路径安全 → resolver 至多一个 → resolver 的 `entry` 路径、`match.urls` 非空、`timeoutMs ≠ 0`、`memoryLimitMb ≠ 0` → subscription 至多一个 → `providerId` 格式且不是 `rss`、`entry` 路径、`timeoutMs ≠ 0` → hooks 的 `entry` 路径、`events` 非空且合法、`match.urls`（如有）非空 → auth 的 `entry` 路径、含 `auth` 权限、`timeoutMs ≠ 0` → `main`（路径、`.js`、`events` 合法、`background` 权限）→ `contributes`（视图与命令的数量上限和 id、`settings` 位置至多一个、`portable` 只能与 `desktop` 同时声明、可移植视图与命令要求 `main`、desktop 的入口 / 尺寸 / 主机规则、`desktop` 权限、视图 `icon` 的路径 / `.svg` 扩展名、`sniffRules` 的路径 / 扩展名 / `browserRules` 权限、`archive` 的包内相对路径 / `.js` 扩展名 / `archive` 权限，然后是 `pageScripts`：至多 16 条 → `pageScripts` 权限 → 逐条脚本：`id` 格式与唯一性、`title` 长度、`matches` 数量与模式、`excludeMatches` 数量与模式、`js` 数量、安全的 `.js` 路径、不重复）→ `settings`（key 唯一、逐字段规则与 widget × type 矩阵）→ `permissions` 全为已知值。
 
 ### 必须存在的文件
 

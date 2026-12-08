@@ -123,8 +123,6 @@ export interface TaskDto {
   referrer: string;
   /** 所属任务组 ID（空 = 不属于任何组）。 */
   groupId: string;
-  /** 由哪条 RSS 订阅自动创建（空 = 非 RSS 来源）。 */
-  rssSourceId: string;
   /** 展示用原始来源链接（空 = 用 `url`）；`.torrent` 任务的 `url` 是 `torrent-file://local` 哨兵。 */
   originUrl: string;
   /** 任务出口链路标签：Auto `direct` / `proxy:cached:manual`、规则 `rule:custom`、全局 `global:manual`、任务级 `task:proxy`、BT `bt:all:system` 等（空 = 尚未启动过）。 */

@@ -99,7 +99,7 @@ export default {
     {
       id: "fluxdownd",
       role: "Núcleo de Download",
-      desc: "Controla o motor e o banco de dados: tarefas, filas, agendamentos, RSS, plugins e webhooks.",
+ desc: "Controla o motor e o banco de dados: tarefas, filas, agendamentos plugins e webhooks.",
     },
   ],
   archAfter:

@@ -33,7 +33,7 @@ function runtime(taskId: string, sampleSequence: number, active = 2): TaskRuntim
 }
 
 function daemon(tasks: TaskDto[], taskRuntime: Record<string, TaskRuntimeDto> = {}): DaemonSnapshot {
-  return { tasks, taskRuntime, pendingSelections: [], rssItemRevisions: {}, priority: [], plugins: [] } as unknown as DaemonSnapshot
+  return { tasks, taskRuntime, pendingSelections: [], priority: [], plugins: [] } as unknown as DaemonSnapshot
 }
 
 describe('apply daemon events', () => {

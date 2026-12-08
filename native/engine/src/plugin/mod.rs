@@ -7,8 +7,6 @@
 //!    HTML 当视频保存），并暴露「忽略插件重试」逃生舱。
 //! 2. **通知平面**：onStart/onDone/onError/onMetaProbed/onCancel **全部 fire-and-forget**
 //!    （失败仅记日志、超时、`try_acquire` 不阻塞，绝不影响任务状态）。
-//! 3. **订阅平面**：manifest 声明 `subscriptions` 后，宿主调用插件的
-//!    `globalThis.subscribe(ctx)`，返回值进入公共订阅调度；插件不直接碰订阅表或建任务。
 //!
 //! 本模块仅在 `plugins` feature 开启时编译（desktop/server），mobile 关闭以免背 JS
 //! 引擎债。`DownloadManager` 对 `plugin_manager` 字段注入一个 no-op `PluginManager`
@@ -62,11 +60,11 @@ pub use manager::{
     DisabledReason, LoadedPlugin, PluginInfo, PluginLoadStatus, PluginManager, PluginOrigin,
     REMOVAL_KEY_PREFIX, SOURCE_PRIVATE,
 };
-pub use manifest::{PluginManifest, SettingField, SettingType, SettingWidget, SubscriptionDecl};
+pub use manifest::{PluginManifest, SettingField, SettingType, SettingWidget};
 pub use market::{MarketClient, MarketEntry, MarketError, MarketIndex, install_private_package};
 pub use runtime::{
     AuthRequest, AuthResult, CancelReason, ExecutionBudget, HostCall, HostEvents, HostFuture,
     HostReply, ManifestItem, ManifestVariant, PluginBridge, PluginError, PluginEvent, PluginHost,
     PluginLogLevel, PluginTaskPort, ResolveManifest, ResolveRequest, ResolveResult, ResolveVariant,
-    ScriptRuntime, StartedTasks, SubscriptionRequest,
+    ScriptRuntime, StartedTasks,
 };

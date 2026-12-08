@@ -1084,161 +1084,6 @@ impl DaemonService {
                     .unwrap_or_default();
                 to_value(match_site_auth(&json, &params.url))
             }
-            method::DAEMON_RSS_LIST_SOURCES => {
-                match self.actor.execute(ActorOperation::RssListSources).await {
-                    Ok(ActorResult::RssSources(sources)) => to_value(
-                        sources
-                            .into_iter()
-                            .map(fluxdown_engine_protocol::rss_source_info_to_dto)
-                            .collect::<Vec<_>>(),
-                    ),
-                    Ok(_) => Err(internal_error("unexpected actor result".to_owned())),
-                    Err(error) => Err(actor_error(error)),
-                }
-            }
-            method::DAEMON_RSS_GET_IMAGE => {
-                use base64::Engine as _;
-                let params = parse_params::<RssImageParams>(params)?;
-                let url = self
-                    .db
-                    .rss_item(&params.source_id, &params.guid)
-                    .await
-                    .map_err(|error| internal_error(format!("{error:#}")))?
-                    .and_then(|item| item.image_urls)
-                    .and_then(|urls| urls.into_iter().nth(usize::from(params.index)))
-                    .ok_or_else(|| internal_error("RSS image unavailable".to_owned()))?;
-                let png = fluxdown_engine::rss::preview::load(&self.egress, &url)
-                    .await
-                    .map_err(|error| {
-                        let message = "RSS image could not be loaded";
-                        if error.is::<fluxdown_engine::rss::preview::ProxyDestinationUnverifiable>()
-                        {
-                            RpcErrorObject::application(
-                                message,
-                                RpcErrorData::new(ApplicationErrorCode::Unavailable, false)
-                                    .with_reason(
-                                        fluxdown_protocol::ErrorReason::RssImageProxyUnverifiable,
-                                    ),
-                            )
-                        } else {
-                            // Clients only show a generic failure; keep the cause diagnosable.
-                            fluxdown_engine::log_warn!("[rss] image preview failed: {error:#}");
-                            internal_error(message.to_owned())
-                        }
-                    })?;
-                Ok(serde_json::json!({
-                    "pngBase64": base64::engine::general_purpose::STANDARD.encode(png)
-                }))
-            }
-            method::DAEMON_RSS_GET_ITEMS => {
-                let params = parse_params::<RssSourceIdParams>(params)?;
-                let items = self
-                    .db
-                    .load_rss_items(
-                        &params.source_id,
-                        fluxdown_engine::rss::MAX_ITEMS_PER_SOURCE,
-                    )
-                    .await
-                    .map_err(|error| internal_error(format!("{error:#}")))?
-                    .into_iter()
-                    .map(fluxdown_engine_protocol::rss_item_info_to_dto)
-                    .collect::<Vec<_>>();
-                to_value(items)
-            }
-            method::DAEMON_RSS_CREATE_SOURCE => {
-                self.demo_forbid("RSS sources")?;
-                let source = parse_params::<fluxdown_protocol::RssSourceDto>(params)?;
-                match self
-                    .actor
-                    .execute(ActorOperation::RssCreate {
-                        source: Box::new(fluxdown_engine_protocol::rss_source_dto_to_engine(
-                            source,
-                        )),
-                    })
-                    .await
-                {
-                    Ok(ActorResult::Created(source_id)) => {
-                        to_value(json!({ "sourceId": source_id }))
-                    }
-                    Ok(_) => Err(internal_error("unexpected actor result".to_owned())),
-                    Err(error) => Err(actor_error(error)),
-                }
-            }
-            method::DAEMON_RSS_UPDATE_SOURCE => {
-                self.demo_forbid("RSS sources")?;
-                let source = parse_params::<fluxdown_protocol::RssSourceDto>(params)?;
-                let source_id = source.source_id.clone();
-                if source_id.trim().is_empty() {
-                    return Err(invalid_argument("sourceId", "sourceId is required"));
-                }
-                match self
-                    .actor
-                    .execute(ActorOperation::RssUpdate {
-                        source: Box::new(fluxdown_engine_protocol::rss_source_dto_to_engine(
-                            source,
-                        )),
-                    })
-                    .await
-                {
-                    Ok(ActorResult::Boolean(true)) => Ok(json!({ "ok": true })),
-                    Ok(ActorResult::Boolean(false)) => Err(not_found()),
-                    Ok(_) => Err(internal_error("unexpected actor result".to_owned())),
-                    Err(error) => Err(actor_error(error)),
-                }
-            }
-            method::DAEMON_RSS_DELETE_SOURCE => {
-                let params = parse_params::<RssSourceIdParams>(params)?;
-                self.rss_boolean_operation(ActorOperation::RssDelete {
-                    source_id: params.source_id,
-                })
-                .await
-            }
-            method::DAEMON_RSS_REFRESH_SOURCE => {
-                let params = parse_params::<RssSourceIdParams>(params)?;
-                self.rss_boolean_operation(ActorOperation::RssRefresh {
-                    source_id: params.source_id,
-                })
-                .await
-            }
-            method::DAEMON_RSS_ITEM_ACTION => {
-                let params = parse_params::<RssItemActionParams>(params)?;
-                self.execute_unit(ActorOperation::RssItemAction {
-                    source_id: params.source_id,
-                    guid: params.guid,
-                    action: params.action,
-                })
-                .await
-            }
-            method::DAEMON_RSS_VALIDATE => {
-                let request = parse_params::<fluxdown_protocol::RssValidateRequest>(params)?;
-                match self
-                    .actor
-                    .execute(ActorOperation::RssValidate {
-                        provider_id: request.provider_id,
-                        provider_config: request.provider_config,
-                        url: request.url,
-                        cookies: request.cookies,
-                        user_agent: request.user_agent,
-                        proxy_url: request.proxy_url,
-                    })
-                    .await
-                {
-                    Ok(ActorResult::RssValidation(outcome)) => {
-                        to_value(fluxdown_protocol::RssValidateResponse {
-                            url: outcome.url,
-                            feed_title: outcome.feed_title,
-                            items: outcome
-                                .items
-                                .into_iter()
-                                .map(fluxdown_engine_protocol::rss_item_info_to_dto)
-                                .collect(),
-                            error: outcome.error,
-                        })
-                    }
-                    Ok(_) => Err(internal_error("unexpected actor result".to_owned())),
-                    Err(error) => Err(actor_error(error)),
-                }
-            }
             method::DAEMON_LINK_PROBE => {
                 let request = parse_params::<fluxdown_protocol::LinkProbeParams>(params)?;
                 match self
@@ -2430,7 +2275,7 @@ impl DaemonService {
         }
     }
 
-    /// 演示模式下整体禁用的入口（RSS 自动下载、外部附件等会绕过 URL 守卫）。
+    /// 演示模式下整体禁用的入口（外部附件等会绕过 URL 守卫）。
     fn demo_forbid(&self, what: &str) -> Result<(), RpcErrorObject> {
         if self.demo_url.is_some() {
             Err(unsupported_error(&format!("demo mode: {what} is disabled")))
@@ -2485,20 +2330,6 @@ impl DaemonService {
             category_route: request
                 .category_route
                 .map(fluxdown_engine_protocol::category_route_to_engine),
-        }
-    }
-}
-
-impl DaemonService {
-    async fn rss_boolean_operation(
-        &self,
-        operation: ActorOperation,
-    ) -> Result<Value, RpcErrorObject> {
-        match self.actor.execute(operation).await {
-            Ok(ActorResult::Boolean(true)) => Ok(json!({ "ok": true })),
-            Ok(ActorResult::Boolean(false)) => Err(not_found()),
-            Ok(_) => Err(internal_error("unexpected actor result".to_owned())),
-            Err(error) => Err(actor_error(error)),
         }
     }
 }
@@ -2909,29 +2740,6 @@ struct FsListParams {
 struct DefaultFileExistsParams {
     file_name: String,
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RssSourceIdParams {
-    source_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RssImageParams {
-    source_id: String,
-    guid: String,
-    index: u8,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RssItemActionParams {
-    source_id: String,
-    #[serde(default)]
-    guid: String,
-    action: String,
-}
-
 #[cfg(feature = "plugins")]
 #[derive(Deserialize)]
 struct PluginIdentityParams {

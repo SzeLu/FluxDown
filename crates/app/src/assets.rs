@@ -3,7 +3,6 @@ use std::borrow::Cow;
 use fluxdown_ui_components::ComponentAssets;
 use fluxdown_ui_downloads::FlagAssets;
 use fluxdown_ui_icon_pack::IconPackAssets;
-use fluxdown_ui_rss::RssAssets;
 use fluxdown_ui_shell::ShellAssets;
 use gpui::{AssetSource, Result, SharedString};
 
@@ -16,9 +15,6 @@ impl AssetSource for DesktopAssets {
             return Ok(Some(asset));
         }
         if let Some(asset) = ComponentAssets.load(path)? {
-            return Ok(Some(asset));
-        }
-        if let Some(asset) = RssAssets.load(path)? {
             return Ok(Some(asset));
         }
         if let Some(asset) = FlagAssets.load(path)? {
@@ -34,7 +30,6 @@ impl AssetSource for DesktopAssets {
         let mut assets = gpui_component_assets::Assets.list(path)?;
         assets.extend(ShellAssets.list(path)?);
         assets.extend(ComponentAssets.list(path)?);
-        assets.extend(RssAssets.list(path)?);
         assets.extend(FlagAssets.list(path)?);
         assets.extend(IconPackAssets.list(path)?);
         Ok(assets)
@@ -44,7 +39,6 @@ impl AssetSource for DesktopAssets {
 #[cfg(test)]
 mod tests {
     use fluxdown_ui_components::FluxIcon;
-    use fluxdown_ui_rss::RSS_ICON_PATH;
     use fluxdown_ui_shell::APP_LOGO_PATH;
     use gpui::AssetSource;
 
@@ -54,7 +48,6 @@ mod tests {
     fn desktop_assets_cover_shell_capabilities_and_component_icons() -> gpui::Result<()> {
         let assets = DesktopAssets;
         assert!(assets.load(APP_LOGO_PATH)?.is_some());
-        assert!(assets.load(RSS_ICON_PATH)?.is_some());
         assert!(assets.load(FluxIcon::FilePlay.asset_path())?.is_some());
         assert!(assets.load("icons/window-close.svg")?.is_some());
         let lucide = fluxdown_ui_icon_pack::builtin_pack("lucide").expect("builtin lucide");

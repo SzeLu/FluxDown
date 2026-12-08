@@ -18,7 +18,6 @@ use crate::failure_notice::{
 };
 use crate::notification::{
     NoticeText, Notifier, completion_path, completion_text, duplicate_torrent_text, english_text,
-    rss_auto_download_text,
 };
 
 /// 完成通知防抖：最后一次完成后静默这么久才合并发一条。
@@ -135,7 +134,6 @@ impl BackgroundEffects {
                 event = receiver.recv() => {
                     let frame = match &event {
                         Ok(frame) => {
-                            self.notify_rss_auto_downloads(frame);
                             self.notify_duplicate_torrent(frame);
                             Some(frame)
                         }
@@ -160,55 +158,6 @@ impl BackgroundEffects {
                 }
             }
         }
-    }
-
-    /// 订阅开启「自动下载时通知」时，引擎把本轮自动建任务的标题放进 `notify_titles`；
-    /// 多 UI 连接也只在 agent 这一处发系统通知。受完成通知总开关约束。
-    fn notify_rss_auto_downloads(&mut self, frame: &fluxdown_protocol::EventFrame) {
-        let Some(titles) = rss_notify_titles(frame) else {
-            return;
-        };
-        let (enabled, locale) = self
-            .events
-            .inspect(|snapshot| (notify_on_complete(snapshot), locale_preference(snapshot)));
-        if !enabled {
-            return;
-        }
-        let Some((title, body)) = self.rss_notice(titles, locale) else {
-            return;
-        };
-        let notifier = Arc::clone(&self.notifier);
-        tokio::task::spawn_blocking(move || notifier.show(&title, &body));
-    }
-
-    #[cfg(feature = "desktop")]
-    fn rss_notice(
-        &mut self,
-        titles: &[String],
-        locale: Option<String>,
-    ) -> Option<(String, String)> {
-        let Some(translator) = self.translator.as_mut() else {
-            return rss_auto_download_text(titles, english_text);
-        };
-        translator.set_locale(&locale.unwrap_or_else(fluxdown_ui_i18n::system_locale));
-        let translator = &*translator;
-        rss_auto_download_text(titles, |key, count| match count {
-            Some(count) => {
-                let count = count.to_string();
-                translator.text_with(key, &[("n", &count), ("count", &count)])
-            }
-            None => translator.text(key).to_owned(),
-        })
-    }
-
-    #[cfg(not(feature = "desktop"))]
-    #[allow(clippy::unused_self)]
-    fn rss_notice(
-        &mut self,
-        titles: &[String],
-        _locale: Option<String>,
-    ) -> Option<(String, String)> {
-        rss_auto_download_text(titles, english_text)
     }
 
     /// BT 重复添加被拒时发一条系统通知，指出已有任务（受完成通知总开关约束）。
@@ -432,16 +381,6 @@ fn engine_message(frame: &EventFrame) -> Option<&WsServerMsg> {
     match &frame.event {
         ServiceEvent::Daemon(DaemonEvent::Engine(message))
         | ServiceEvent::Agent(AgentEvent::Daemon(DaemonEvent::Engine(message))) => Some(message),
-        _ => None,
-    }
-}
-
-/// 本帧若是带非空 `notify_titles` 的 RSS 条目变更，返回这些标题。
-fn rss_notify_titles(frame: &EventFrame) -> Option<&[String]> {
-    match engine_message(frame) {
-        Some(WsServerMsg::RssItemsChanged { notify_titles, .. }) if !notify_titles.is_empty() => {
-            Some(notify_titles)
-        }
         _ => None,
     }
 }
@@ -720,7 +659,7 @@ fn preference_bool(snapshot: &AgentSnapshot, key: &str, default: bool) -> bool {
         .unwrap_or(default)
 }
 
-/// 完成通知总开关（RSS 自动下载通知同受其约束；Doctor 据此判断是否需要检查通知权限）。
+/// 完成通知总开关（Doctor 据此判断是否需要检查通知权限）。
 pub(crate) fn notify_on_complete(snapshot: &AgentSnapshot) -> bool {
     preference_bool(
         snapshot,
@@ -748,7 +687,7 @@ mod tests {
         Change, CompletedFile, FailedTask, KEEP_AWAKE_DEFAULT, KEEP_AWAKE_PREF, NOTIFY_DEBOUNCE,
         NOTIFY_MAX_WAIT, PendingCompletions, PendingFailures, TaskTracker, change_for,
         engine_message, locale_preference, notify_on_complete, notify_on_failure, observe,
-        preference_bool, rss_notify_titles,
+        preference_bool,
     };
 
     #[test]
@@ -898,16 +837,9 @@ mod tests {
         }
     }
 
-    /// hub 发布的帧包在 `Agent(Daemon(..))` 里：RSS 自动下载与重复种子通知都必须认得。
+    /// hub 发布的帧包在 `Agent(Daemon(..))` 里：重复种子通知必须认得。
     #[test]
     fn hub_wrapped_engine_messages_reach_notifications() {
-        let rss = daemon_frame(DaemonEvent::Engine(WsServerMsg::RssItemsChanged {
-            source_id: "s".to_owned(),
-            items: Vec::new(),
-            notify_titles: vec!["Ep 1".to_owned()],
-        }));
-        assert_eq!(rss_notify_titles(&rss), Some(&["Ep 1".to_owned()][..]));
-
         let duplicate = daemon_frame(DaemonEvent::Engine(WsServerMsg::DuplicateTorrent {
             task_id: "new".to_owned(),
             existing_task_id: "old".to_owned(),

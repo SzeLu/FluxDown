@@ -83,7 +83,6 @@ export const home = defineMessages("home", {
       layers: [
         { id: "fluxdown-desktop", role: "Interface", life: "On demand", desc: "GPU-rendered windows. Opens instantly, exits when you close it." },
         { id: "fluxdown-agent", role: "Gateway", life: "Resident", desc: "Tray, browser capture, clipboard, account, cloud sync, cross-device tasks and the local API." },
-        { id: "fluxdownd", role: "Daemon", life: "Resident", desc: "Owns tasks, queues, schedules, RSS, plugins and webhooks." },
         { id: "fluxdown_engine", role: "Engine", life: "In-process", desc: "Async Rust core: protocols, segmentation, SQLite or PostgreSQL persistence." },
       ],
       links: ["local RPC", "local RPC", "in-process calls"],
@@ -148,7 +147,6 @@ export const home = defineMessages("home", {
       items: [
         { k: "Plugins", v: "Resolvers turn pages into direct links; hooks react when tasks start, finish or fail. Sandboxed JS with declared permissions." },
         { k: "Managed components", v: "ffmpeg and yt-dlp installed on demand and invoked in a jail — no PATH wrangling." },
-        { k: "RSS automation", v: "Subscribe to feeds, filter with rules, and new items download unattended." },
         { k: "Queues & schedules", v: "Named queues with their own order and daily start / stop schedules." },
         { k: "Webhooks", v: "Push task events to any endpoint, filtered by queue and event type." },
         { k: "Themes", v: "Seven built-in themes and accent colors. Design your own in the online theme builder or pick one from the market, and swap file icon packs." },
@@ -300,7 +298,6 @@ export const home = defineMessages("home", {
       layers: [
         { id: "fluxdown-desktop", role: "界面", life: "按需启动", desc: "GPU 渲染的窗口，秒开，关闭即退出。" },
         { id: "fluxdown-agent", role: "网关", life: "常驻", desc: "托盘、浏览器捕获、剪贴板、账号与云同步、跨设备任务与本机 API。" },
-        { id: "fluxdownd", role: "守护进程", life: "常驻", desc: "掌管任务、队列、定时、RSS、插件与 Webhook。" },
         { id: "fluxdown_engine", role: "引擎", life: "进程内", desc: "异步 Rust 内核：协议、分段、SQLite / PostgreSQL 持久化。" },
       ],
       links: ["本机 RPC", "本机 RPC", "进程内调用"],
@@ -365,7 +362,6 @@ export const home = defineMessages("home", {
       items: [
         { k: "插件", v: "解析器把网页变成直链，钩子在任务开始、完成或失败时响应。沙箱 JS，权限显式声明。" },
         { k: "托管组件", v: "按需安装 ffmpeg 与 yt-dlp，在隔离环境中调用——无需折腾 PATH。" },
-        { k: "RSS 自动化", v: "订阅 Feed，用规则筛选，新条目无人值守自动下载。" },
         { k: "队列与定时", v: "命名队列各有顺序，并可按天定时开始与停止。" },
         { k: "Webhook", v: "把任务事件推送到任意端点，可按队列与事件类型过滤。" },
         { k: "主题", v: "七套内置主题与多种强调色。可在官网主题构建器里自己设计、从主题市场挑选，文件图标包也能更换。" },

@@ -220,7 +220,6 @@ fn daemon_touch(event: &DaemonEvent) -> Touch<'_> {
         | DaemonEvent::QueuesChanged(_)
         | DaemonEvent::GroupsChanged(_)
         | DaemonEvent::ConfigChanged(_)
-        | DaemonEvent::RssChanged { .. }
         | DaemonEvent::PluginsChanged(_)
         | DaemonEvent::ComponentsChanged(_)
         | DaemonEvent::WebhooksChanged(_)
@@ -284,9 +283,6 @@ fn engine_touch(message: &WsServerMsg) -> Touch<'_> {
         | WsServerMsg::PluginAutoDisabled { .. }
         | WsServerMsg::PluginsChanged {}
         | WsServerMsg::GroupsChanged { .. }
-        | WsServerMsg::RssSourcesChanged { .. }
-        | WsServerMsg::RssItemsChanged { .. }
-        | WsServerMsg::RssFeedValidated { .. }
         | WsServerMsg::ComponentProgress { .. }
         | WsServerMsg::ComponentResult { .. }
         | WsServerMsg::LinkIncomingPairing { .. }

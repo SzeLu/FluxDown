@@ -41,7 +41,6 @@ fn task_dto_json_carries_referrer() -> Result<(), serde_json::Error> {
         bt_super_seeding: true,
         referrer: "https://example.com/page".to_owned(),
         group_id: String::new(),
-        rss_source_id: String::new(),
         origin_url: String::new(),
         auto_route: String::new(),
         source_bytes: SourceBytes::default(),
@@ -100,7 +99,6 @@ fn task_dto_json_carries_persisted_source_bytes() -> Result<(), serde_json::Erro
         bt_super_seeding: false,
         referrer: String::new(),
         group_id: String::new(),
-        rss_source_id: String::new(),
         origin_url: String::new(),
         auto_route: String::new(),
         source_bytes: SourceBytes {

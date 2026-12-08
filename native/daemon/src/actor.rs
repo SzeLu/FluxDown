@@ -12,8 +12,6 @@ use fluxdown_engine::download_manager::{
 };
 #[cfg(feature = "plugins")]
 use fluxdown_engine::download_manager::{ResolveOutcome, ResolvePreviewOutcome};
-use fluxdown_engine::rss::RssValidateOutcome;
-use fluxdown_engine::rss::model::RssSourceInfo;
 use fluxdown_protocol::{
     ApplicationErrorCode, CreateTaskItem, CreateTaskOutcome, CreateTaskRequest, RpcErrorData,
 };
@@ -354,33 +352,6 @@ pub enum ActorOperation {
     },
     #[cfg(feature = "plugins")]
     ResolveSource(fluxdown_engine::plugin::resolve_source::SourceResolveRequest),
-    RssCreate {
-        source: Box<RssSourceInfo>,
-    },
-    RssUpdate {
-        source: Box<RssSourceInfo>,
-    },
-    RssDelete {
-        source_id: String,
-    },
-    RssRefresh {
-        source_id: String,
-    },
-    RssItemAction {
-        source_id: String,
-        guid: String,
-        action: String,
-    },
-    /// 订阅列表：重读库（未读计数）并叠加内存运行态（上次检查时间等只在内存前进）。
-    RssListSources,
-    RssValidate {
-        provider_id: String,
-        provider_config: String,
-        url: String,
-        cookies: String,
-        user_agent: String,
-        proxy_url: String,
-    },
     /// 剪贴板识别用的只读 HEAD 探测（off-actor）。
     LinkProbe {
         url: String,
@@ -421,10 +392,8 @@ pub enum ActorResult {
     ResolvePreview(ResolvePreviewOutcome),
     #[cfg(feature = "plugins")]
     ResolveSource(fluxdown_engine::plugin::resolve_source::SourceResolveOutcome),
-    RssValidation(Box<RssValidateOutcome>),
     LinkProbe(fluxdown_protocol::LinkProbeResult),
     NetMeasure(fluxdown_protocol::NetMeasureResultDto),
-    RssSources(Vec<RssSourceInfo>),
     WebhookDeliveries(Vec<fluxdown_engine::webhook::WebhookDelivery>),
     WebhookSimulation(usize),
     WebhookTest(Box<fluxdown_engine::webhook::WebhookDelivery>),
@@ -659,15 +628,12 @@ async fn run_actor(
     if let Ok(config) = engine.db.get_all_config().await {
         apply_log_limit(&config);
     }
-    let mut rss_events = engine.manager.rss.take_event_rx();
 
     let mut file_scan = tokio::time::interval(Duration::from_secs(300));
     file_scan.set_missed_tick_behavior(MissedTickBehavior::Delay);
     file_scan.tick().await;
     let mut queue_schedule = tokio::time::interval(Duration::from_secs(20));
     queue_schedule.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut rss_poll = tokio::time::interval(Duration::from_secs(60));
-    rss_poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut seeding = tokio::time::interval(fluxdown_engine::bt_seeding::SEEDING_EVAL_INTERVAL);
     seeding.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut seeding_upload =
@@ -824,11 +790,6 @@ async fn run_actor(
                 engine.manager.tick_task_schedules().await;
             },
             _ = queue_positions.tick() => engine.manager.flush_queue_positions(),
-            _ = rss_poll.tick() => engine.manager.tick_rss_sources(),
-            event = receive_rss_event(&mut rss_events), if rss_events.is_some() => {
-                arm_db_memory_trim(db_memory_trim.as_mut(), &mut db_memory_trim_armed);
-                if let Some(event) = event { engine.manager.on_rss_event(event).await; }
-            }
             _ = seeding.tick() => engine.manager.tick_seeding_evaluation().await,
             _ = seeding_upload.tick() => engine.manager.tick_seeding_upload().await,
             () = &mut db_memory_trim, if db_memory_trim_armed => {
@@ -1180,31 +1141,6 @@ async fn dispatch_operation(
                 let _ = params;
                 reject_unsupported_maintenance(ack);
             }
-        }
-        ActorOperation::RssValidate {
-            provider_id,
-            provider_config,
-            url,
-            cookies,
-            user_agent,
-            proxy_url,
-        } => {
-            let future = engine.manager.rss_validate_future(
-                provider_id,
-                provider_config,
-                url,
-                cookies,
-                user_agent,
-                proxy_url,
-            );
-            tokio::spawn(async move {
-                if ack
-                    .send(Ok(ActorResult::RssValidation(Box::new(future.await))))
-                    .is_err()
-                {
-                    tracing::debug!("RSS validation caller disconnected before result");
-                }
-            });
         }
         ActorOperation::LinkProbe { url } => {
             let future = engine.manager.link_probe_future(url);
@@ -2188,58 +2124,11 @@ async fn execute_operation(
         ActorOperation::ResolvePreview { .. } => unreachable!("handled off actor"),
         #[cfg(feature = "plugins")]
         ActorOperation::ResolveSource(_) => unreachable!("handled off actor"),
-        ActorOperation::RssListSources => {
-            engine.manager.rss.load().await;
-            return Ok(ActorResult::RssSources(
-                engine.manager.rss.sources().to_vec(),
-            ));
-        }
-        ActorOperation::RssCreate { source } => {
-            let id = engine
-                .manager
-                .create_rss_source(*source)
-                .await
-                .ok_or_else(|| ActorError::InvalidArgument("RSS URL is required".to_owned()))?;
-            return Ok(ActorResult::Created(id));
-        }
-        ActorOperation::RssUpdate { source } => {
-            return Ok(ActorResult::Boolean(
-                engine.manager.rss.update_source(*source).await,
-            ));
-        }
-        ActorOperation::RssDelete { source_id } => {
-            return Ok(ActorResult::Boolean(
-                engine.manager.rss.delete_source(&source_id).await,
-            ));
-        }
-        ActorOperation::RssRefresh { source_id } => {
-            use fluxdown_engine::rss::RssRefreshOutcome;
-            // 已在抓取中同样算成功：结果稍后经 RSS 事件到达，只有订阅不存在才是 NotFound。
-            return Ok(ActorResult::Boolean(!matches!(
-                engine.manager.refresh_rss_source(&source_id),
-                RssRefreshOutcome::NotFound
-            )));
-        }
-        ActorOperation::RssItemAction {
-            source_id,
-            guid,
-            action,
-        } => match action.as_str() {
-            "download" => engine.manager.download_rss_item(&source_id, &guid).await,
-            "ignore" => engine.manager.rss.ignore_item(&source_id, &guid).await,
-            "readAll" => engine.manager.rss.mark_all_read(&source_id).await,
-            _ => {
-                return Err(ActorError::InvalidArgument(
-                    "unknown RSS item action".to_owned(),
-                ));
-            }
-        },
         ActorOperation::RefreshTrackerSubscription
         | ActorOperation::RefreshEd2kServerSubscription
         | ActorOperation::RefreshEd2kNodes
         | ActorOperation::Ed2kIdCheck { .. }
         | ActorOperation::Ed2kKadBootstrap { .. }
-        | ActorOperation::RssValidate { .. }
         | ActorOperation::LinkProbe { .. }
         | ActorOperation::VerifyTask { .. }
         | ActorOperation::HashTask { .. }
@@ -3898,15 +3787,6 @@ async fn pause_all_task_ids(db: &fluxdown_engine::db::Db) -> Result<Vec<String>,
         })
         .map(|task| task.task_id)
         .collect())
-}
-
-async fn receive_rss_event(
-    receiver: &mut Option<mpsc::UnboundedReceiver<fluxdown_engine::rss::RssEvent>>,
-) -> Option<fluxdown_engine::rss::RssEvent> {
-    match receiver {
-        Some(receiver) => receiver.recv().await,
-        None => std::future::pending().await,
-    }
 }
 
 #[cfg(test)]

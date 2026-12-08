@@ -39,8 +39,6 @@ pub enum PluginEntryKind {
     Hook,
     /// auth 入口：`globalThis.authenticate`。
     Auth,
-    /// 订阅 provider 入口：`globalThis.subscribe`。
-    Subscription,
     /// 常驻宿主入口：manifest `main.entry`，顶层脚本注册视图/命令/RPC。
     Main,
     /// 拦截入口：`globalThis.intercept`。
@@ -113,24 +111,6 @@ pub struct AuthResult {
     pub challenge_type: Option<String>,
     pub message: String,
     pub auth_ref: Option<String>,
-}
-
-/// 传入插件订阅 provider 的请求上下文。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SubscriptionRequest {
-    /// 当前 provider ID。
-    pub provider_id: String,
-    /// 公共订阅记录 ID。
-    pub source_id: String,
-    /// 订阅记录中的地址。
-    pub url: String,
-    /// provider 专属不透明配置 JSON 字符串。
-    pub provider_config: String,
-    /// 订阅级 Cookie。
-    pub cookies: String,
-    /// 已解析的 User-Agent。
-    pub user_agent: String,
 }
 
 /// `resolve(ctx)` 的返回值。返回 `null`/`undefined` 表示放行不改写（映射为
@@ -797,7 +777,7 @@ pub trait ScriptRuntime: Send + Sync {
     /// 用 JS `RegExp` 测试 `value` 是否匹配 `pattern`；pattern 非法时返回 false。
     fn regex_test(&self, pattern: &str, value: &str) -> bool;
 
-    /// 宿主并发上限变化时同步 resolve/subscription 的并发容量（实际容量
+    /// 宿主并发上限变化时同步 resolve 的并发容量（实际容量
     /// `max(max_concurrent, 内部 worker 数)`）。上限放大后，新增并发槽里的插件
     /// 解析任务才不会因拿不到 permit 而 `Overloaded`。
     fn set_resolve_capacity(&self, max_concurrent: usize);
@@ -853,17 +833,6 @@ pub trait ScriptRuntime: Send + Sync {
         budget: ExecutionBudget,
         host: HostContext,
     ) -> Result<AuthResult, PluginError>;
-
-    /// 调用 `globalThis.subscribe(ctx)`，返回插件规范化后的 JSON 字符串。
-    async fn invoke_subscription(
-        &self,
-        plugin: &PluginScript,
-        req: SubscriptionRequest,
-        settings_json: String,
-        bridge: Arc<dyn PluginBridge>,
-        budget: ExecutionBudget,
-        host: HostContext,
-    ) -> Result<String, PluginError>;
 
     /// 通知钩子；**全部事件（含 Error）统一 fire-and-forget，实现方吞掉一切错误
     /// （仅日志），无返回值**。重试意图由脚本经 [`PluginBridge::request_retry`]

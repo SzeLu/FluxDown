@@ -243,25 +243,6 @@ export interface FsDefaultFileExistsParams {
   fileName: string;
 }
 
-// ── daemon.rss ──
-
-export interface RssSourceIdParams {
-  sourceId: string;
-}
-
-export interface RssItemActionParams {
-  sourceId: string;
-  /** `action = "readAll"` 时忽略。 */
-  guid?: string;
-  /** `download`（绕过规则强制下载） / `ignore` / `readAll`。 */
-  action: 'download' | 'ignore' | 'readAll';
-}
-
-/** `daemon.rss.createSource` 结果。 */
-export interface RssCreateResult {
-  sourceId: string;
-}
-
 // ── daemon.plugin / component ──
 
 export interface PluginIdentityParams {

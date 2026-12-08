@@ -438,19 +438,6 @@ pub fn completion_text(
     ))
 }
 
-/// RSS 自动下载通知文案：标题「RSS 自动新建了 N 个下载任务」，
-/// 正文为首个条目标题。
-pub fn rss_auto_download_text(
-    titles: &[String],
-    text: impl Fn(&str, Option<usize>) -> String,
-) -> Option<(String, String)> {
-    let first = titles.first()?;
-    Some((
-        text("rssAutoDownloadedToast", Some(titles.len())),
-        first.clone(),
-    ))
-}
-
 /// BT 重复添加通知文案：已有任务已完成时标题「此种子已下载完成」，否则「此种子已在
 /// 下载列表中」；正文指出已有任务名并说明未重复添加（名称为空时用无名版本）。
 /// `text(key, name)` 按 en / zh 基线键取文案并替换 `{name}`。
@@ -482,7 +469,6 @@ pub fn english_text(key: &str, count: Option<usize>) -> String {
         "batchDownloadFailed" => "{count} Downloads Failed",
         "openFile" => "Open File",
         "openFolder" => "Open Folder",
-        "rssAutoDownloadedToast" => "RSS added {count} download(s)",
         "batchDownloadCompleted" => "{count} Downloads Complete",
         "andMoreFiles" => "and {count} more",
         "duplicateTorrentDoneTitle" => "Torrent Already Downloaded",
@@ -538,7 +524,7 @@ impl NoticeText {
 mod tests {
     use super::{
         completion_text, duplicate_torrent_text, english_text as english, icon_file_name,
-        is_stale_icon_file, rss_auto_download_text,
+        is_stale_icon_file,
     };
 
     fn english_named(key: &str, name: Option<&str>) -> String {
@@ -603,16 +589,6 @@ mod tests {
                 .is_none()
         );
         Ok(())
-    }
-
-    #[test]
-    fn rss_auto_download_text_reports_count_and_first_title() {
-        assert_eq!(rss_auto_download_text(&[], english), None);
-        let titles = ["Ep 1".to_owned(), "Ep 2".to_owned()];
-        assert_eq!(
-            rss_auto_download_text(&titles, english),
-            Some(("RSS added 2 download(s)".to_owned(), "Ep 1".to_owned()))
-        );
     }
 
     #[test]

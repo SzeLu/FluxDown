@@ -12,7 +12,7 @@
 
 ## 不翻译（原样保留）
 
-FluxDown、FluxCloud、BitTorrent、BT、eD2K、aria2、yt-dlp、FFmpeg、HLS、DASH、M3U8、RSS、Webhook、WebDAV、SMB、DHT、PeX、UPnP、uTP、Tracker、Peer、HTTP、HTTPS、FTP、SOCKS5、API、MCP、JSON、CLI、NAS、Docker、Windows、macOS、Linux、Android、iOS、Chrome、Edge、Firefox、Safari、GitHub、User-Agent、Referer、cookie、`fluxdownd`、`fluxdown-agent`、`FLUXDOWN_BIND`、`PUID/PGID`。
+FluxDown、FluxCloud、BitTorrent、BT、eD2K、aria2、yt-dlp、FFmpeg、HLS、DASH、M3U8、Webhook、WebDAV、SMB、DHT、PeX、UPnP、uTP、Tracker、Peer、HTTP、HTTPS、FTP、SOCKS5、API、MCP、JSON、CLI、NAS、Docker、Windows、macOS、Linux、Android、iOS、Chrome、Edge、Firefox、Safari、GitHub、User-Agent、Referer、cookie、`fluxdownd`、`fluxdown-agent`、`FLUXDOWN_BIND`、`PUID/PGID`。
 
 ## 词汇对照
 
@@ -76,7 +76,7 @@ FluxDown、FluxCloud、BitTorrent、BT、eD2K、aria2、yt-dlp、FFmpeg、HLS、
   "source": "en",
   "domains": "Documentation for FluxDown, a desktop and mobile download manager (HTTP, BitTorrent, eD2K). Simplified Chinese, technical documentation tone; address the reader as 你, never 您. Put a space between Chinese and Latin letters or digits. Do not translate code, commands, file paths, config keys, environment variables, URLs, API names or placeholders such as {name}; keep Markdown structure unchanged. Meaning follows the English source.",
   "keep": [
-    "FluxDown", "FluxCloud", "BitTorrent", "BT", "eD2K", "aria2", "yt-dlp", "FFmpeg", "HLS", "DASH", "M3U8", "RSS",
+    "FluxDown", "FluxCloud", "BitTorrent", "BT", "eD2K", "aria2", "yt-dlp", "FFmpeg", "HLS", "DASH", "M3U8", "",
     "Webhook", "WebDAV", "SMB", "DHT", "PeX", "UPnP", "uTP", "Tracker", "Peer", "HTTP", "HTTPS", "FTP", "SOCKS5",
     "API", "MCP", "JSON", "CLI", "NAS", "Docker", "Windows", "macOS", "Linux", "Android", "iOS", "Chrome", "Edge",
     "Firefox", "Safari", "GitHub", "User-Agent", "Referer", "cookie", "fluxdownd", "fluxdown-agent", "FLUXDOWN_BIND",

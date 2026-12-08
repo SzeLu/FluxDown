@@ -164,11 +164,6 @@ export default {
       fd: "Arrêter (délai facultatif)",
       gd: "Arrêter, redémarrer, mettre en veille ou ouvrir un fichier",
     },
-    rss: {
-      label: "Téléchargement automatique RSS",
-      fd: "Filtres d’inclusion/exclusion/regex, suppression des épisodes dupliqués, fonctionnement sans surveillance",
-      gd: "Non disponible",
-    },
     category: {
       label: "Catégories de téléchargement",
       fd: "Routage par type, extension, joker d’URL ou regex",

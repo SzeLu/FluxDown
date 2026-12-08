@@ -13,7 +13,7 @@ GitHub Actions 工作流程 `.github/workflows/i18n-mt.yml`（qwen-mt）翻譯 `
 
 ## 不翻譯（原樣保留）
 
-FluxDown、FluxCloud、ZerxLabBot、BitTorrent、BT、eD2K、ED2K、aria2、yt-dlp、FFmpeg、HLS、DASH、M3U8、RSS、Webhook、Telegram、WebDAV、SMB、DHT、UPnP、uTP、PEX、Tracker、HTTP、HTTPS、FTP、SOCKS5、URL、API、MCP、JSON、CLI、NAS、Docker、Windows、macOS、Linux、Android、iOS、Chrome、Edge、Firefox、Safari、GitHub、QR Code（「二维码」譯作 QR Code）。
+FluxDown、FluxCloud、ZerxLabBot、BitTorrent、BT、eD2K、ED2K、aria2、yt-dlp、FFmpeg、HLS、DASH、M3U8、Webhook、Telegram、WebDAV、SMB、DHT、UPnP、uTP、PEX、Tracker、HTTP、HTTPS、FTP、SOCKS5、URL、API、MCP、JSON、CLI、NAS、Docker、Windows、macOS、Linux、Android、iOS、Chrome、Edge、Firefox、Safari、GitHub、QR Code（「二维码」譯作 QR Code）。
 
 ## 詞彙對照
 
@@ -115,7 +115,7 @@ FluxDown、FluxCloud、ZerxLabBot、BitTorrent、BT、eD2K、ED2K、aria2、yt-d
   "siteDomains": "Website and documentation of FluxDown, a free open-source download manager (HTTP, BitTorrent, eD2K) for desktop, mobile, NAS and servers, translated from English. Traditional Chinese as used in Taiwan, with Taiwan terminology: 檔案 not 文件, 設定 not 設置, 預設 not 默認, 資料夾 not 文件夾, 伺服器 not 服務器. Address the reader as 你, never 您. Full-width punctuation ，。：？！（）, quotes 「」 and 『』. Put a space between Chinese and Latin letters or digits. Do not translate code, commands, file paths, config keys, environment variables, URLs, product names or placeholders such as {0} or {name}; keep HTML tags and Markdown markup unchanged.",
   "keep": [
     "FluxDown", "FluxCloud", "ZerxLabBot", "BitTorrent", "BT", "eD2K", "ED2K", "aria2", "yt-dlp", "FFmpeg", "HLS",
-    "DASH", "M3U8", "RSS", "Webhook", "Telegram", "WebDAV", "SMB", "DHT", "UPnP", "uTP", "PEX", "Tracker", "HTTP",
+    "DASH", "M3U8", "", "Webhook", "Telegram", "WebDAV", "SMB", "DHT", "UPnP", "uTP", "PEX", "Tracker", "HTTP",
     "HTTPS", "FTP", "SOCKS5", "URL", "API", "MCP", "JSON", "CLI", "NAS", "Docker", "Windows", "macOS", "Linux",
     "Android", "iOS", "Chrome", "Edge", "Firefox", "Safari", "GitHub", "QR Code"
   ],

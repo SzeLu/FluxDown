@@ -15,9 +15,6 @@ pub const INTERNAL_ERROR_CODE: i32 = -32603;
 /// FluxDown 应用错误使用的 JSON-RPC code。
 pub const APPLICATION_ERROR_CODE: i32 = -32000;
 
-/// Marker for HTTP 403 responses when RSS image proxy validation is unavailable.
-pub const RSS_IMAGE_PROXY_UNVERIFIABLE_HEADER: &str = "x-fluxdown-rss-image-proxy-unverifiable";
-
 /// 稳定应用错误码。
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -78,8 +75,6 @@ pub enum ErrorReason {
     BrowserRequestRequired,
     /// Redownload was refused because the previous worker has not stopped.
     TaskRestartTimeout,
-    /// RSS 图片：代理出口无法校验图片目标。
-    RssImageProxyUnverifiable,
     /// 局域网配对：配对码错误或已过期。
     PairingCodeInvalid,
     /// 局域网配对：配对会话不存在或已过期。

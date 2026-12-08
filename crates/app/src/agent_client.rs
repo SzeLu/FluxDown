@@ -7,7 +7,6 @@ use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use fluxdown_protocol::error::RSS_IMAGE_PROXY_UNVERIFIABLE_HEADER;
 use fluxdown_protocol::method;
 use fluxdown_protocol::{
     AgentEvent, ApplicationErrorCode, CLOSE_REASON_SERVICE_QUIT, DaemonEvent, EventFrame,
@@ -293,40 +292,6 @@ impl AgentClient {
         });
         Box::pin(async move { receive.await.map_err(|_| unavailable_error())? })
     }
-
-    pub(crate) fn rss_image(
-        &self,
-        source_id: String,
-        guid: String,
-        index: usize,
-    ) -> AgentFuture<Vec<u8>> {
-        let config = self.config.clone();
-        let (mut send, receive) = oneshot::channel();
-        self.runtime.spawn(async move {
-            let fetch = fetch_rss_image(&config, &source_id, &guid, index);
-            tokio::select! {
-                biased;
-                () = send.closed() => {}
-                result = fetch => {
-                    if send.send(result).is_err() {
-                        log::trace!("RSS image result receiver was dropped");
-                    }
-                }
-            }
-        });
-        Box::pin(async move { receive.await.map_err(|_| unavailable_error())? })
-    }
-}
-
-async fn fetch_rss_image(
-    config: &AgentClientConfig,
-    source_id: &str,
-    guid: &str,
-    index: usize,
-) -> Result<Vec<u8>, RpcErrorData> {
-    let index = index.to_string();
-    let query = [("sourceId", source_id), ("guid", guid), ("index", &index)];
-    fetch_agent_png(config, "/api/web/rss-images", &query, 512 * 1024).await
 }
 
 async fn fetch_plugin_image(
@@ -397,15 +362,6 @@ async fn fetch_agent_png(
         .send()
         .await
         .map_err(|_| unavailable_error())?;
-    if response.status() == reqwest::StatusCode::FORBIDDEN
-        && response
-            .headers()
-            .get(RSS_IMAGE_PROXY_UNVERIFIABLE_HEADER)
-            .is_some_and(|value| value == "1")
-    {
-        return Err(RpcErrorData::new(ApplicationErrorCode::Unavailable, false)
-            .with_reason(fluxdown_protocol::ErrorReason::RssImageProxyUnverifiable));
-    }
     let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)

@@ -100,7 +100,7 @@ export const announcementGpui = defineMessages("announcementGpui", {
       {
         id: "fluxdownd",
         role: "Download core",
-        desc: "Owns the engine and the database: tasks, queues, schedules, RSS, plugins and webhooks.",
+ desc: "Owns the engine and the database: tasks, queues, schedules plugins and webhooks.",
       },
     ],
     archAfter:
@@ -256,7 +256,7 @@ export const announcementGpui = defineMessages("announcementGpui", {
       {
         id: "fluxdownd",
         role: "下载核心",
-        desc: "独占下载引擎与数据库，掌管任务、队列、定时、RSS、插件与 Webhook。",
+ desc: "独占下载引擎与数据库，掌管任务、队列、定时插件与 Webhook。",
       },
     ],
     archAfter:

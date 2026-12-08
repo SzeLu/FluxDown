@@ -1038,40 +1038,6 @@ impl fluxdown_engine::events::EventSink for DaemonEngineEventSink {
                     .map(fluxdown_engine_protocol::group_info_to_dto)
                     .collect(),
             },
-            EngineEvent::RssSourcesChanged(sources) => WsServerMsg::RssSourcesChanged {
-                sources: sources
-                    .into_iter()
-                    .map(fluxdown_engine_protocol::rss_source_info_to_dto)
-                    .collect(),
-            },
-            EngineEvent::RssItemsChanged {
-                source_id,
-                items,
-                notify_titles,
-            } => WsServerMsg::RssItemsChanged {
-                source_id,
-                items: items
-                    .into_iter()
-                    .map(fluxdown_engine_protocol::rss_item_info_to_dto)
-                    .collect(),
-                notify_titles,
-            },
-            EngineEvent::RssFeedValidated {
-                request_id,
-                url,
-                feed_title,
-                items,
-                error,
-            } => WsServerMsg::RssFeedValidated {
-                request_id,
-                url,
-                feed_title,
-                items: items
-                    .into_iter()
-                    .map(fluxdown_engine_protocol::rss_item_info_to_dto)
-                    .collect(),
-                error,
-            },
             EngineEvent::WebhookDeliveriesChanged(deliveries) => {
                 WsServerMsg::WebhookDeliveriesChanged {
                     deliveries: deliveries
@@ -1434,7 +1400,6 @@ mod tests {
             bt_super_seeding: false,
             referrer: String::new(),
             group_id: String::new(),
-            rss_source_id: String::new(),
             origin_url: String::new(),
             auto_route: String::new(),
             source_bytes: Default::default(),

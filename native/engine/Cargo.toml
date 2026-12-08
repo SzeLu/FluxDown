@@ -21,7 +21,6 @@ dash-mpd = { version = "0.19", default-features = false }
 # 禁止 $HOME 拼接。与 native/cli 同版本。
 directories = "6.0.0"
 encoding_rs = "0.8"
-feed-rs = "2.4"
 flate2 = "1"
 futures-util = "0.3"
 hex = "0.4"
@@ -32,9 +31,6 @@ md-5 = "0.10"
 librqbit-upnp = { version = "9", default-features = false, optional = true }
 md4 = { version = "0.10", optional = true }
 rand = "0.9"
-# 与 feed-rs 同版本：feed 扩展命名空间（Mikan `<torrent><pubDate>`）的二次扫描。
-quick-xml = { version = "0.41", features = ["encoding"] }
-html5ever = "0.29.1"
 regex = "1"
 # 全平台 rustls（Windows 同样不用 native-tls / schannel：其 ClientHello 缺 status_request 与 ALPN，
 # 部分 Cloudflare WAF 直接 403，#1072）。代码侧另经 `downloader::client_builder` 显式选 rustls，

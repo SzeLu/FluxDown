@@ -3,7 +3,6 @@
 
 import type { BtFileDto, HlsQualityOptionDto, ResolveVariantOptionDto } from './selection';
 import type { GroupDto, QueueDto, QueueOrderEntryDto, QueuePositionDto } from './queue';
-import type { RssItemDto, RssSourceDto } from './rss';
 import type { TaskDto } from './task';
 import type { WebhookDeliveryDto } from './webhook';
 
@@ -134,22 +133,6 @@ export type WsServerMsg =
   /** 插件表变化的空载荷 ping。 */
   | { type: 'pluginsChanged' }
   | { type: 'groupsChanged'; groups: GroupDto[] }
-  | { type: 'rssSourcesChanged'; sources: RssSourceDto[] }
-  /** 某订阅条目流快照（新→旧）；`notifyTitles` 是本轮自动建任务的条目标题。 */
-  | {
-      type: 'rssItemsChanged';
-      sourceId: string;
-      items: RssItemDto[];
-      notifyTitles: string[];
-    }
-  | {
-      type: 'rssFeedValidated';
-      requestId: string;
-      url: string;
-      feedTitle: string;
-      items: RssItemDto[];
-      error: string;
-    }
   /** 组件安装进度（`component` 为 `ffmpeg` / `ytdlp`；`totalBytes = 0` 未知）。 */
   | { type: 'componentProgress'; component: string; downloadedBytes: number; totalBytes: number }
   | { type: 'componentResult'; component: string; ok: boolean; message: string }

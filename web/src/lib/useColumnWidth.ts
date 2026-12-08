@@ -1,4 +1,4 @@
-// 左侧列表列宽：拖拽 / 键盘调节，范围 176–400，记忆到 localStorage（RSS 订阅源列、助手会话列共用）。
+// 左侧列表列宽：拖拽 / 键盘调节，范围 176–400，记忆到 localStorage。
 
 import { useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'

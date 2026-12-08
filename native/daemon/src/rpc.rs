@@ -871,7 +871,6 @@ mod tests {
             method::DAEMON_PLUGIN_INSTALL,
             method::DAEMON_PLUGIN_AUTH,
             method::DAEMON_GROUP_RESOLVE_PREVIEW,
-            method::DAEMON_RSS_VALIDATE,
             method::DAEMON_LINK_PROBE,
             method::DAEMON_CONFIG_PROXY_TEST,
             method::DAEMON_CONFIG_PROXY_ROUTE,

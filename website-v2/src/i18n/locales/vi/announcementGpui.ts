@@ -99,7 +99,7 @@ export default {
     {
       id: "fluxdownd",
       role: "Lõi tải xuống",
-      desc: "Đảm nhiệm động cơ và cơ sở dữ liệu: tác vụ, hàng đợi, lịch trình, RSS, plugin và webhook.",
+ desc: "Đảm nhiệm động cơ và cơ sở dữ liệu: tác vụ, hàng đợi, lịch trình plugin và webhook.",
     },
   ],
   archAfter:

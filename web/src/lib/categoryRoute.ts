@@ -2,7 +2,7 @@
 // from_categories / follows / base_dir。分类列表解析复用下载页的 `categoriesFromPreference`。
 
 import { categoriesFromPreference } from '../pages/downloads/model/categories'
-import { compileEngineRegex } from '../pages/rss/filter'
+import { compileEngineRegex } from './engineRegex'
 import type { CategoryRouteDto, CustomCategoryDto } from './rpc'
 
 /** 由分类列表构建已授权路由；没有分类目录时也返回空规则路由，供插件归档分类使用。 */

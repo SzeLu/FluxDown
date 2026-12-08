@@ -5,7 +5,6 @@ section: plugins
 order: 11
 ---
 
-This page lists everything a plugin script can see: the entry-point functions FluxDown calls, the `flux` object it injects, the JavaScript environment, the runtime limits and the error messages you will meet. It is a reference; for step-by-step walkthroughs see [Your first plugin](/docs/en/plugins/your-first-plugin/), the [TypeScript project](/docs/en/plugins/typescript-project/) tutorial, the [hooks guide](/docs/en/plugins/hooks-guide/), the [auth guide](/docs/en/plugins/auth-guide/), the [subscription guide](/docs/en/plugins/subscription-guide/), the [portable UI guide](/docs/en/plugins/ui-guide/) and the [desktop UI guide](/docs/en/plugins/desktop-ui-guide/).
 
 Conventions:
 
@@ -25,7 +24,6 @@ Conventions:
 | `onError` | A task entered the failed state. | `hooks.events` | `hooks.entry` | ignored |
 | `onCancel` | The user dismissed a selection dialog (plugin choice or variant picker) and the task was paused. | `hooks.events` | `hooks.entry` | ignored |
 | [`authenticate(ctx)`](#authenticatectx) | The host drives a login (`begin` / `poll` / `cancel` / `logout` / `status`). | `auth.entry` + permission `auth` | `auth.entry` | [`AuthResult`](#authenticatectx) object |
-| [`subscribe(ctx)`](#subscribectx) | A subscription source of your provider is refreshed. | `subscriptions[0]` | `subscriptions[0].entry` | Normalized feed object |
 | [`main`](#the-main-script) | The daemon (or a view) activates your resident script. | `main` | `main.entry` | — (registers handlers) |
 | [`archive(ctx)`](#archivectx) | An authorized default-directory task reaches routing; no category match is required. | `contributes.archive` + permission `archive` | The `.js` file named by `contributes.archive` | `{ category }`, `{ directories }`, legacy `{ folderName }`, or `null` |
 
@@ -45,11 +43,8 @@ In a resident `main` script, `flux.archiveRules.status()` reads the current veri
 
 How scripts are run:
 
-- Every call to `resolve`, a hook, `authenticate` or `subscribe` creates a **fresh QuickJS runtime**. The script file is evaluated top to bottom as a classic script, then the entry function is looked up on `globalThis`. No global state survives between calls — use [`flux.storage`](#fluxstorage) or [`flux.fs`](#fluxfs) to keep data.
 - Top-level `function` declarations and `globalThis.name = …` both define entry points. `export` / `import` syntax does not work in a script file (the [SDK](/docs/en/plugins/sdk/) bundles to a classic script for you).
 - Code at the top level of the file runs on **every** call, before the entry. An exception thrown at the top level fails the call with `脚本编译失败: …`.
-- If `resolve`, `authenticate` or `subscribe` is not defined the call fails with an error containing `入口 resolve 未定义` (respectively `authenticate` / `subscribe`). A **hook** that is not defined is silently skipped.
-- For `resolve`, `authenticate` and `subscribe` the return value is serialized with `JSON.stringify` and parsed by the host: return a plain object. Do not return an already-stringified JSON string (it would be encoded twice and fail validation). `undefined`, functions and symbols are dropped by `JSON.stringify`.
 - Typed `flux.settings` values, `flux.info` and the entry argument are injected before your script runs. The `archive` entry gets only `flux.settings`, `flux.logger`, `console` and its argument (see [`archive(ctx)`](#archivectx)).
 
 ### `resolve(ctx)`
@@ -237,9 +232,7 @@ Host behavior worth knowing:
 - Required settings are checked before the script runs (`缺少必填设置项`).
 - `authenticate` has its own time budget and concurrency pool and **never counts** toward the circuit breaker. `flux.ytdlp` is **not** available here.
 
-### `subscribe(ctx)`
 
-The subscription provider entry point. It is called when a source whose `providerId` matches `subscriptions[0].providerId` is refreshed; the function name is fixed to `subscribe` and the script file is `subscriptions[0].entry`. See the [subscription guide](/docs/en/plugins/subscription-guide/) for a walkthrough.
 
 `ctx` fields:
 
@@ -270,7 +263,6 @@ Return an object:
 
 An invalid item is **skipped** and logged, not fatal, so one dirty upstream entry cannot stall the whole source. Only when the list is non-empty and **every** item is invalid does the call fail: `订阅条目全部非法（N 条），首条原因: …`. Returning `null`, a non-object or malformed JSON fails with `订阅返回值非法`.
 
-The time budget defaults to the resolve budget (10 s) and can be set with `subscriptions[0].timeoutMs` (capped at 30 s). `subscribe` shares the resolve concurrency pool and counts toward the circuit breaker. `flux.ytdlp` and, with permission `auth`, `flux.auth` are available.
 
 ### The `main` script
 
@@ -292,7 +284,6 @@ The registration APIs (`flux.ui`, `flux.commands`, `flux.rpc`, `flux.events`, `f
 
 The injected `flux` object is the same for all entries except where this table says otherwise. The `archive` entry is the exception: it runs in a minimal sandbox that only has `flux.settings`, `flux.logger` and `console`; every other row below is absent there (`flux.info`, `flux.storage`, `flux.fetch`, `flux.fs`, `flux.task`, `flux.ffmpeg`, `flux.ffprobe`, `flux.ytdlp`, `flux.auth`, `flux.ui` / `rpc` and the rest, and any file, network, task or process API). "perm" means the manifest `permissions` entry must be declared; without it the property is `undefined` (guard with `if (flux.ytdlp)`).
 
-| API | `resolve` | Hooks (not `onDone`) | `onDone` | `authenticate` | `subscribe` | `main` | `archive` |
 |---|---|---|---|---|---|---|---|
 | `flux.fetch` | yes | yes | yes | yes | yes | yes | **`undefined`** |
 | `flux.storage`, `flux.fs` | yes | yes | yes | yes | yes | yes | **`undefined`** |
@@ -456,7 +447,6 @@ A plain object with your manifest-declared settings, already typed per `settings
 | `number` | the number; `null` when unset with no `default` (or the stored text is not a number) |
 | `boolean` | `true` only when the value is exactly `"true"`; otherwise `false` (an unset boolean is `false`) |
 
-Unset fields with a `default` carry the default. Always guard against `null` for `string` and `number`. A field marked `required` with neither a value nor a `default` stops `resolve`, `authenticate` and `subscribe` **before** your script runs (`缺少必填设置项: 插件 <id> 需先配置「<title>」`), so inside those entries required settings are never `null`.
 
 For one-shot entries the object is a snapshot built at call time. In `main` it is a live object that the host updates in place when the user changes a setting, and `flux.settings.update` exists (see [main-only facades](#main-only-facades)).
 
@@ -653,7 +643,6 @@ Budgets are per call. "CPU budget" is the time your JavaScript may execute; time
 | Entry | Wall clock | CPU budget | Memory |
 |---|---|---|---|
 | `resolve` | 10 s default; `resolvers[0].timeoutMs` replaces it, **120 s hard ceiling** (0.6.8 and earlier: 30 s) | same value, ≤ 120 s | 64 MB default; `resolvers[0].memoryLimitMb` replaces it, 512 MB ceiling |
-| `subscribe` | 10 s default; `subscriptions[0].timeoutMs` replaces it, 30 s ceiling | same | 64 MB |
 | `authenticate` | 30 s default; `auth.timeoutMs` replaces it, 30 s ceiling | same | 64 MB |
 | Hooks | 5 s | 5 s | 32 MB |
 | `archive` | 5 s | 5 s | Same as the `resolve` default (64 MB) |
@@ -679,7 +668,6 @@ Other fixed limits:
 
 ### Concurrency and overload
 
-- `resolve` and `subscribe` share one pool. Its size follows the app's concurrent-download limit (never below the runtime's worker count, at most 4 workers). A call waits up to **3 s** for a free slot; after that it fails with `插件运行时过载（并发已满）` (fail-closed, the task enters the error state).
 - `authenticate` has its own pool of **2** with the same 3 s wait, so login polling can never starve resolves.
 - `archive` has its own pool of **2** for the whole app. A call waits up to **3 s** for a slot; after that it is skipped as overloaded (no subfolder, the download is not affected).
 - Hooks use a pool the size of the worker count (at most 4). When it is full, further hook notifications are **dropped** (logged as `钩子并发已满，本次钩子被丢弃`), never queued.
@@ -688,7 +676,6 @@ Other fixed limits:
 
 ### Circuit breaker
 
-Three **consecutive** timeouts (`脚本执行超时`) or memory-limit hits (`脚本超出内存上限`) in `resolve`, `subscribe`, `archive` or `main` calls auto-disable the plugin. The app shows a notice and the plugin stays off until it is re-enabled manually. Any other outcome — a success, or a different error such as an invalid return value or a network failure — resets the count to zero.
 
 Not counted: hooks (their timeouts and memory errors are only logged), `authenticate` and overload rejections. A timeout or out-of-memory error in `main` also destroys the runtime; the next call starts a fresh one and **all in-memory state is lost**.
 
@@ -704,7 +691,6 @@ For `resolve` the task shows `[插件] <identity>: <message>`.
 |---|---|
 | `脚本编译失败: …` | Syntax error, or an exception thrown at the top level of the script. |
 | `插件运行时错误: …` | Your code threw, or a rejected `await` was not caught. The text after the colon is your error. Includes `入口 resolve 未定义` when the function does not exist. |
-| `脚本执行超时` | Wall-clock or CPU budget exceeded. Counts toward the circuit breaker (for `resolve` / `subscribe` / `archive` / `main`). |
 | `脚本超出内存上限` | Memory limit exceeded. Counts toward the circuit breaker. |
 | `插件运行时过载（并发已满）` | No free slot within 3 s. See [Concurrency](#concurrency-and-overload). |
 | `缺少必填设置项: 插件 <id> 需先配置「<title>」` | A `required` setting has no value. Ask the user to fill it in. |
@@ -719,9 +705,7 @@ For `resolve` the task shows `[插件] <identity>: <message>`.
 | `插件输出非法: manifest items 数量非法: N（须 1..=1000）` | Wrong item count. |
 | `插件输出非法: manifest item id 非法` / `name 不可为空` / `path 非法` / `path 深度超限: N > 8` / `落盘路径过长: N > 180` / `kind 非法` / `variants 过多` / `variant id/label 不可为空` | The matching manifest item rule was broken. |
 | `插件输出非法: authenticate 返回值非法: …` | `authenticate` returned something that is not the expected object (for example a string). |
-| `插件输出非法: 订阅返回值非法: …` | `subscribe` returned `null` or a malformed value. See [`subscribe`](#subscribectx). |
 | `插件 <id> 不存在` / `未启用` / `未声明 auth 权限` / `未提供 auth 入口` | `authenticate` called on a plugin that is missing, disabled, lacks the permission or has no `auth.entry`. |
-| `订阅 provider <id> 未安装或已禁用` | Subscription provider lookup failed. |
 
 ### Rejections from `flux.*`
 

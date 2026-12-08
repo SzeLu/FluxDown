@@ -164,11 +164,6 @@ export default {
       fd: "Tắt máy (có thể trì hoãn tùy chọn)",
       gd: "Tắt máy, khởi động lại, chuyển sang chế độ ngủ đông hoặc mở một tệp",
     },
-    rss: {
-      label: "Tự động tải RSS",
-      fd: "Bộ lọc bao gồm/loại trừ/biểu thức chính quy, loại bỏ tập phim trùng lặp, hoạt động không cần giám sát",
-      gd: "Không khả dụng",
-    },
     category: {
       label: "Danh mục tải xuống",
       fd: "Định tuyến theo loại, phần mở rộng, ký tự đại diện URL hoặc biểu thức chính quy",

@@ -31,7 +31,7 @@ use gpui_component::{Icon, WindowExt as _, notification::Notification};
 use serde_json::{Value, json};
 
 use crate::{
-    activity::{DOWNLOADS_ROUTE, RSS_ROUTE, WEBHOOKS_ROUTE},
+    activity::{DOWNLOADS_ROUTE, WEBHOOKS_ROUTE},
     app::Desktop,
     capability_ports::AgentPluginUiPort,
     session::{SessionSignal, agent_body},
@@ -357,7 +357,6 @@ fn resolve_route(
 ) -> Result<RouteId, String> {
     match route {
         "downloads" => return Ok(DOWNLOADS_ROUTE),
-        "rss" => return Ok(RSS_ROUTE),
         "webhooks" => return Ok(WEBHOOKS_ROUTE),
         _ => {}
     }
@@ -624,11 +623,7 @@ mod tests {
     #[test]
     fn resolves_navigation_targets_against_the_current_contributions() {
         let contributions = Contributions::from_plugins(&[plugin("d@x", json!({}))]);
-        for (id, expected) in [
-            ("downloads", DOWNLOADS_ROUTE),
-            ("rss", RSS_ROUTE),
-            ("webhooks", WEBHOOKS_ROUTE),
-        ] {
+        for (id, expected) in [("downloads", DOWNLOADS_ROUTE), ("webhooks", WEBHOOKS_ROUTE)] {
             assert_eq!(resolve_route("d@x", id, &contributions), Ok(expected));
         }
         assert_eq!(

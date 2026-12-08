@@ -6,7 +6,6 @@ order: 11
 sourceHash: "6920c60427c6"
 ---
 
-本页列出插件脚本能看到的一切：FluxDown 会调用的入口函数、注入的 `flux` 对象、JavaScript 运行环境、运行时限制，以及开发中会遇到的错误信息。这是一份参考手册；分步教程请看[你的第一个插件](/docs/zh/plugins/your-first-plugin/)、[TypeScript 项目](/docs/zh/plugins/typescript-project/)、[事件钩子指南](/docs/zh/plugins/hooks-guide/)、[账号登录指南](/docs/zh/plugins/auth-guide/)、[订阅源指南](/docs/zh/plugins/subscription-guide/)、[可移植界面指南](/docs/zh/plugins/ui-guide/)和[桌面原生界面指南](/docs/zh/plugins/desktop-ui-guide/)。
 
 约定：
 
@@ -26,7 +25,6 @@ sourceHash: "6920c60427c6"
 | `onError` | 任务进入失败状态。 | `hooks.events` | `hooks.entry` | 忽略 |
 | `onCancel` | 用户关闭了选择对话框（选择插件或选择变体），任务因此被暂停。 | `hooks.events` | `hooks.entry` | 忽略 |
 | [`authenticate(ctx)`](#authenticatectx) | 宿主驱动一次登录动作（`begin` / `poll` / `cancel` / `logout` / `status`）。 | `auth.entry` + 权限 `auth` | `auth.entry` | [`AuthResult`](#authenticatectx) 对象 |
-| [`subscribe(ctx)`](#subscribectx) | 属于你的 provider 的订阅源被刷新。 | `subscriptions[0]` | `subscriptions[0].entry` | 规范化的订阅内容对象 |
 | [`main`](#main-常驻脚本) | daemon（或某个视图）激活你的常驻脚本。 | `main` | `main.entry` | —（用于注册处理器） |
 | [`archive(ctx)`](#archivectx) | 授权默认保存目录的任务进入路由时调用，不要求命中分类规则。 | `contributes.archive` + 权限 `archive` | `contributes.archive` 指定的 `.js` 文件 | `{ category }`、`{ directories }`、旧格式 `{ folderName }` 或 `null` |
 
@@ -46,11 +44,8 @@ sourceHash: "6920c60427c6"
 
 脚本如何运行：
 
-- 每次调用 `resolve`、钩子、`authenticate` 或 `subscribe` 都会创建一个**全新的 QuickJS 运行时**。脚本文件按经典脚本（classic script）从头到尾执行一遍，然后在 `globalThis` 上查找入口函数。调用之间不保留任何全局状态——需要持久化请用 [`flux.storage`](#fluxstorage) 或 [`flux.fs`](#fluxfs)。
 - 顶层 `function` 声明和 `globalThis.name = …` 都能定义入口。脚本文件里的 `export` / `import` 语法无效（[SDK](/docs/zh/plugins/sdk/) 会替你打包成经典脚本）。
 - 文件顶层代码在**每次**调用时、入口之前都会执行。顶层抛出异常会让这次调用以 `脚本编译失败: …` 失败。
-- `resolve`、`authenticate`、`subscribe` 未定义时，调用失败，错误信息含 `入口 resolve 未定义`（`authenticate` / `subscribe` 同理）。**钩子**未定义则被静默跳过。
-- `resolve`、`authenticate`、`subscribe` 的返回值会被 `JSON.stringify` 后交给宿主解析：请直接返回普通对象，不要返回已经序列化的 JSON 字符串（会被二次编码，校验失败）。`undefined`、函数、symbol 会被 `JSON.stringify` 丢弃。
 - 类型化的 `flux.settings`、`flux.info` 和入口参数会在脚本运行前注入。`archive` 入口只会得到 `flux.settings`、`flux.logger`、`console` 和它的参数（见 [`archive(ctx)`](#archivectx)）。
 
 ### `resolve(ctx)`
@@ -238,9 +233,7 @@ GPUI 新建下载窗口在创建任务前，会对单个本地 GET 链接做预�
 - 必填设置会在脚本运行前检查（`缺少必填设置项`）。
 - `authenticate` 有独立的时间预算和并发池，**从不**计入熔断。这里**没有** `flux.ytdlp`。
 
-### `subscribe(ctx)`
 
-订阅源 provider 入口。当 `providerId` 与 `subscriptions[0].providerId` 相同的订阅源被刷新时调用；函数名固定为 `subscribe`，脚本文件是 `subscriptions[0].entry`。教程见[订阅源指南](/docs/zh/plugins/subscription-guide/)。
 
 `ctx` 字段：
 
@@ -269,9 +262,7 @@ GPUI 新建下载窗口在创建任务前，会对单个本地 GET 链接做预�
 | `items[].enclosureLength` | 整数 ≥ 0（字节），未知为 `0`。 |
 | `items[].pubDate` | 整数，Unix 时间，含义由你的 provider 定义（未知为 `0`）。 |
 
-非法条目会被**跳过**并记日志，不会致命，所以上游一条脏数据不会拖垮整个订阅源。只有列表非空且**每一条**都非法时，调用才会失败：`订阅条目全部非法（N 条），首条原因: …`。返回 `null`、非对象或畸形 JSON 会以 `订阅返回值非法` 失败。
 
-时间预算默认等于 resolve 预算（10 秒），可通过 `subscriptions[0].timeoutMs` 设置（上限 30 秒）。`subscribe` 与 resolve 共用并发池，并计入熔断。可用 `flux.ytdlp`，声明了权限 `auth` 时还可用 `flux.auth`。
 
 ### `main` 常驻脚本
 
@@ -293,7 +284,6 @@ flux.timers.setInterval(() => flux.logger.info("tick"), 60000);
 
 注入的 `flux` 对象在所有入口中都一样，除非下表另有说明。`archive` 入口是例外：它运行在最小沙箱里，只有 `flux.settings`、`flux.logger` 和 `console`；下表其余各行在那里都不存在（`flux.info`、`flux.storage`、`flux.fetch`、`flux.fs`、`flux.task`、`flux.ffmpeg`、`flux.ffprobe`、`flux.ytdlp`、`flux.auth`、`flux.ui` / `rpc` 及其余接口，以及任何文件、网络、任务或进程接口）。「权限」指清单的 `permissions` 里必须声明对应项；没声明时该属性是 `undefined`（用 `if (flux.ytdlp)` 判断）。
 
-| 接口 | `resolve` | 钩子（`onDone` 以外） | `onDone` | `authenticate` | `subscribe` | `main` | `archive` |
 |---|---|---|---|---|---|---|---|
 | `flux.fetch` | 有 | 有 | 有 | 有 | 有 | 有 | **`undefined`** |
 | `flux.storage`、`flux.fs` | 有 | 有 | 有 | 有 | 有 | 有 | **`undefined`** |
@@ -455,7 +445,6 @@ try {
 | `number` | 数字；未设置且没有 `default`（或保存的文本不是数字）时为 `null` |
 | `boolean` | 仅当值恰好是 `"true"` 时为 `true`，否则为 `false`（未设置的布尔值是 `false`） |
 
-未设置但有 `default` 的字段带着默认值。对 `string` 和 `number` 请始终防范 `null`。标记为 `required` 且既无用户值也无 `default` 的字段，会让 `resolve`、`authenticate`、`subscribe` 在你的脚本运行**之前**就失败（`缺少必填设置项: 插件 <id> 需先配置「<title>」`），所以在这些入口里必填设置不会是 `null`。
 
 一次性入口里该对象是调用时生成的快照。`main` 里它是一个活对象，用户修改设置时宿主会就地更新它，并且存在 `flux.settings.update`（见[仅 main 可用的接口](#仅-main-可用的接口)）。
 
@@ -652,7 +641,6 @@ globalThis.resolve = async (ctx) => {
 | 入口 | 墙钟 | CPU 预算 | 内存 |
 |---|---|---|---|
 | `resolve` | 默认 10 秒；`resolvers[0].timeoutMs` 会替换它，**硬上限 120 秒**（0.6.8 及更早：30 秒） | 同一数值，≤ 120 秒 | 默认 64 MB；`resolvers[0].memoryLimitMb` 会替换它，上限 512 MB |
-| `subscribe` | 默认 10 秒；`subscriptions[0].timeoutMs` 会替换它，上限 30 秒 | 相同 | 64 MB |
 | `authenticate` | 默认 30 秒；`auth.timeoutMs` 会替换它，上限 30 秒 | 相同 | 64 MB |
 | 钩子 | 5 秒 | 5 秒 | 32 MB |
 | `archive` | 5 秒 | 5 秒 | 与 `resolve` 默认值相同（64 MB） |
@@ -678,7 +666,6 @@ globalThis.resolve = async (ctx) => {
 
 ### 并发与过载
 
-- `resolve` 和 `subscribe` 共用一个池。其大小跟随应用的并发下载上限（不低于运行时的 worker 数，worker 至多 4 个）。调用最多等待 **3 秒**获取空闲名额，超时则以 `插件运行时过载（并发已满）` 失败（fail-closed，任务进入错误状态）。
 - `authenticate` 有自己的池，容量 **2**，等待同样是 3 秒，所以登录轮询永远不会饿死 resolve。
 - `archive` 在整个应用内有自己的池，容量 **2**。调用最多等待 **3 秒**获取名额，超时则作为过载被跳过（不使用子文件夹，下载不受影响）。
 - 钩子使用大小等于 worker 数（至多 4）的池。池满时，后续的钩子通知会被**丢弃**（记为 `钩子并发已满，本次钩子被丢弃`），不会排队。
@@ -687,7 +674,6 @@ globalThis.resolve = async (ctx) => {
 
 ### 熔断
 
-`resolve`、`subscribe`、`archive` 或 `main` 的调用中，**连续** 3 次超时（`脚本执行超时`）或超内存（`脚本超出内存上限`）会自动禁用该插件。应用会弹出通知，插件保持关闭直到被手动重新启用。任何其他结果——成功，或其他类型的错误（如非法返回值、网络失败）——都会把计数清零。
 
 不计入的：钩子（它们的超时和内存错误只记录日志）、`authenticate` 和过载拒绝。`main` 里的超时或内存溢出还会销毁运行时；下次调用会启动一个全新的运行时，**内存中的所有状态都会丢失**。
 
@@ -703,7 +689,6 @@ globalThis.resolve = async (ctx) => {
 |---|---|
 | `脚本编译失败: …` | 语法错误，或脚本顶层抛出了异常。 |
 | `插件运行时错误: …` | 你的代码抛了异常，或某个被 reject 的 `await` 没有捕获。冒号后面是你的错误文本。函数不存在时包含 `入口 resolve 未定义`。 |
-| `脚本执行超时` | 超出墙钟或 CPU 预算。计入熔断（对 `resolve` / `subscribe` / `archive` / `main`）。 |
 | `脚本超出内存上限` | 超出内存限制。计入熔断。 |
 | `插件运行时过载（并发已满）` | 3 秒内没有空闲名额。见[并发与过载](#并发与过载)。 |
 | `缺少必填设置项: 插件 <id> 需先配置「<title>」` | `required` 设置没有值。请让用户填写。 |
@@ -718,9 +703,7 @@ globalThis.resolve = async (ctx) => {
 | `插件输出非法: manifest items 数量非法: N（须 1..=1000）` | 条目数量不对。 |
 | `插件输出非法: manifest item id 非法` / `name 不可为空` / `path 非法` / `path 深度超限: N > 8` / `落盘路径过长: N > 180` / `kind 非法` / `variants 过多` / `variant id/label 不可为空` | 违反了对应的清单条目规则。 |
 | `插件输出非法: authenticate 返回值非法: …` | `authenticate` 返回的不是预期的对象（例如返回了字符串）。 |
-| `插件输出非法: 订阅返回值非法: …` | `subscribe` 返回了 `null` 或畸形值。见 [`subscribe`](#subscribectx)。 |
 | `插件 <id> 不存在` / `未启用` / `未声明 auth 权限` / `未提供 auth 入口` | 对一个不存在、被禁用、缺少权限或没有 `auth.entry` 的插件调用了 `authenticate`。 |
-| `订阅 provider <id> 未安装或已禁用` | 订阅 provider 查找失败。 |
 
 ### `flux.*` 的 reject
 

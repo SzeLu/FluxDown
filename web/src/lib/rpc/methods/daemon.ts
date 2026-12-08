@@ -98,14 +98,6 @@ import type {
   QueueInput,
   ResolvePreviewRequest,
   ResolvePreviewResponse,
-  RssCreateResult,
-  RssItemActionParams,
-  RssItemDto,
-  RssSourceDto,
-  RssSourceIdParams,
-  RssSourceInput,
-  RssValidateRequest,
-  RssValidateResponse,
   SelectionResolutionDto,
   SetSeedLimitsParams,
   TaskVerifyResult,
@@ -324,25 +316,6 @@ const fs = {
   defaultFileExists: (params: FsDefaultFileExistsParams) => call<boolean>(METHOD.DAEMON_FS_DEFAULT_FILE_EXISTS, params),
 };
 
-const rss = {
-  listSources: () => call<RssSourceDto[]>(METHOD.DAEMON_RSS_LIST_SOURCES),
-  getItems: (params: RssSourceIdParams) =>
-    call<RssItemDto[]>(METHOD.DAEMON_RSS_GET_ITEMS, params),
-  createSource: (params: RssSourceInput) =>
-    call<RssCreateResult>(METHOD.DAEMON_RSS_CREATE_SOURCE, params),
-  /** 必须带非空 `sourceId`。 */
-  updateSource: (params: RssSourceInput & { sourceId: string }) =>
-    call<OkResult>(METHOD.DAEMON_RSS_UPDATE_SOURCE, params),
-  deleteSource: (params: RssSourceIdParams) =>
-    call<OkResult>(METHOD.DAEMON_RSS_DELETE_SOURCE, params),
-  refreshSource: (params: RssSourceIdParams) =>
-    call<OkResult>(METHOD.DAEMON_RSS_REFRESH_SOURCE, params),
-  itemAction: (params: RssItemActionParams) =>
-    call<OkResult>(METHOD.DAEMON_RSS_ITEM_ACTION, params),
-  validate: (params: RssValidateRequest) =>
-    call<RssValidateResponse>(METHOD.DAEMON_RSS_VALIDATE, params),
-};
-
 const plugin = {
   list: () => call<PluginDto[]>(METHOD.DAEMON_PLUGIN_LIST),
   sniffRules: () => call<PluginSniffRulesDto>(METHOD.DAEMON_PLUGIN_SNIFF_RULES),
@@ -502,7 +475,6 @@ export const daemon = {
   siteAuth,
   runtime,
   fs,
-  rss,
   plugin,
   component,
   selection,

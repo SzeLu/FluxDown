@@ -35,17 +35,6 @@ pub fn redact_snapshot(snapshot: &mut DaemonSnapshot) {
         task.origin_url = strip_url(&task.origin_url, true);
         task.proxy_url = strip_url(&task.proxy_url, false);
     }
-    for source in &mut snapshot.rss_sources {
-        // RSS 源地址常内嵌 passkey（query），与任务 URL 同样处理。
-        source.url = strip_url(&source.url, true);
-        if !source.cookies.is_empty() {
-            source.cookies = REDACTED.to_owned();
-        }
-        if !source.provider_config.is_empty() {
-            source.provider_config = REDACTED.to_owned();
-        }
-        source.proxy_url = strip_url(&source.proxy_url, false);
-    }
     for delivery in &mut snapshot.webhook_deliveries {
         // Telegram 等预设把 token 放在路径里，只保留 scheme 与 host。
         delivery.url = strip_url(&delivery.url, false);

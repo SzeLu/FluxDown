@@ -104,7 +104,7 @@ describe('plugin contributions', () => {
     if (!entry) throw new Error('entry missing')
     expect(isPluginEntryActive(entry, `/plugins/${encodeURIComponent('a@x')}/dash`)).toBe(true)
     expect(isPluginEntryActive(entry, '/plugins/a@x/other')).toBe(false)
-    expect(isPluginEntryActive(entry, '/rss')).toBe(false)
+    expect(isPluginEntryActive(entry, '/dht-radar')).toBe(false)
   })
 
   test('detail tabs, settings view and commands', () => {

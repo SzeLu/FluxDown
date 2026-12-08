@@ -21,8 +21,7 @@ use fluxdown_protocol::{
     LinkPairConfirmOutcome, LinkPairConfirmRequest, LinkPairHelloRequest, LinkPairHelloResponse,
     LinkPairRevealRequest, LinkPairRevealResponse, LinkPingInfo, MarketEntryDto,
     MarketInstallRequest, PluginAuthRequest, PluginAuthResponse, PluginDto, QueueDto,
-    ResolvePreviewRequest, ResolvePreviewResponse, RpcErrorObject, RssItemActionRequest,
-    RssItemDto, RssSourceDto, RssValidateRequest, RssValidateResponse, SiteAuthCredentialDto,
+    ResolvePreviewRequest, ResolvePreviewResponse, RpcErrorObject, SiteAuthCredentialDto,
     SiteAuthEntryDto, SiteAuthGetParams, SiteAuthSaveRequest, TaskDto,
 };
 use serde::Serialize;
@@ -438,79 +437,6 @@ impl ApiHost for AgentApiHost {
             json!({ "groupId": group_id, "deleteFiles": delete_files }),
         )
         .await
-    }
-
-    // -- RSS 订阅 --
-
-    async fn list_rss_sources(&self) -> Result<Vec<RssSourceDto>, ApiError> {
-        self.rpc(method::DAEMON_RSS_LIST_SOURCES, json!({})).await
-    }
-
-    async fn create_rss_source(&self, request: RssSourceDto) -> Result<String, ApiError> {
-        let created: Value = self.rpc(method::DAEMON_RSS_CREATE_SOURCE, request).await?;
-        created
-            .get("sourceId")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| ApiError::Internal("daemon returned no sourceId".to_owned()))
-    }
-
-    /// 路径段是权威 ID——请求体里的 `sourceId` 一律被它覆盖。
-    async fn update_rss_source(
-        &self,
-        source_id: &str,
-        mut request: RssSourceDto,
-    ) -> Result<(), ApiError> {
-        source_id.clone_into(&mut request.source_id);
-        let _: Value = self.rpc(method::DAEMON_RSS_UPDATE_SOURCE, request).await?;
-        Ok(())
-    }
-
-    async fn delete_rss_source(&self, source_id: &str) -> Result<(), ApiError> {
-        self.unit(
-            method::DAEMON_RSS_DELETE_SOURCE,
-            json!({ "sourceId": source_id }),
-        )
-        .await
-    }
-
-    async fn refresh_rss_source(&self, source_id: &str) -> Result<(), ApiError> {
-        self.unit(
-            method::DAEMON_RSS_REFRESH_SOURCE,
-            json!({ "sourceId": source_id }),
-        )
-        .await
-    }
-
-    async fn list_rss_items(&self, source_id: &str) -> Result<Vec<RssItemDto>, ApiError> {
-        self.rpc(
-            method::DAEMON_RSS_GET_ITEMS,
-            json!({ "sourceId": source_id }),
-        )
-        .await
-    }
-
-    async fn rss_item_action(
-        &self,
-        source_id: &str,
-        request: RssItemActionRequest,
-    ) -> Result<(), ApiError> {
-        self.unit(
-            method::DAEMON_RSS_ITEM_ACTION,
-            json!({
-                "sourceId": source_id,
-                "guid": request.guid,
-                "action": request.action,
-            }),
-        )
-        .await
-    }
-
-    async fn validate_rss_feed(
-        &self,
-        request: RssValidateRequest,
-    ) -> Result<RssValidateResponse, ApiError> {
-        self.rpc(method::DAEMON_RSS_VALIDATE, request).await
     }
 
     // -- BT 防吸血：只读与条目管理转发 daemon；云名单应用 / 证据弹出是 agent 内部方法，不在此暴露 --

@@ -9,13 +9,12 @@ use fluxdown_engine::model::{
     BtFileEntry, CdnNodeInfo, GroupInfo, HlsQualityOption, QueueInfo, QueueOrderEntry,
     QueuePosition, ResolveVariantOption, SegmentDetail, SourceBytes, TaskInfo,
 };
-use fluxdown_engine::rss::model::{RssItemInfo, RssSourceInfo};
 use fluxdown_engine::selection::PluginCandidate;
 use fluxdown_engine::webhook::{PresetInfo, TaskNotice, WebhookDelivery};
 use fluxdown_protocol::daemon::{
     BtFileDto, CdnNodeDto, GroupDto, HlsQualityOptionDto, PluginCandidateDto, QueueDto,
-    QueueOrderEntryDto, QueuePositionDto, RequestBody, ResolveVariantOptionDto, RssItemDto,
-    RssSourceDto, SegmentDetailDto, TaskDto, WebhookDeliveryDto, WebhookPresetDto,
+    QueueOrderEntryDto, QueuePositionDto, RequestBody, ResolveVariantOptionDto, SegmentDetailDto,
+    TaskDto, WebhookDeliveryDto, WebhookPresetDto,
 };
 #[cfg(feature = "components")]
 use fluxdown_protocol::daemon::{ComponentFfmpegStatus, ComponentVersions, ComponentYtdlpStatus};
@@ -255,7 +254,6 @@ pub fn task_info_to_dto(task: TaskInfo) -> TaskDto {
         file_hash: task.file_hash,
         referrer: task.referrer,
         group_id: task.group_id,
-        rss_source_id: task.rss_source_id,
         origin_url: task.origin_url,
         auto_route: task.auto_route,
         source_bytes: source_bytes_to_dto(task.source_bytes),
@@ -308,112 +306,6 @@ pub fn group_info_to_dto(group: GroupInfo) -> GroupDto {
         source_url: group.source_url,
         save_dir: group.save_dir,
         created_at: group.created_at,
-    }
-}
-
-/// 将引擎 RSS 源投影转换为 wire DTO。
-#[must_use]
-pub fn rss_source_info_to_dto(source: RssSourceInfo) -> RssSourceDto {
-    RssSourceDto {
-        source_id: source.source_id,
-        provider_id: source.provider_id,
-        provider_config: source.provider_config,
-        url: source.url,
-        name: source.name,
-        enabled: source.enabled,
-        auto_download: source.auto_download,
-        start_paused: source.start_paused,
-        queue_id: source.queue_id,
-        save_dir: source.save_dir,
-        interval_minutes: source.interval_minutes,
-        include_pattern: source.include_pattern,
-        exclude_pattern: source.exclude_pattern,
-        use_regex: source.use_regex,
-        smart_episode: source.smart_episode,
-        size_min_bytes: source.size_min_bytes,
-        size_max_bytes: source.size_max_bytes,
-        send_referer: source.send_referer,
-        notify_on_download: source.notify_on_download,
-        max_per_fetch: source.max_per_fetch,
-        cookies: source.cookies,
-        user_agent: source.user_agent,
-        proxy_url: source.proxy_url,
-        last_fetch_at: source.last_fetch_at,
-        last_success_at: source.last_success_at,
-        last_error: source.last_error,
-        fail_count: source.fail_count,
-        seeded: source.seeded,
-        position: source.position,
-        unread_count: source.unread_count,
-    }
-}
-
-/// 将 RSS 源写请求转换为引擎模型，只保留可编辑字段。
-#[must_use]
-pub fn rss_source_dto_to_engine(source: RssSourceDto) -> RssSourceInfo {
-    RssSourceInfo {
-        source_id: source.source_id,
-        provider_id: if source.provider_id.trim().is_empty() {
-            fluxdown_engine::rss::model::RSS_PROVIDER_ID.to_string()
-        } else {
-            source.provider_id
-        },
-        provider_config: source.provider_config,
-        url: source.url,
-        name: source.name,
-        enabled: source.enabled,
-        auto_download: source.auto_download,
-        start_paused: source.start_paused,
-        queue_id: source.queue_id,
-        save_dir: source.save_dir,
-        interval_minutes: if source.interval_minutes > 0 {
-            source.interval_minutes
-        } else {
-            fluxdown_engine::rss::model::DEFAULT_INTERVAL_MINUTES
-        },
-        include_pattern: source.include_pattern,
-        exclude_pattern: source.exclude_pattern,
-        use_regex: source.use_regex,
-        smart_episode: source.smart_episode,
-        size_min_bytes: source.size_min_bytes,
-        size_max_bytes: source.size_max_bytes,
-        send_referer: source.send_referer,
-        notify_on_download: source.notify_on_download,
-        max_per_fetch: if source.max_per_fetch > 0 {
-            source.max_per_fetch
-        } else {
-            fluxdown_engine::rss::model::DEFAULT_MAX_PER_FETCH
-        },
-        cookies: source.cookies,
-        user_agent: source.user_agent,
-        proxy_url: source.proxy_url,
-        ..RssSourceInfo::default()
-    }
-}
-
-/// 将引擎 RSS 条目投影转换为 wire DTO。
-#[must_use]
-pub fn rss_item_info_to_dto(item: RssItemInfo) -> RssItemDto {
-    RssItemDto {
-        guid: item.guid,
-        title: item.title,
-        link: item.link,
-        image_count: if item.source_id.is_empty() {
-            0
-        } else {
-            item.image_urls
-                .as_ref()
-                .map_or(0, |urls| u8::try_from(urls.len()).unwrap_or_default())
-        },
-        source_id: item.source_id,
-        enclosure_url: item.enclosure_url,
-        enclosure_length: item.enclosure_length,
-        pub_date: item.pub_date,
-        fetched_at: item.fetched_at,
-        status: item.status.as_i32(),
-        task_id: item.task_id,
-        episode_key: item.episode_key,
-        reason: item.reason,
     }
 }
 
@@ -689,7 +581,6 @@ fn plugin_info_to_dto(
         settings_values: plugin.settings_values.into_iter().collect(),
         permissions: plugin.permissions,
         auth_supported: plugin.auth_supported,
-        subscription_provider_ids: plugin.subscription_provider_ids,
         resolver_urls: plugin.resolver_urls,
         resolver_url_conflicts: Vec::new(),
         load_status: plugin.load_status,

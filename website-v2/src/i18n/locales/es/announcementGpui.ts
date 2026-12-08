@@ -99,7 +99,7 @@ export default {
     {
       id: "fluxdownd",
       role: "Núcleo de descarga",
-      desc: "Gestiona el motor y la base de datos: tareas, colas, programaciones, RSS, complementos y webhooks.",
+ desc: "Gestiona el motor y la base de datos: tareas, colas, programaciones complementos y webhooks.",
     },
   ],
   archAfter:

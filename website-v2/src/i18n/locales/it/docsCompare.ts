@@ -164,11 +164,6 @@ export default {
       fd: "Spegni (ritardo facoltativo)",
       gd: "Spegni, riavvia, iberna o apri un File",
     },
-    rss: {
-      label: "Download automatico RSS",
-      fd: "Filtri includi/escludi/regex, rimozione duplicati episodi, funzionamento senza supervisione",
-      gd: "Non disponibile",
-    },
     category: {
       label: "Categorie di Download",
       fd: "Indirizza per tipo, estensione, carattere jolly URL o regex",

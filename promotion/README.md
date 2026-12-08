@@ -54,7 +54,7 @@
 | ruanyf/weekly | [issue #10901](https://github.com/ruanyf/weekly/issues/10901) | open |
 | fmhy/edit | [issue #5890](https://github.com/fmhy/edit/issues/5890) | ✅ closed/completed（07-27） |
 
-同步落地的仓库改动：新增 `glama.json`；`native/api/src/mcp.rs` 12 个工具及参数描述改写为英文（`cargo check -p fluxdown_api` 通过）；README/README.zh-CN/`promotion/mcp/server.json` 的「9 个工具」订正为 12 并补全 rss_* 三工具。
+同步落地的仓库改动：新增 `glama.json`；`native/api/src/mcp.rs` 工具及参数描述改写为英文（`cargo check -p fluxdown_api` 通过）。
 
 ### 合并后回挂（2026-07-28）
 

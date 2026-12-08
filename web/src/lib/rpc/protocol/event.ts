@@ -14,7 +14,6 @@ import type {
 import type { DaemonConfigSnapshot, DaemonRuntimeStatsDto } from './config';
 import type { ComponentStatusDto, PluginDto } from './plugin';
 import type { GroupDto, QueueDto, QueuePositionDto } from './queue';
-import type { RssSourceDto } from './rss';
 import type { SelectionRequestDto } from './selection';
 import type { TaskActivityDto, TaskDto, TaskRuntimeDto } from './task';
 import type { TaskNoticeDto } from './taskNotice';
@@ -39,9 +38,6 @@ export interface DaemonSnapshot {
   queueTotal?: number;
   groups: GroupDto[];
   config: DaemonConfigSnapshot;
-  rssSources: RssSourceDto[];
-  /** 每个订阅的条目流版本；变化时重拉 `daemon.rss.getItems`。 */
-  rssItemRevisions: Record<string, number>;
   plugins: PluginDto[];
   components: ComponentStatusDto[];
   webhookDeliveries: WebhookDeliveryDto[];
@@ -96,7 +92,6 @@ export type DaemonEvent =
   | { type: 'queuesChanged'; data: QueueDto[] }
   | { type: 'groupsChanged'; data: GroupDto[] }
   | { type: 'configChanged'; data: DaemonConfigSnapshot }
-  | { type: 'rssChanged'; data: { sourceId: string; itemRevision: number } }
   | { type: 'pluginsChanged'; data: PluginDto[] }
   | { type: 'componentsChanged'; data: ComponentStatusDto[] }
   /** 投递日志增量：按 `deliveryId` 合并（上限 1000，`timestampMs` 降序）；空增量不改变列表。 */

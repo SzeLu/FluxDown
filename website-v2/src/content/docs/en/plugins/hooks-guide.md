@@ -48,7 +48,6 @@ If an event is listed in `events` but the function is missing, nothing happens a
 - **Not part of the circuit breaker.** A hook that times out or runs out of memory does not count towards the three-strikes auto-disable that protects resolvers.
 - **The event is delivered to every matching plugin**, not only to the plugin whose resolver handled the task. Filter with `hooks.match.urls` or by inspecting `ctx.url`.
 - **`ctx.event`** carries the event name in lowercase camel case: `"start"`, `"metaProbed"`, `"done"`, `"error"`, `"cancel"`.
-- **Settings.** `flux.settings` is available. `required: true` is **not** enforced for hooks (it is for resolvers, `authenticate` and `subscribe`), so check for missing values yourself. Unset string/number settings without a default are `null`; unset booleans are `false`.
 
 ### Budgets and back-pressure
 
@@ -529,7 +528,6 @@ Notes:
 
 `flux.ytdlp` runs the yt-dlp that FluxDown manages (a user-set path, then the managed install, then the system `PATH`). It needs `"ytdlp"` in `permissions`, and yt-dlp installed from Settings → Extensions → Components. Without the permission `flux.ytdlp` is `undefined`; if yt-dlp is missing the call rejects with `yt-dlp 未安装或不可用` (“yt-dlp is not installed or unavailable”).
 
-Where it works: `resolve`, **every** hook, `subscribe`, and the `main` script — but not `authenticate`. Its working directory is a per-plugin scratch folder shared with `flux.fs`, **not** the download folder. In practice yt-dlp is a *metadata* tool for plugins: let it find the direct link, then let FluxDown download it. A hook cannot use yt-dlp to drop files next to the download.
 
 ### What arguments are allowed
 

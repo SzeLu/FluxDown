@@ -205,7 +205,7 @@ fn report_item(ctx: &SectionContext) -> SettingsRow {
                 let label = SharedString::from(translator.text(&action_key).to_owned());
                 let repair_store = store.clone();
                 let params = repair.clone();
-                // 同名队列 / RSS 源 / 分类会产生相同的 id·target，按行序区分按钮与忙碌标签。
+                // 同名队列 / 分类会产生相同的 id·target，按行序区分按钮与忙碌标签。
                 let tag = SharedString::from(format!("{index}-{}-{}", check.id, check.target));
                 let repairing = store.read(cx).is_busy_tagged("diagnostics", &tag);
                 row = row.child(

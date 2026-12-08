@@ -2,7 +2,7 @@
 // 纯前端 + 既有 daemon.dht.radar.* RPC：采集开关 / 统计 / 发现列表 / 排序搜索 / 清空 / 导出导入。
 // 功能面与桌面 GPUI 页一致；样式沿用 Web 设计皮肤（--fx-* 语义 token）。
 //
-// stats / list 非快照字段，本页自行轮询（页面挂载且有连接时），与 RSS / 详情页一致。
+// stats / list 非快照字段，本页自行轮询（页面挂载且有连接时），与详情页一致。
 
 import { Copy, Download, FileDown, FileUp, RefreshCw, Search, Trash2, Wifi } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'

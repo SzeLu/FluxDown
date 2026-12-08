@@ -482,7 +482,7 @@ pub(crate) struct TaskMenuFacts {
 /// 任务「下载地址」的种类：决定「复制下载地址」是否有意义、是否与「复制磁力链接」重复。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShareLink {
-    /// 可复制的普通链接（http(s) / ftp / ed2k / RSS 的 `.torrent` 直链等）。
+    /// 可复制的普通链接（http(s) / ftp / ed2k / `.torrent` 直链等）。
     Url,
     /// 用户添加时的 `magnet:` 原文。
     Magnet,
@@ -8836,8 +8836,8 @@ mod context_menu_tests {
         magnet.share_link = ShareLink::Magnet;
         let mut imported = magnet;
         imported.share_link = ShareLink::None;
-        let mut rss_torrent = magnet;
-        rss_torrent.share_link = ShareLink::Url;
+        let mut web_torrent = magnet;
+        web_torrent.share_link = ShareLink::Url;
         let mut remote_magnet = magnet;
         remote_magnet.is_local = false;
 
@@ -8847,8 +8847,8 @@ mod context_menu_tests {
             assert!(!items.contains(&MenuEntry::CopyUrl), "{facts:?}");
             assert!(items.contains(&MenuEntry::CopyMagnet), "{facts:?}");
         }
-        // RSS / 网页来源的 .torrent 直链与磁力不同；远程任务没有「复制磁力链接」。
-        for facts in [rss_torrent, remote_magnet] {
+        // 网页来源的 .torrent 直链与磁力不同；远程任务没有「复制磁力链接」。
+        for facts in [web_torrent, remote_magnet] {
             assert!(
                 context_menu_items(&[facts]).contains(&MenuEntry::CopyUrl),
                 "{facts:?}"

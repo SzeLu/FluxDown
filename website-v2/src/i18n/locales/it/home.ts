@@ -79,7 +79,6 @@ export default {
     layers: [
       { id: "fluxdown-desktop", role: "Interfaccia", life: "Su richiesta", desc: "Finestre renderizzate dalla GPU. Si apre istantaneamente e si chiude quando la finestra viene chiusa." },
       { id: "fluxdown-agent", role: "Gateway", life: "Residente", desc: "Area di notifica, acquisizione del browser, appunti, account, sincronizzazione cloud, attività tra dispositivi e API locale." },
-      { id: "fluxdownd", role: "Daemon", life: "Residente", desc: "Gestisce attività, code, pianificazioni, RSS, plugin e webhook." },
       { id: "fluxdown_engine", role: "Motore", life: "In-process", desc: "Core Async Rust: protocolli, segmentazione, persistenza SQLite o PostgreSQL." },
     ],
     links: ["Listener locale", "Listener locale", "Chiamate in corso di esecuzione"],
@@ -144,7 +143,6 @@ export default {
     items: [
       { k: "Plugin", v: "I risolutori trasformano le pagine in link diretti; i hook reagiscono quando le attività iniziano, terminano o falliscono. JS in sandbox con permessi dichiarati." },
       { k: "Componenti gestiti", v: "ffmpeg e yt-dlp vengono installati su richiesta e invocati in una jail — nessuna gestione del PATH." },
-      { k: "Automazione RSS", v: "Iscriviti ai feed, filtra con regole e scarica i nuovi elementi senza intervento manuale." },
       { k: "Code e pianificazioni", v: "Code denominate con un ordine personalizzato e orari giornalieri di avvio e arresto." },
       { k: "Webhook", v: "Invia eventi delle attività a qualsiasi endpoint, filtrati per coda e tipo di evento." },
       { k: "Temi", v: "Sette temi integrati con colori accento. Crea il tuo tema nel generatore online oppure scegline uno dal marketplace e cambia i pacchetti di icone dei file." },
