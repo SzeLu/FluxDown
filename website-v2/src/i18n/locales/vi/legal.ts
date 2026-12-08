@@ -10,9 +10,6 @@ import type { legal } from "../../messages/legal";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 
 export default {
   index: "Trên trang này",
@@ -298,8 +295,8 @@ export default {
           "<strong>Quyền theo luật định.</strong> Không điều khoản nào trong Điều khoản này hạn chế bất kỳ quyền hoàn tiền hoặc rút tiền nào mà bạn có theo pháp luật hiện hành.",
           "<strong>Không đủ điều kiện.</strong> Các đơn hàng trên tài khoản bị hạn chế vì vi phạm Điều khoản này không đủ điều kiện để được hoàn tiền trong 7 ngày.",
           "<strong>Hủy đăng ký.</strong> Không có gì tự động gia hạn, vì vậy không có đăng ký nào cần hủy: thẻ thành viên chỉ hết hạn vào ngày hết hạn, và bạn sẽ không bị tính phí thêm lần nào nữa trừ khi bạn mua lại. Để hủy một đơn hàng trong vòng 7 ngày, hãy yêu cầu hoàn tiền như hướng dẫn bên dưới.",
-          `<strong>Cách yêu cầu.</strong> Gửi email đến ${BILLING_MAIL} từ địa chỉ email của tài khoản, kèm theo số đơn hàng và lý do. Chúng tôi thường phản hồi trong vòng 3 ngày làm việc. Các khoản hoàn tiền được phê duyệt sẽ được chuyển về phương thức thanh toán ban đầu (đối với USDT, đến một địa chỉ trên cùng mạng mà bạn cung cấp) và thường đến trong vòng 5–10 ngày làm việc, tùy thuộc vào kênh thanh toán.`,
-          "<strong>Tranh chấp hóa đơn.</strong> Nếu bạn cho rằng một khoản phí là không đúng, vui lòng liên hệ với chúng tôi trước khi khiếu nại với ngân hàng hoặc nhà phát hành thẻ của bạn. Đơn hàng đã được hoàn tiền hoặc bị trả lại sẽ bị hủy kế hoạch.",
+          "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+          "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
         ],
       },
       {
@@ -311,7 +308,7 @@ export default {
       {
         id: "liên hệ",
         title: "Liên hệ với chúng tôi",
-        body: `Đối với vấn đề hóa đơn và hoàn tiền, vui lòng gửi email đến ${BILLING_MAIL}. Đối với bất kỳ câu hỏi nào khác liên quan đến Điều khoản Dịch vụ này, hãy liên hệ với chúng tôi qua <a href="{feedback}">trang Phản hồi</a> trên trang web của chúng tôi.`,
+        body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
         items: [],
       },
     ],

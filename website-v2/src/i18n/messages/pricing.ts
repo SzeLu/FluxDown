@@ -97,11 +97,11 @@ export const pricing = defineMessages("pricing", {
         },
         {
           title: "Add-ons sold separately",
-          desc: "Storage and other features whose cost scales with usage may be billed separately and will be announced beforehand.",
+          desc: "Storage and other features whose cost scales with usage may be charged separately and will be announced beforehand.",
         },
       ],
       refund: "Every order (permanent plan or membership card) can be fully refunded within 7 days of payment; nothing ever auto-renews.",
-      refundLink: "Billing & refund terms",
+      refundLink: "Refund terms",
     },
     voteCta: {
       eyebrow: "Community",
@@ -302,7 +302,7 @@ export const pricing = defineMessages("pricing", {
         },
       ],
       refund: "所有订单（永久套餐与会员卡）付款后 7 天内可申请全额退款；任何套餐都不会自动续费。",
-      refundLink: "计费与退款条款",
+      refundLink: "退款条款",
     },
     voteCta: {
       eyebrow: "社区",

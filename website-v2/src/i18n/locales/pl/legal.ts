@@ -10,9 +10,6 @@ import type { legal } from "../../messages/legal";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 
 export default {
   index: "Na tej stronie",
@@ -298,8 +295,8 @@ export default {
           "<strong>Prawa ustawowe.</strong> Nic w niniejszych Warunkach nie ogranicza żadnego prawa do zwrotu lub rezygnacji, które przysługuje Ci na mocy obowiązującego prawa.",
           "<strong>Nie kwalifikuje się.</strong> Zamówienia na kontach objętych ograniczeniami za naruszenie tych Warunków nie kwalifikują się do 7-dniowego zwrotu.",
           "<strong>Anulowanie.</strong> Nic nie jest automatycznie przedłużane, więc nie ma subskrypcji do anulowania: karta członkowska po prostu wygasa w dniu ważności, a kolejna opłata nie jest pobierana, chyba że kupisz ją ponownie. Aby anulować zamówienie w ciągu 7 dni, złóż wniosek o zwrot zgodnie z poniższymi instrukcjami.",
-          `<strong>Jak złożyć wniosek.</strong> Wyślij e-mail na adres ${BILLING_MAIL} z adresu e-mail powiązanego z Twoim kontem, podając numer zamówienia i przyczynę. Zazwyczaj odpowiadamy w ciągu 3 dni roboczych. Zatwierdzone zwroty są dokonywane na pierwotny sposób płatności (w przypadku USDT – na adres należący do tej samej sieci, który podasz) i zwykle dochodzą w ciągu 5–10 dni roboczych, w zależności od kanału płatności.`,
-          "<strong>Sporów dotyczących rozliczeń.</strong> Jeśli uważasz, że opłata jest nieprawidłowa, skontaktuj się z nami przed zgłoszeniem sporu do swojego banku lub wydawcy karty. W przypadku zamówienia, za które dokonano zwrotu lub które zostało obciążone zwrotem, plan zostaje cofnięty.",
+          "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+          "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
         ],
       },
       {
@@ -311,7 +308,7 @@ export default {
       {
         id: "kontakt",
         title: "Skontaktuj się z nami",
-        body: `W sprawach rozliczeniowych i zwrotów prześlij e-mail na adres ${BILLING_MAIL}. Wszelkie inne pytania dotyczące niniejszych Warunków użytkowania prosimy kierować przez <a href="{feedback}">stronę opinii</a> na naszej stronie internetowej.`,
+        body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
         items: [],
       },
     ],

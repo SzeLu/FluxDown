@@ -10,9 +10,6 @@ import type { legal } from "../../messages/legal";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 
 export default {
   index: "Op deze pagina",
@@ -298,8 +295,8 @@ export default {
           "<strong>Wettelijke rechten.</strong> Niets in deze Voorwaarden beperkt eventuele restitutie- of intrekkingsrechten die je hebt krachtens toepasselijk recht.",
           "<strong>Niet in aanmerking.</strong> Bestellingen op accounts die zijn beperkt wegens schending van deze Voorwaarden komen niet in aanmerking voor de 7-dagen-geldteruggarantie.",
           "<strong>Annuleren.</strong> Niets wordt automatisch verlengd, dus er is geen abonnement om te annuleren: een lidmaatschapskaart loopt simpelweg af op de vervaldatum en er worden nooit meer kosten in rekening gebracht, tenzij je opnieuw koopt. Om een bestelling binnen 7 dagen te annuleren, vraag je een restitutie aan zoals hieronder beschreven.",
-          `<strong>Hoe aan te vragen.</strong> Stuur een e-mail naar ${BILLING_MAIL} vanaf het e-mailadres van je account met je bestelnummer en de reden. We antwoorden doorgaans binnen 3 werkdagen. Goedgekeurde restituties worden teruggestort via de oorspronkelijke betaalmethode (voor USDT naar een adres op hetzelfde netwerk dat je opgeeft) en arriveren doorgaans binnen 5–10 werkdagen, afhankelijk van het betaalkanaal.`,
-          "<strong>Betwistingen van facturen.</strong> Als je denkt dat een kostenpost onterecht is, neem dan contact met ons op voordat je deze bij je bank of kaartuitgever betwist. Bij een gerestitueerde of teruggeboekte bestelling wordt het abonnement ingetrokken.",
+          "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+          "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
         ],
       },
       {
@@ -311,7 +308,7 @@ export default {
       {
         id: "contact",
         title: "Neem contact met ons op",
-        body: `Voor facturering en restituties kun je mailen naar ${BILLING_MAIL}. Voor alle andere vragen over deze Servicevoorwaarden kun je contact met ons opnemen via de <a href="{feedback}">Feedbackpagina</a> op onze website.`,
+        body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
         items: [],
       },
     ],

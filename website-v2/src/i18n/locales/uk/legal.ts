@@ -10,9 +10,6 @@ import type { legal } from "../../messages/legal";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 
 export default {
   index: "На цій сторінці",
@@ -298,8 +295,8 @@ export default {
           "<strong>Законні права.</strong> Ніщо в цих Умовах не обмежує ваше право на повернення коштів або відкликання відповідно до чинного законодавства.",
           "<strong>Не підлягає поверненню.</strong> Замовлення на облікових записах, заблокованих через порушення цих Умов, не підлягають 7-денному поверненню коштів.",
           "<strong>Скасування.</strong> Ніщо не поновлюється автоматично, тому немає підписки, яку потрібно скасовувати: картка членства просто закінчується в день закінчення терміну дії, і з вас більше не стягуватимуть плату, якщо ви не зробите повторну покупку. Щоб скасувати замовлення протягом 7 днів, запитайте повернення коштів, як описано нижче.",
-          `<strong>Як зробити запит.</strong> Надішліть електронний лист із адреси вашого облікового запису на ${BILLING_MAIL} із номером замовлення та зазначте причину. Зазвичай ми відповідаємо протягом 3 робочих днів. Схвалені повернення коштів надходять назад за допомогою початкового способу оплати (для USDT — на адресу в тій самій мережі, яку ви вкажете) і, як правило, приходять протягом 5–10 робочих днів, залежно від платіжного каналу.`,
-          "<strong>Спірні питання щодо оплати.</strong> Якщо ви вважаєте, що плата є помилковою, будь ласка, зв’яжіться з нами перед тим, як оскаржувати її у банку або емітенті картки. У разі повернення коштів або чарджбеку план для такого замовлення скасовується.",
+          "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+          "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
         ],
       },
       {
@@ -311,7 +308,7 @@ export default {
       {
         id: "контакт",
         title: "Зв’язатися з нами",
-        body: `Щодо оплати та повернень коштів, надішліть електронний лист на ${BILLING_MAIL}. З будь-яких інших питань щодо цих Умов надання послуг звертайтесь через <a href="{feedback}">сторінку зворотного зв’язку</a> на нашому вебсайті.`,
+        body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
         items: [],
       },
     ],

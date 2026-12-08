@@ -363,7 +363,7 @@ function renderModule(mod: MessageModule, lang: string, store: Readonly<Record<s
       const rewritten = rewriteImport(statement, source);
       if (rewritten) imports.push(rewritten);
     } else if (!ts.isVariableStatement(statement) || !statement.declarationList.declarations.some((decl) => decl.initializer && ts.isCallExpression(decl.initializer) && ts.isIdentifier(decl.initializer.expression) && decl.initializer.expression.text === "defineMessages")) {
-      // 模块级辅助常量 / 函数(如 legal.ts 的 ext、BILLING_MAIL)en 对象会引用,原样带上;导出的类型别名不带。
+      // 模块级辅助常量 / 函数(如 legal.ts 的 ext)en 对象会引用,原样带上;导出的类型别名不带。
       const exported = ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
       if (!exported) helpers.push(source.text.slice(statement.getStart(source, true), statement.end));
     }

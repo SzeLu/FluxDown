@@ -10,9 +10,6 @@ import type { legal } from "../../messages/legal";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 
 export default {
   index: "Bu sayfada",
@@ -298,8 +295,8 @@ export default {
           "<strong>Kanundan kaynaklanan haklar.</strong> Bu Şartlar, uygulanabilir yasalar uyarınca sahip olduğunuz herhangi bir para iadesi veya geri çekme hakkını kısıtlamaz.",
           "<strong>Uygun değil.</strong> Bu Şartları ihlal ettiği için kısıtlanmış hesaplara ait siparişler, 7 günlük para iadesi kapsamına girmez.",
           "<strong>Iptal.</strong> Otomatik olarak yenilenen hiçbir şey yoktur; dolayısıyla iptal edilecek bir abonelik de bulunmamaktadır: bir üyelik kartı yalnızca son kullanma tarihinde sona erer ve tekrar satın almadığınız sürece size tekrar ücret yansıtılmaz. Siparişi 7 gün içinde iptal etmek için, aşağıda belirtildiği gibi para iadesi talebinde bulunun.",
-          `<strong>Nasıl talep edilir.</strong> Hesap e-postanızdan ${BILLING_MAIL} adresine, sipariş numaranızı ve nedeninizi belirterek bir e-posta gönderin. Genellikle 3 iş günü içinde yanıt veriyoruz. Onaylanan iadeler, orijinal ödeme yöntemine geri yapılır (USDT için, sağladığınız aynı ağdaki bir adrese) ve ödeme kanalına bağlı olarak genellikle 5–10 iş günü içinde ulaşır.`,
-          "<strong>Fatura itirazları.</strong> Bir ücretin hatalı olduğunu düşünüyorsanız, bankanız veya kart düzenleyicinizle itiraz etmeden önce lütfen bizimle iletişime geçin. İade edilen veya geri çekilen bir siparişin planı iptal edilir.",
+          "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+          "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
         ],
       },
       {
@@ -311,7 +308,7 @@ export default {
       {
         id: "iletişime geç",
         title: "Bize Ulaşın",
-        body: `Fatura ve iadeler için ${BILLING_MAIL} adresine e-posta gönderin. Bu Hizmet Şartları hakkında diğer tüm sorularınız için web sitemizdeki <a href="{feedback}">Geri Bildirim sayfası</a> aracılığıyla bize ulaşın.`,
+        body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
         items: [],
       },
     ],

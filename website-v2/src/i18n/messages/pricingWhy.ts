@@ -32,7 +32,7 @@ export const pricingWhy = defineMessages("pricingWhy", {
         title: "Why charge at all?",
         body: [
           "Some upcoming features cannot run on your machine alone: account sync, cross-device task dispatch and CDN-backed delivery all need servers that cost real money every month. Development time is also finite — sustainable funding keeps updates coming.",
-          "Paid plans cover exactly those server-backed capabilities. Donations and sponsorships helped us get here, but they don't scale with server bills.",
+          "Paid plans cover exactly those server-backed capabilities. Donations and sponsorships helped us get here, but they don't scale with server costs.",
         ],
       },
       {
@@ -86,7 +86,7 @@ export const pricingWhy = defineMessages("pricingWhy", {
         title: "为什么要收费？",
         body: [
           "一些即将到来的能力没法只跑在你的电脑上：账号同步、跨设备任务下发、CDN 分发，背后都是每个月实打实的服务器开销。开发时间同样是有限资源——可持续的收入才能支撑持续更新。",
-          "付费计划覆盖的正是这些依赖服务器的能力。捐赠和赞助帮我们走到了今天，但它们无法随服务器账单一起增长。",
+          "付费计划覆盖的正是这些依赖服务器的能力。捐赠和赞助帮我们走到了今天，但它们无法随服务器成本一起增长。",
         ],
       },
       {

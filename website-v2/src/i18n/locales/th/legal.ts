@@ -10,9 +10,6 @@ import type { legal } from "../../messages/legal";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 
 export default {
   index: "ในหน้านี้",
@@ -298,8 +295,8 @@ export default {
           "<strong>สิทธิตามกฎหมาย.</strong> ข้อกำหนดเหล่านี้มิได้จำกัดสิทธิในการขอคืนเงินหรือถอนเงินใดๆ ที่คุณมีตามกฎหมายที่บังคับใช้",
           "<strong>ไม่มีสิทธิ์.</strong> คำสั่งซื้อที่เกิดขึ้นในบัญชีที่ถูกจำกัดเนื่องจากการละเมิดข้อกำหนดเหล่านี้ จะไม่มีสิทธิ์ขอคืนเงินภายใน 7 วัน",
           "<strong>การยกเลิก.</strong> ไม่มีบริการใดที่ต่ออายุโดยอัตโนมัติ ดังนั้นจึงไม่มีการสมัครรับที่ต้องยกเลิก: บัตรสมาชิกจะสิ้นสุดลงเมื่อครบกำหนด และคุณจะไม่ถูกเรียกเก็บเงินอีก เว้นแต่คุณจะซื้ออีกครั้ง หากต้องการยกเลิกคำสั่งซื้อภายใน 7 วัน ให้ขอคืนเงินตามวิธีที่อธิบายไว้ด้านล่าง",
-          `<strong>วิธีการขอรับบริการ.</strong> ส่งอีเมลไปที่ ${BILLING_MAIL} จากอีเมลที่ใช้ลงทะเบียนบัญชีของคุณ พร้อมระบุหมายเลขคำสั่งซื้อและเหตุผล เราจะตอบกลับภายใน 3 วันทำการโดยปกติ การคืนเงินที่ได้รับอนุมัติจะถูกโอนกลับไปยังวิธีการชำระเงินเดิม (สำหรับ USDT จะโอนไปยังที่อยู่บนเครือข่ายเดียวกันที่คุณระบุ) และมักจะเข้าบัญชีภายใน 5–10 วันทำการ ขึ้นอยู่กับช่องทางการชำระเงิน`,
-          "<strong>ข้อพิพาทด้านการเรียกเก็บเงิน.</strong> หากคุณคิดว่าค่าใช้จ่ายใดผิดพลาด โปรดติดต่อเราก่อนที่จะโต้แย้งกับธนาคารหรือผู้ออกบัตรของคุณ คำสั่งซื้อที่ได้รับการคืนเงินหรือถูกยกเลิกการชำระเงินจะถูกยกเลิกแผนการใช้งาน",
+          "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+          "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
         ],
       },
       {
@@ -311,7 +308,7 @@ export default {
       {
         id: "ติดต่อ",
         title: "ติดต่อเรา",
-        body: `สำหรับปัญหาด้านการเรียกเก็บเงินและการคืนเงิน โปรดส่งอีเมลไปที่ ${BILLING_MAIL} สำหรับคำถามอื่น ๆ เกี่ยวกับข้อกำหนดการให้บริการนี้ โปรดติดต่อเราผ่าน <a href="{feedback}">หน้าความคิดเห็น</a> บนเว็บไซต์ของเรา`,
+        body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
         items: [],
       },
     ],

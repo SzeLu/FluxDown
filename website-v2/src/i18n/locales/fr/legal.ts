@@ -10,9 +10,6 @@ import type { legal } from "../../messages/legal";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 
 export default {
   index: "Sur cette page",
@@ -298,8 +295,8 @@ export default {
           "<strong>Droits légaux.</strong> Aucune disposition des présentes Conditions n'a pour effet de limiter votre droit au remboursement ou à la rétractation prévu par la loi applicable.",
           "<strong>Non éligible.</strong> Les commandes passées sur des comptes restreints pour violation des présentes Conditions ne peuvent pas bénéficier du remboursement sous 7 jours.",
           "<strong>Annulation.</strong> Rien ne se renouvelle automatiquement, il n'existe donc aucun abonnement à annuler : une carte d'abonnement expire simplement à sa date d'échéance, et vous n'êtes plus facturé(e) tant que vous ne renouvelez pas votre achat. Pour annuler une commande dans les 7 jours, demandez un remboursement comme indiqué ci-dessous.",
-          `<strong>Comment faire la demande.</strong> Envoyez un e-mail à ${BILLING_MAIL} depuis l'adresse associée à votre compte, en indiquant votre numéro de commande et le motif. Nous répondons généralement dans les 3 jours ouvrables. Les remboursements approuvés sont reversés sur le mode de paiement initial (pour les USDT, sur une adresse du même réseau que vous fournissez) et arrivent en général sous 5 à 10 jours ouvrables, selon le canal de paiement.`,
-          "<strong>Controverses liées aux facturations.</strong> Si vous pensez qu'une charge est erronée, veuillez nous contacter avant d'engager une contestation auprès de votre banque ou de votre émetteur de carte. Une commande remboursée ou faisant l'objet d'une rétrofacturation entraîne la résiliation de votre abonnement.",
+          "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+          "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
         ],
       },
       {
@@ -311,7 +308,7 @@ export default {
       {
         id: "contact",
         title: "Nous contacter",
-        body: `Pour les questions de facturation et de remboursement, envoyez un e-mail à ${BILLING_MAIL}. Pour toute autre question concernant les présentes Conditions d'utilisation, contactez-nous via la <a href="{feedback}">page « Commentaires »</a> de notre site web.`,
+        body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
         items: [],
       },
     ],

@@ -10,9 +10,6 @@ import type { legal } from "../../messages/legal";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 
 export default {
   index: "Nesta página",
@@ -298,8 +295,8 @@ export default {
           "<strong>Direitos legais.</strong> Nada nestes Termos limita qualquer direito de reembolso ou retirada que você tenha conforme a legislação aplicável.",
           "<strong>Não elegíveis.</strong> Pedidos em contas restritas por violação destes Termos não são elegíveis para o reembolso de 7 dias.",
           "<strong>Cancelamento.</strong> Nada é renovado automaticamente, portanto não há assinatura para cancelar: uma carteira de membro simplesmente expira na data de vencimento, e você nunca será cobrado novamente, a menos que compre novamente. Para cancelar um pedido dentro de 7 dias, solicite o reembolso conforme descrito abaixo.",
-          `<strong>Como solicitar.</strong> Envie um e-mail para ${BILLING_MAIL} a partir do e-mail da sua conta, informando o número do pedido e o motivo. Normalmente, respondemos em até 3 dias úteis. Os reembolsos aprovados são devolvidos ao método de pagamento original (para USDT, para um endereço na mesma rede que você fornecer) e geralmente chegam em 5–10 dias úteis, dependendo do canal de pagamento.`,
-          "<strong>Disputas de cobrança.</strong> Se você acredita que uma cobrança está incorreta, entre em contato conosco antes de contestá-la junto ao seu banco ou à operadora do cartão. Um pedido reembolsado ou estornado terá seu plano revogado.",
+          "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+          "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
         ],
       },
       {
@@ -311,7 +308,7 @@ export default {
       {
         id: "contato",
         title: "Contate-nos",
-        body: `Para questões de faturamento e reembolso, envie um e-mail para ${BILLING_MAIL}. Para qualquer outra dúvida sobre estes Termos de Serviço, entre em contato conosco através da <a href="{feedback}">página de Feedback</a> em nosso site.`,
+        body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
         items: [],
       },
     ],

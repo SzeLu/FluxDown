@@ -10,9 +10,6 @@ import type { legal } from "../../messages/legal";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 
 export default {
   index: "在本頁面",
@@ -274,10 +271,10 @@ export default {
       },
       {
         id: "方案",
-        title: "付費方案、價格與計費",
+        title: "付費方案與價格",
         body: 'FluxDown 應用程式、瀏覽器擴充功能以及所有本地下載功能均為免費。僅 FluxCloud 雲端服務有售，形式如下兩種。目前的方案、價格及使用期限皆列於<a href="{pricing}">定價頁</a>；結帳時顯示的金額即為最終收費金額。',
         items: [
-          "<strong>永久方案（一次購買）。</strong>只需支付一次費用，無需續費、無計費週期，也無需重新購買；只要 FluxCloud 服務持續運作，該方案的權益便會一直保留在您的帳號中。",
+          "<strong>永久方案（一次購買）。</strong>只需支付一次費用，無週期費用、無固定週期，也無需重新購買；只要 FluxCloud 服務持續運作，該方案的權益便會一直保留在您的帳號中。",
           "<strong>會員卡（固定期限）。</strong>每期限支付一次費用；每張會員卡的有效天數皆於定價頁上註明。會員卡須手動續購，絕不自動續購，也不會自動扣款。續購同一張會員卡可將其有效期限自當前到期日延長。會員卡到期後，您將自動恢復至您的永久方案權益，若無永久方案則回歸至免費方案。",
           "<strong>無自動扣款。</strong>我們不提供訂閱服務，也沒有自動續購機制。您只會在自行啟動購買時才被收取費用。",
           "<strong>付款方式與幣別。</strong>微信支付以人民幣結算。國際信用卡、Apple Pay 和 Google Pay 由我們的支付服務提供商 Waffo 處理，並以美元計費。USDT 則在結帳時所列的網路中進行支付。信用卡資料由支付服務提供商處理，FluxDown 永不儲存這些資訊。",
@@ -298,8 +295,8 @@ export default {
           "<strong>法定權益。</strong>本條款中的任何內容均不會限制您依適用法律所享有的任何退款或撤回權利。",
           "<strong>不符合資格。</strong>因違反本條款而被限制的帳戶所下的訂單，不適用7天內退款規定。",
           "<strong>取消。</strong>無任何自動續訂機制，因此也無需取消訂閱：會員卡片僅於到期日結束，除非您再次購買，否則不會再被收費。如需在7天內取消訂單，請依照下文說明申請退款。",
-          `<strong>如何申請。</strong>請從您的帳號信箱寄信至 ${BILLING_MAIL}，並註明訂單編號及原因。我們通常會在 3 個工作天內回覆。已核准的退款將退還至原始付款方式（對於 USDT，將退至您提供的同一網路地址），並通常在 5 至 10 個工作天內到達，具體時間取決於付款管道。`,
-          "<strong>帳單爭議。</strong>如果您認為某筆費用有誤，請先與我們聯繫，再向銀行或發卡機構提出異議。已退款或被退刷的訂單，其方案將被取消。",
+          "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+          "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
         ],
       },
       {
@@ -311,7 +308,7 @@ export default {
       {
         id: "聯絡方式",
         title: "聯絡我們",
-        body: `如需帳單及退款相關事宜，請寄信至 ${BILLING_MAIL}。如對本服務條款有任何其他疑問，請透過我們網站上的<a href="{feedback}">意見回饋頁面</a>與我們聯繫。`,
+        body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
         items: [],
       },
     ],

@@ -10,9 +10,6 @@ import type { legal } from "../../messages/legal";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 
 export default {
   index: "このページについて",
@@ -298,8 +295,8 @@ export default {
           "<strong>法定の権利。</strong>本規約のいかなる条項も、適用される法令に基づくお客様の返金または解約の権利を制限するものではありません。",
           "<strong>対象外。</strong>本規約に違反してアカウントが制限されている場合、そのアカウントに対する注文は7日間の返金保証の対象外となります。",
           "<strong>キャンセル。</strong>自動更新はありませんので、キャンセルすべき購読契約もありません。メンバーシップカードは有効期限で自動的に終了し、再度購入しない限り、その後は一切課金されることはありません。7日以内に注文をキャンセルしたい場合は、以下に記載されている通りに返金を請求してください。",
-          `<strong>リクエスト方法。</strong>ご注文番号と理由を記載して、アカウントのメールアドレスから${BILLING_MAIL}宛にメールを送信してください。通常、3営業日以内に返信いたします。承認された返金は元のお支払い方法へ戻され（USDTの場合、お客様が指定した同一ネットワーク上のアドレスへ）、お支払いチャネルによりますが、通常5～10営業日で反映されます。`,
-          "<strong>請求に関する異議申し立て。</strong>請求内容に誤りがあると思われる場合は、銀行やカード発行会社に異議を申し立てる前に、まず当社までご連絡ください。返金またはチャージバックが行われた注文については、プランが取り消されます。",
+          "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+          "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
         ],
       },
       {
@@ -311,7 +308,7 @@ export default {
       {
         id: "連絡先",
         title: "お問い合わせ",
-        body: `請求および返金については、${BILLING_MAIL}までメールでお問い合わせください。本サービス利用規約に関するその他のご質問は、当社ウェブサイトの<a href="{feedback}">フィードバックページ</a>よりご連絡ください。`,
+        body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
         items: [],
       },
     ],

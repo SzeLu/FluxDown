@@ -10,9 +10,6 @@ import type { legal } from "../../messages/legal";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 
 export default {
   index: "Di halaman ini",
@@ -298,8 +295,8 @@ export default {
           "<strong>Hak yang diatur oleh hukum.</strong> Tidak ada ketentuan dalam Syarat-syarat ini yang membatasi hak pengembalian dana atau penarikan yang Anda miliki berdasarkan hukum yang berlaku.",
           "<strong>Tidak memenuhi syarat.</strong> Pesanan pada akun yang dibatasi karena melanggar Syarat-syarat ini tidak memenuhi syarat untuk pengembalian dana 7 hari.",
           "<strong>Pembatalan.</strong> Tidak ada yang diperpanjang secara otomatis, sehingga tidak ada langganan yang perlu Anda batal: kartu keanggotaan hanya akan berakhir pada tanggal kedaluwarsanya, dan Anda tidak akan dikenakan biaya lagi kecuali jika Anda membeli kembali. Untuk membatalkan pesanan dalam waktu 7 hari, mintalah pengembalian dana seperti yang dijelaskan di bawah.",
-          `<strong>Cara mengajukan permintaan.</strong> Kirim email ke ${BILLING_MAIL} dari alamat email akun Anda, sertakan nomor pesanan dan alasannya. Kami biasanya membalas dalam waktu 3 hari kerja. Pengembalian dana yang disetujui akan dikembalikan ke metode pembayaran awal (untuk USDT, ke alamat pada jaringan yang sama yang Anda berikan) dan umumnya tiba dalam 5–10 hari kerja, tergantung pada saluran pembayaran.`,
-          "<strong>Sengketa tagihan.</strong> Jika Anda merasa ada tagihan yang salah, harap hubungi kami sebelum mengajukan sengketa ke bank atau penerbit kartu Anda. Pesanan yang telah dikembalikan dananya atau dibatalkan pembayarannya akan menyebabkan rencana langganannya dicabut.",
+          "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+          "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
         ],
       },
       {
@@ -311,7 +308,7 @@ export default {
       {
         id: "kontak",
         title: "Hubungi Kami",
-        body: `Untuk masalah tagihan dan pengembalian dana, kirim email ke ${BILLING_MAIL}. Untuk pertanyaan lain tentang Ketentuan Layanan ini, hubungi kami melalui <a href="{feedback}">halaman Umpan Balik</a> di situs web kami.`,
+        body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
         items: [],
       },
     ],

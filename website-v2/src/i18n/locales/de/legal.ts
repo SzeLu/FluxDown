@@ -10,9 +10,6 @@ import type { legal } from "../../messages/legal";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 
 export default {
   index: "Auf dieser Seite",
@@ -298,8 +295,8 @@ export default {
           "<strong>Gesetzliche Rechte.</strong> Diese Bedingungen schränken keine Ihnen nach geltendem Recht zustehenden Rückerstattungs- oder Widerrufsrechte ein.",
           "<strong>Nicht berechtigt.</strong> Bestellungen auf Konten, die wegen Verstoßes gegen diese Bedingungen gesperrt wurden, haben keinen Anspruch auf die 7-Tage-Rückerstattung.",
           "<strong>Kündigung.</strong> Nichts verlängert sich automatisch, daher gibt es kein Abonnement, das Sie abbuchen müssten: Eine Mitgliedskarte läuft einfach zu ihrem Ablaufdatum aus, und es werden Ihnen nie wieder Gebühren berechnet, es sei denn, Sie kaufen erneut. Um eine Bestellung innerhalb von 7 Tagen zu stornieren, beantragen Sie wie unten beschrieben eine Rückerstattung.",
-          `<strong>So beantragen Sie.</strong> Senden Sie eine E-Mail an ${BILLING_MAIL} von Ihrer Konto-E-Mail-Adresse mit Ihrer Bestellnummer und dem Grund. Wir antworten in der Regel innerhalb von 3 Werktagen. Genehmigte Rückerstattungen werden über die ursprüngliche Zahlungsmethode zurückgebucht (bei USDT an eine Adresse im gleichen Netzwerk, die Sie angeben) und treffen je nach Zahlungskanal in der Regel innerhalb von 5–10 Werktagen ein.`,
-          "<strong>Abrechnungsstreitigkeiten.</strong> Wenn Sie der Meinung sind, dass eine Abbuchung unberechtigt ist, kontaktieren Sie uns bitte, bevor Sie diese bei Ihrer Bank oder Kartenausgabeinstitut reklamieren. Bei einer erstatteten oder zurückgebuchten Bestellung wird das entsprechende Abo gekündigt.",
+          "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+          "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
         ],
       },
       {
@@ -311,7 +308,7 @@ export default {
       {
         id: "Kontakt",
         title: "Kontaktieren Sie uns",
-        body: `Für Abrechnungsfragen und Rückerstattungen senden Sie eine E-Mail an ${BILLING_MAIL}. Für alle anderen Fragen zu diesen Nutzungsbedingungen wenden Sie sich über die <a href="{feedback}">Feedback-Seite</a> auf unserer Website an uns.`,
+        body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
         items: [],
       },
     ],

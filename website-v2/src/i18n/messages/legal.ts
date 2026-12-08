@@ -9,9 +9,6 @@ import { defineMessages } from "../define";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 export const legal = defineMessages("legal", {
   en: {
     index: "On this page",
@@ -244,10 +241,10 @@ export const legal = defineMessages("legal", {
         },
         {
           id: "plans",
-          title: "Paid Plans, Pricing & Billing",
+          title: "Paid Plans & Pricing",
           body: 'The FluxDown apps, browser extension and every local download feature are free. Only FluxCloud cloud services are sold, in the two forms below. Current plans, prices and term lengths are listed on the <a href="{pricing}">Pricing page</a>; the amount shown at checkout before you pay is the final amount charged.',
           items: [
-            "<strong>Permanent plans (one-time purchase).</strong> Paid once, in a single payment. There is no recurring fee, no billing period and nothing to renew; the plan's entitlements stay on your account for as long as the FluxCloud service operates.",
+            "<strong>Permanent plans (one-time purchase).</strong> Paid once, in a single payment. There is no recurring fee, no fixed period and nothing to renew; the plan's entitlements stay on your account for as long as the FluxCloud service operates.",
             "<strong>Membership cards (fixed term).</strong> Paid once per term; each card's term length in days is shown on the Pricing page. Cards are renewed manually: they never auto-renew and are never charged automatically. Renewing the same card extends it from its current end date. When a card expires you automatically return to your permanent plan's entitlements, or to the free plan if you have none.",
             "<strong>No automatic charges.</strong> We do not sell subscriptions and have no auto-renewal. You are only ever charged for a purchase you start yourself.",
             "<strong>Payment methods and currency.</strong> WeChat Pay is settled in CNY. International cards, Apple Pay and Google Pay are processed by our payment provider Waffo and charged in USD. USDT is paid on the networks listed at checkout. Card details are handled by the payment provider and are never stored by FluxDown.",
@@ -268,8 +265,8 @@ export const legal = defineMessages("legal", {
             "<strong>Statutory rights.</strong> Nothing in these Terms limits any refund or withdrawal right you have under applicable law.",
             "<strong>Not eligible.</strong> Orders on accounts restricted for violating these Terms are not eligible for the 7-day refund.",
             "<strong>Cancellation.</strong> Nothing renews automatically, so there is no subscription to cancel: a membership card simply ends on its expiry date, and you are never charged again unless you buy again. To cancel an order within 7 days, request a refund as described below.",
-            `<strong>How to request.</strong> Email ${BILLING_MAIL} from your account email with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.`,
-            "<strong>Billing disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
+            "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+            "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
           ],
         },
         {
@@ -281,7 +278,7 @@ export const legal = defineMessages("legal", {
         {
           id: "contact",
           title: "Contact Us",
-          body: `For billing and refunds, email ${BILLING_MAIL}. For any other questions about these Terms of Service, reach out to us through the <a href="{feedback}">Feedback page</a> on our website.`,
+          body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
           items: [],
         },
       ],
@@ -599,10 +596,10 @@ export const legal = defineMessages("legal", {
         },
         {
           id: "plans",
-          title: "付费套餐、价格与计费",
+          title: "付费套餐与价格",
           body: 'FluxDown 应用、浏览器扩展及全部本地下载功能免费。收费的只有 FluxCloud 云端服务，分为以下两种形式。当前在售套餐、价格与期限见<a href="{pricing}">定价页</a>；以付款前结账页显示的金额为最终扣款金额。',
           items: [
-            "<strong>永久套餐（一次性买断）。</strong>一次付清，单笔扣款。无周期费用、无计费周期、无需续费；在 FluxCloud 服务运营期间，套餐权益持续保留在您的账户上。",
+            "<strong>永久套餐（一次性买断）。</strong>一次付清，单笔扣款。无周期费用、无固定周期、无需续费；在 FluxCloud 服务运营期间，套餐权益持续保留在您的账户上。",
             "<strong>会员卡（期限卡）。</strong>按期一次性购买，每张卡的期限天数在定价页标注。会员卡手动续费，不会自动续费或自动扣款；续费同一张卡时从当前到期时间顺延。到期后自动回到永久套餐的权益；没有永久套餐则回到免费版。",
             "<strong>无自动扣费。</strong>我们不提供订阅制，也没有自动续费；只有您自己发起的购买才会扣款。",
             "<strong>支付方式与币种。</strong>微信支付以人民币结算；国际银行卡、Apple Pay、Google Pay 由支付服务商 Waffo 处理，以美元扣款；USDT 按结账页列出的网络支付。银行卡信息由支付服务商处理，FluxDown 不存储。",
@@ -623,8 +620,8 @@ export const legal = defineMessages("legal", {
             "<strong>法定权利。</strong>本条款不限制您依适用法律享有的任何退款或撤销权利。",
             "<strong>不适用情形。</strong>因违反本条款被限制的账户，其订单不适用 7 天退款。",
             "<strong>取消。</strong>没有任何自动续费，因此无需取消订阅：会员卡到期即自然结束，除非您再次购买，否则不会再扣款。如需在 7 天内取消订单，请按下文申请退款。",
-            `<strong>申请方式。</strong>请使用账户邮箱发送邮件至 ${BILLING_MAIL}，注明订单号与退款原因。我们通常在 3 个工作日内回复。退款原路退回（USDT 订单退回您提供的同网络地址），视支付渠道一般 5–10 个工作日到账。`,
-            "<strong>账单争议。</strong>如认为扣款有误，请先联系我们，再向银行或发卡机构提出争议。已退款或被拒付的订单将撤销对应套餐。",
+            "<strong>申请方式。</strong>请通过我们网站的<a href=\"{feedback}\">反馈页面</a>提交申请，注明订单号与退款原因。我们通常在 3 个工作日内回复。退款原路退回（USDT 订单退回您提供的同网络地址），视支付渠道一般 5–10 个工作日到账。",
+            "<strong>支付争议。</strong>如认为扣款有误，请先联系我们，再向银行或发卡机构提出争议。已退款或被拒付的订单将撤销对应套餐。",
           ],
         },
         {
@@ -636,7 +633,7 @@ export const legal = defineMessages("legal", {
         {
           id: "contact",
           title: "联系我们",
-          body: `账单与退款请发送邮件至 ${BILLING_MAIL}。对本服务条款的其他疑问，请通过我们网站的<a href="{feedback}">反馈页面</a>与我们联系。`,
+          body: '退款请通过我们网站的<a href="{feedback}">反馈页面</a>与我们联系；对本服务条款的其他疑问，也可通过同一页面反馈。',
           items: [],
         },
       ],

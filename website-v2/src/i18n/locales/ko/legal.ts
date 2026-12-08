@@ -10,9 +10,6 @@ import type { legal } from "../../messages/legal";
 const GH = "https://github.com/zerx-lab/FluxDown";
 const ext = (url: string, label: string) =>
   `<a href="${url}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-/** 账单 / 退款联系邮箱:服务条款「退款」与「联系我们」两处共用。 */
-const BILLING_EMAIL = "1603852@qq.com";
-const BILLING_MAIL = `<a href="mailto:${BILLING_EMAIL}">${BILLING_EMAIL}</a>`;
 
 export default {
   index: "이 페이지에서",
@@ -298,8 +295,8 @@ export default {
           "<strong>법적 권리.</strong> 본 약관은 관련 법률에 따른 귀하의 환불 또는 철회 권리를 제한하지 않습니다.",
           "<strong>환불 불가.</strong> 본 약관을 위반하여 계정이 제한된 경우의 주문은 7일 환불 대상이 아닙니다.",
           "<strong>취소.</strong> 자동 갱신되는 구독은 없으므로 취소할 구독도 없습니다. 멤버십 카드는 만료일에 자동으로 종료되며, 다시 구매하지 않는 한 추가 요금이 청구되지 않습니다. 7일 이내에 주문을 취소하려면 아래 설명된 대로 환불을 요청하세요.",
-          `<strong>요청 방법.</strong> 계정 이메일에서 ${BILLING_MAIL}으로 주문 번호와 사유를 기재한 이메일을 보내주세요. 일반적으로 영업일 기준 3일 이내에 답변드립니다. 승인된 환불은 원래 결제 수단으로 반환되며(USDT의 경우, 귀하가 제공하신 동일 네트워크의 주소로), 결제 채널에 따라 일반적으로 영업일 기준 5~10일 이내에 처리됩니다.`,
-          "<strong>결제 관련 분쟁.</strong> 청구가 잘못되었다고 생각되는 경우, 은행이나 카드사에 분쟁을 제기하기 전에 먼저 저희에게 연락해 주세요. 환불 또는 차지백 처리된 주문은 해당 플랜이 취소됩니다.",
+          "<strong>How to request.</strong> Send a request through the <a href=\"{feedback}\">Feedback page</a> with your order number and the reason. We usually reply within 3 business days. Approved refunds go back to the original payment method (for USDT, to an address on the same network that you provide) and typically arrive within 5–10 business days, depending on the payment channel.",
+          "<strong>Payment disputes.</strong> If you think a charge is wrong, please contact us before disputing it with your bank or card issuer. A refunded or charged-back order has its plan revoked.",
         ],
       },
       {
@@ -311,7 +308,7 @@ export default {
       {
         id: "연락처",
         title: "문의하기",
-        body: `결제 및 환불 관련 문의는 ${BILLING_MAIL}으로 이메일을 보내주시기 바랍니다. 본 서비스 약관과 관련된 기타 문의사항은 당사 웹사이트의 <a href="{feedback}">피드백 페이지</a>를 통해 연락해 주세요.`,
+        body: 'For refunds, reach out to us through the <a href="{feedback}">Feedback page</a> on our website. For any other questions about these Terms of Service, use the same page.',
         items: [],
       },
     ],
