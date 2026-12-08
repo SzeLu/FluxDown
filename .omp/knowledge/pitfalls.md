@@ -245,6 +245,8 @@
 - **可在请求期间关闭的面板须按打开实例处理异步关闭**：任务 ID 相同也可能是新的表单。Web「添加 HTTP 源」每次打开分配会话 ID，用作 React key，关闭只清除匹配会话；迟到的成功回包不能清掉新面板或草稿 → `web/src/pages/downloads/dialogs/{store.ts,DownloadDialogsHost.tsx,TaskEditDialogs.tsx}`；回归 `web/src/pages/downloads/dialogs/store.test.ts`。
 - **Web 测试从 Rust 目录取共享夹具时，只能在测试运行时读取**：`tsc -b` 会检查 `src` 内测试，但 `docker/server.Dockerfile` 的 Web 阶段没有 `crates/` 或 `native/`，静态 JSON import 会报 `TS2307`。用 `Bun.file(new URL(relativePath, import.meta.url)).json()`，保留同一份夹具，且 CI 路径检查能识别引用 → `web/src/pages/downloads/model/groupRows.test.ts`（#1190）。
 
+- **搜索框的中文输入法组词不能被「受控值 / 防抖查询」打断**：Linux 上输入法预编辑会连续触发 `input`，受控输入每次写 state 后重渲染（轮询列表也会重渲染）会把预编辑文本写回旧值，候选窗口直接失效；Web 搜索框改为非受控输入（`defaultValue` + ref 记录 composition，`compositionend` 才提交 query），GPUI 搜索框在防抖任务里用 `InputState::is_composing()` 等到候选确认才读值查询 → `web/src/pages/radar/RadarPage.tsx`、`crates/app/src/windows/dht_radar.rs::handle_search_changed`。
+
 ## 浏览器扩展
 
 另见 AGENTS.md §4：插件页面脚本只经浏览器 `userScripts` API 执行。

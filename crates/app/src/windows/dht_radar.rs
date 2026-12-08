@@ -242,10 +242,20 @@ impl DhtRadarView {
         let input = self.search.clone();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SEARCH_DEBOUNCE).await;
-            if marker.get() != generation {
-                return;
+            // 输入法组词期间输入框里是预编辑文本（Linux 上常见），等候选确认再查询。
+            loop {
+                if marker.get() != generation {
+                    return;
+                }
+                // 视图 / 输入框已释放时丢弃结果。
+                let Ok(composing) = this.update(cx, |_, cx| input.read(cx).is_composing()) else {
+                    return;
+                };
+                if !composing {
+                    break;
+                }
+                cx.background_executor().timer(SEARCH_DEBOUNCE).await;
             }
-            // 视图已释放时丢弃结果。
             drop(this.update(cx, |this, cx| {
                 let query = input.read(cx).value().trim().to_owned();
                 if query == this.query {

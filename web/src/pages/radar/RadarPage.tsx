@@ -74,6 +74,8 @@ export function RadarPage() {
   const [loading, setLoading] = useState(true)
   const [statsFailed, setStatsFailed] = useState(false)
   const [query, setQuery] = useState('')
+  // 输入法组词期间不更新 query：受控输入每次重渲染都会打断候选（Linux 上尤为明显）。
+  const composingRef = useRef(false)
   const [sort, setSort] = useState<SortKey>('recent')
   const [namedOnly, setNamedOnly] = useState(false)
   const [offset, setOffset] = useState(0)
@@ -294,7 +296,24 @@ export function RadarPage() {
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-[180px] flex-1">
             <Icon icon={Search} size="md" className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-text-tertiary" />
-            <Input className="w-full pl-8" placeholder={t('dhtRadarSearchPlaceholder')} value={query} onChange={(event) => { setQuery(event.target.value); setOffset(0) }} />
+            {/* 非受控：轮询重渲染时 React 不会把输入法预编辑文本写回旧值。 */}
+            <Input
+              className="w-full pl-8"
+              placeholder={t('dhtRadarSearchPlaceholder')}
+              defaultValue=""
+              onChange={(event) => {
+                // 中文输入法的预编辑 input 事件带 isComposing=true；此时提交会打断候选词。
+                if (composingRef.current || (event.nativeEvent as InputEvent).isComposing) return
+                setQuery(event.target.value)
+                setOffset(0)
+              }}
+              onCompositionStart={() => { composingRef.current = true }}
+              onCompositionEnd={(event) => {
+                composingRef.current = false
+                setQuery(event.currentTarget.value)
+                setOffset(0)
+              }}
+            />
           </div>
           <div className="w-[240px] max-w-full">
             <SegmentedTabs items={sortItems} value={sort} onValueChange={(value) => { setSort(value); setOffset(0) }} aria-label={t('dhtRadarSortRecent')} />
