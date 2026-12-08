@@ -294,7 +294,7 @@ export function RadarPage() {
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-[180px] flex-1">
             <Icon icon={Search} size="md" className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-text-tertiary" />
-            <Input className="w-full pl-8" placeholder={t('searchTasksPlaceholder')} value={query} onChange={(event) => { setQuery(event.target.value); setOffset(0) }} />
+            <Input className="w-full pl-8" placeholder={t('dhtRadarSearchPlaceholder')} value={query} onChange={(event) => { setQuery(event.target.value); setOffset(0) }} />
           </div>
           <div className="w-[240px] max-w-full">
             <SegmentedTabs items={sortItems} value={sort} onValueChange={(value) => { setSort(value); setOffset(0) }} aria-label={t('dhtRadarSortRecent')} />
@@ -325,7 +325,12 @@ export function RadarPage() {
               <Spinner /> {t('dhtRadarLoading')}
             </div>
           ) : items.length === 0 ? (
-            <EmptyState className="h-full" icon={Wifi} title={t('dhtRadarTitle')} description={t('dhtRadarEmpty')} />
+            <EmptyState
+              className="h-full"
+              icon={Wifi}
+              title={t('dhtRadarTitle')}
+              description={t(query.trim() !== '' || namedOnly ? 'dhtRadarNoMatch' : 'dhtRadarEmpty')}
+            />
           ) : (
             <div className="h-full overflow-auto">
               <table className="w-full text-left text-sm">

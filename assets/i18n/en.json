@@ -3972,6 +3972,8 @@
   "dhtRadarClearHint": "Click \"Confirm clear\" again to delete the saved resources",
   "dhtRadarCleared": "Saved history cleared",
   "dhtRadarOnlyNamed": "Named only",
+  "dhtRadarSearchPlaceholder": "Search name or info hash",
+  "dhtRadarNoMatch": "No torrents match this filter",
   "dhtRadarExport": "Export",
   "dhtRadarImport": "Import",
   "dhtRadarExported": "Exported {n} torrents",

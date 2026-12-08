@@ -63,6 +63,7 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
             crate::windows::dht_radar::DhtRadarView::new(
                 dht_radar_translator.clone(),
                 dht_radar_client.clone(),
+                window,
                 cx,
             )
         });

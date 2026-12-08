@@ -1,8 +1,10 @@
-//! 活动栏「DHT 种子雷达」页：展示引擎被动采集到的种子，支持排序、刷新、加入下载与复制磁力。
+//! 活动栏「DHT 种子雷达」页：展示引擎被动采集到的种子，支持搜索、排序、刷新、加入下载与复制磁力。
 //!
 //! 数据面是 `daemon.dht.radar.*`（见 `native/daemon/src/dht_radar_rpc.rs`）；采集本身跑在引擎线程里，
 //! 本页只做轮询与呈现——列表是纯内存查询，3 秒一次刷新对 daemon 无压力。
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,15 +13,21 @@ use fluxdown_protocol::{
     DhtRadarConfigDto, DhtRadarExportDto, DhtRadarImportDto, DhtRadarImportParams, DhtRadarItemDto,
     DhtRadarListDto, DhtRadarListParams, DhtRadarSetConfigParams, DhtRadarStatsDto, method,
 };
-use fluxdown_ui_components::{ButtonVariant, card, loading_button};
+use fluxdown_ui_components::{ButtonVariant, ControlExt as _, FluxIcon, card, loading_button};
 use fluxdown_ui_i18n::Translator;
 use fluxdown_ui_theme::active_theme;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
-use gpui_component::{h_flex, scroll::ScrollableElement as _, v_flex};
+use gpui_component::{
+    Icon, h_flex,
+    input::{Input, InputEvent, InputState},
+    scroll::ScrollableElement as _,
+    v_flex,
+};
 use serde_json::Value;
 
 use crate::agent_client::AgentClient;
@@ -29,6 +37,10 @@ use crate::app::Desktop;
 const PAGE_LIMIT: u32 = 200;
 /// 轮询间隔。
 const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
+/// 搜索框输入防抖：连续敲键只在停顿后提交一次查询。
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(200);
+/// 搜索框宽度。
+const SEARCH_WIDTH: f32 = 200.;
 /// 导出文件的建议名。
 const EXPORT_FILE_NAME: &str = "fluxdown-dht-radar.json";
 /// 导入文件的大小上限（与 daemon 侧一致）。
@@ -83,6 +95,12 @@ pub(crate) struct DhtRadarView {
     confirm_clear: bool,
     /// 只显示已解析出名字的条目。
     only_named: bool,
+    /// 搜索框实体：输入只改它，防抖后才写进 [`Self::query`]。
+    search: Entity<InputState>,
+    /// 已提交的搜索关键字（空串表示不过滤）。
+    query: String,
+    /// 防抖世代号：连续输入只让最后一次提交查询。
+    search_generation: Rc<Cell<u64>>,
 }
 
 impl DhtRadarView {
@@ -90,8 +108,13 @@ impl DhtRadarView {
     pub(crate) fn new(
         translator: Translator,
         client: Arc<AgentClient>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let placeholder = translator.text("dhtRadarSearchPlaceholder").to_owned();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        cx.subscribe_in(&search, window, Self::handle_search_changed)
+            .detach();
         let mut view = Self {
             translator,
             client,
@@ -107,6 +130,9 @@ impl DhtRadarView {
             request: 0,
             confirm_clear: false,
             only_named: false,
+            search,
+            query: String::new(),
+            search_generation: Rc::new(Cell::new(0)),
         };
         view.refresh(cx);
         view.start_polling(cx);
@@ -136,7 +162,7 @@ impl DhtRadarView {
         let token = self.request;
         let client = Arc::clone(&self.client);
         let params = DhtRadarListParams {
-            query: None,
+            query: (!self.query.is_empty()).then(|| self.query.clone()),
             sort: Some(self.sort.as_str().to_owned()),
             offset: 0,
             limit: PAGE_LIMIT,
@@ -197,6 +223,39 @@ impl DhtRadarView {
     fn toggle_only_named(&mut self, cx: &mut Context<Self>) {
         self.only_named = !self.only_named;
         self.refresh(cx);
+    }
+
+    /// 搜索框内容变化：防抖后提交关键字并重拉列表（3 秒轮询会沿用同一个关键字）。
+    fn handle_search_changed(
+        &mut self,
+        _input: &Entity<InputState>,
+        event: &InputEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(event, InputEvent::Change) {
+            return;
+        }
+        let generation = self.search_generation.get().wrapping_add(1);
+        self.search_generation.set(generation);
+        let marker = Rc::clone(&self.search_generation);
+        let input = self.search.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            if marker.get() != generation {
+                return;
+            }
+            // 视图已释放时丢弃结果。
+            drop(this.update(cx, |this, cx| {
+                let query = input.read(cx).value().trim().to_owned();
+                if query == this.query {
+                    return;
+                }
+                this.query = query;
+                this.refresh(cx);
+            }));
+        })
+        .detach();
     }
 
     fn set_sort(&mut self, sort: Sort, cx: &mut Context<Self>) {
@@ -691,48 +750,6 @@ impl DhtRadarView {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_saved(cx))),
             );
         }
-        for sort in Sort::ALL {
-            let selected = self.sort == sort;
-            bar = bar.child(
-                div()
-                    .id(("dht-radar-sort", sort as usize))
-                    .px(tokens.spacing.sm)
-                    .py(px(4.))
-                    .rounded(tokens.radius.sm)
-                    .cursor_pointer()
-                    .text_size(tokens.typography.sm.size)
-                    .when(selected, |chip| {
-                        chip.bg(tokens.colors.primary.opacity(0.14))
-                            .text_color(tokens.colors.primary)
-                    })
-                    .when(!selected, |chip| {
-                        chip.text_color(active_theme(cx).extended().colors.text_tertiary)
-                    })
-                    .child(self.t(sort.label_key()))
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.set_sort(sort, cx)),
-                    ),
-            );
-        }
-        let named_selected = self.only_named;
-        bar = bar.child(
-            div()
-                .id("dht-radar-only-named")
-                .px(tokens.spacing.sm)
-                .py(px(4.))
-                .rounded(tokens.radius.sm)
-                .cursor_pointer()
-                .text_size(tokens.typography.sm.size)
-                .when(named_selected, |chip| {
-                    chip.bg(tokens.colors.primary.opacity(0.14))
-                        .text_color(tokens.colors.primary)
-                })
-                .when(!named_selected, |chip| {
-                    chip.text_color(active_theme(cx).extended().colors.text_tertiary)
-                })
-                .child(self.t("dhtRadarOnlyNamed"))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_only_named(cx))),
-        );
         if let Some(notice) = self.notice.clone() {
             bar = bar.child(
                 div()
@@ -742,6 +759,61 @@ impl DhtRadarView {
             );
         }
         bar.into_any_element()
+    }
+
+    /// 过滤条：关键字搜索 + 排序 + 「仅有名字」。
+    ///
+    /// 搜索交给 daemon 侧过滤（名称子串或 infohash 子串），这里只负责输入防抖与重拉；
+    /// 3 秒轮询沿用同一个关键字，不会把用户刚敲的条件刷掉。
+    fn filter_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tokens = active_theme(cx).tokens().clone();
+        let mut bar = h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap(tokens.spacing.sm)
+            .child(self.search_box(cx));
+        for sort in Sort::ALL {
+            bar = bar.child(
+                filter_chip(
+                    ("dht-radar-sort", sort as usize),
+                    self.t(sort.label_key()),
+                    self.sort == sort,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_sort(sort, cx))),
+            );
+        }
+        bar.child(
+            filter_chip(
+                "dht-radar-only-named",
+                self.t("dhtRadarOnlyNamed"),
+                self.only_named,
+                cx,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_only_named(cx))),
+        )
+        .into_any_element()
+    }
+
+    fn search_box(&self, cx: &App) -> AnyElement {
+        let theme = active_theme(cx);
+        let extended = theme.extended();
+        div()
+            .flex_none()
+            .w(theme.text_extent(SEARCH_WIDTH))
+            .child(
+                Input::new(&self.search)
+                    .control(cx)
+                    .w_full()
+                    .cleanable(true)
+                    .prefix(
+                        Icon::new(FluxIcon::Search)
+                            .size(extended.icon.md)
+                            .text_color(extended.colors.text_tertiary),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn header_row(&self, cx: &App) -> Div {
@@ -883,8 +955,11 @@ impl DhtRadarView {
                 self.t("dhtRadarLoadFailed")
             } else if self.loading {
                 self.t("dhtRadarLoading")
-            } else {
+            } else if self.query.is_empty() && !self.only_named {
                 self.t("dhtRadarEmpty")
+            } else {
+                // 过滤条件把列表筛空了：提示「没有匹配」，而不是「还没采集到种子」。
+                self.t("dhtRadarNoMatch")
             };
             return v_flex()
                 .flex_1()
@@ -948,9 +1023,36 @@ impl Render for DhtRadarView {
                     )
                     .child(self.toolbar(cx)),
             )
+            .child(self.filter_bar(cx))
             .child(self.stats_line(cx))
             .child(self.body(cx))
     }
+}
+
+/// 可选中的过滤小胶囊（排序、仅有名字）。
+fn filter_chip(
+    id: impl Into<gpui::ElementId>,
+    label: SharedString,
+    selected: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let tokens = active_theme(cx).tokens();
+    let extended = active_theme(cx).extended().clone();
+    div()
+        .id(id)
+        .px(tokens.spacing.sm)
+        .py(px(4.))
+        .rounded(tokens.radius.sm)
+        .cursor_pointer()
+        .text_size(tokens.typography.sm.size)
+        .when(selected, |chip| {
+            chip.bg(tokens.colors.primary.opacity(0.14))
+                .text_color(tokens.colors.primary)
+        })
+        .when(!selected, |chip| {
+            chip.text_color(extended.colors.text_tertiary)
+        })
+        .child(label)
 }
 
 /// 由 `crate::app::Desktop` 取客户端，供主窗口装配活动栏路由。

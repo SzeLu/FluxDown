@@ -3972,6 +3972,8 @@
   "dhtRadarClearHint": "再点一次「确认清空」会删除已保存的历史资源",
   "dhtRadarCleared": "已清空历史存档",
   "dhtRadarOnlyNamed": "仅有名字",
+  "dhtRadarSearchPlaceholder": "搜索名称或 infohash",
+  "dhtRadarNoMatch": "没有符合当前筛选条件的种子",
   "dhtRadarExport": "导出",
   "dhtRadarImport": "导入",
   "dhtRadarExported": "已导出 {n} 条种子",
