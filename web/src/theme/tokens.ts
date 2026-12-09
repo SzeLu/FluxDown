@@ -1,9 +1,9 @@
 // GPUI 主题 token → CSS 自定义属性。
 //
-// 解析完全复用网站端 GPUI 主题实现（`@gpui-theme`：registry.json + resolve.ts，与 Rust
+// 解析完全复用共享 GPUI 主题实现（`shared/gpui-theme`：registry.json + resolve.ts，与 Rust
 // `crates/theme` 同算法），本文件只负责：
 //   1. 运行时强调色覆盖（Rust `apply_accent` + 亮色主色对比度调整）——以「钉住字面量」方式
-//      写进文档，等价于覆盖 extends 基底，且无需改动网站解析器；
+//      写进文档，等价于覆盖 extends 基底，且无需改动共享解析器；
 //   2. ui_scale 缩放（`scales` token）；
 //   3. 序列化为 `--fx-*` 变量。
 

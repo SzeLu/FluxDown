@@ -1,7 +1,7 @@
 //! 生成主题注册表镜像与 fixture 期望值：
 //!
-//! - `website-v2/src/lib/gpui-theme/registry.json`
-//! - `website-v2/public/schemas/gpui-theme.v2.json`
+//! - `shared/gpui-theme/registry.json`
+//! - `shared/gpui-theme/gpui-theme.v2.json`
 //! - `crates/theme/tests/fixtures/<name>.resolved.json`（每个 `<name>.json`）
 //!
 //! 运行：`cargo run -p fluxdown_ui_theme --example gen_theme_registry`。
@@ -16,11 +16,11 @@ fn main() -> io::Result<()> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root = manifest.join("../..");
     write(
-        &root.join("website-v2/src/lib/gpui-theme/registry.json"),
+        &root.join("shared/gpui-theme/registry.json"),
         &to_pretty_json(&registry_json()),
     )?;
     write(
-        &root.join("website-v2/public/schemas/gpui-theme.v2.json"),
+        &root.join("shared/gpui-theme/gpui-theme.v2.json"),
         &to_pretty_json(&json_schema()),
     )?;
     for source in fixture_sources(&manifest.join("tests/fixtures"))? {

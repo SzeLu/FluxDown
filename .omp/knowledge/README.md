@@ -129,7 +129,7 @@ FluxDown/
 │   ├── cli/            `fluxdown_cli`：二进制 `fluxdown`——见 `hosts-and-api.md`「宿主与客户端 crate」
 │   └── nmh/            Native Messaging Host 中继二进制
 ├── web/                Web SPA（React 19 + TanStack + Tailwind v4，bun）——见 `clients.md`「Web SPA」
-├── website-v2/         官网（Astro SSR + 内容集文档系统，根路径部署）——见 `clients.md`「官网」
+├── shared/             共享 TS 主题实现 `gpui-theme`（registry + 解析 / 导出，Web 直读，镜像 `crates/theme`）——见 `clients.md`「主题」
 ├── fluxDown/           WXT 浏览器扩展（Chrome/Firefox MV3）——见 `clients.md`「浏览器扩展与用户脚本」
 ├── userscript/         Tampermonkey 用户脚本（扩展替代）——见 `clients.md`「浏览器扩展与用户脚本」
 ├── examples/plugins/   插件示例（.fxplug 源）

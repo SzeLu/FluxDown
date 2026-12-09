@@ -54,17 +54,12 @@ fn assert_committed(path: &Path, generated: &str) {
 #[test]
 fn committed_registry_and_schema_match_generated() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    // website-v2/ 被仓库 .gitignore 排除，只在本机存在；不存在时无镜像可比较。
-    if !root.join("website-v2/package.json").is_file() {
-        eprintln!("website-v2 不存在，跳过 registry / schema 漂移检查");
-        return;
-    }
     assert_committed(
-        &root.join("website-v2/src/lib/gpui-theme/registry.json"),
+        &root.join("shared/gpui-theme/registry.json"),
         &to_pretty_json(&registry_json()),
     );
     assert_committed(
-        &root.join("website-v2/public/schemas/gpui-theme.v2.json"),
+        &root.join("shared/gpui-theme/gpui-theme.v2.json"),
         &to_pretty_json(&json_schema()),
     );
 }

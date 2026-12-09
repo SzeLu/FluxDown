@@ -62,4 +62,4 @@ bun run build
 
 The plugin index vendors `dist/manifest.mjs` from the **published** npm package (its `sync-validator` workflow picks up each release), so a rule change reaches the index by releasing the SDK (`plugin-sdk-v*` tag).
 
-`src/types/view.d.ts` is generated from `native/protocol/src/plugin_view_schema.json`, `src/types/theme.d.ts` from `website-v2/src/lib/gpui-theme/registry.json`, and `types/desktop.d.ts` by the `gen_plugin_typings` example in `crates/plugin_ui`. The manifest tests read `native/engine/src/plugin/fixtures/manifest_cases.json`, the same file the Rust tests use.
+`src/types/view.d.ts` is generated from `native/protocol/src/plugin_view_schema.json`, `src/types/theme.d.ts` from `shared/gpui-theme/registry.json`, and `types/desktop.d.ts` by the `gen_plugin_typings` example in `crates/plugin_ui`. The manifest tests read `native/engine/src/plugin/fixtures/manifest_cases.json`, the same file the Rust tests use.

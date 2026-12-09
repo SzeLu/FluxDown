@@ -48,7 +48,7 @@ fn contrast_ratio(a: f32, b: f32) -> f32 {
 
 /// 注册表 `contrast` 表达式：保持色相 / 饱和度 / alpha，沿亮度远离 `against`（背景亮于
 /// [`CONTRAST_PIVOT`] 则压暗，否则提亮），直到对比度 ≥ `min` 或亮度到头；已达标原样返回。
-/// 网站端 `withMinContrast`（`website-v2/src/lib/gpui-theme/value.ts`）逐步 f32 镜像本函数。
+/// 网站端 `withMinContrast`（`shared/gpui-theme/value.ts`）逐步 f32 镜像本函数。
 pub(crate) fn with_min_contrast(color: Hsla, against: Hsla, min: f32) -> Hsla {
     let background = relative_luminance(against);
     let darken = background > CONTRAST_PIVOT;

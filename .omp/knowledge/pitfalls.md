@@ -237,6 +237,8 @@
 
 - **gpui-kit 0.12 的延后系统字体探测会覆盖 `gpui_base::Theme`，主题守护不能靠重装恢复**：`Theme::edit` 现在在 `cx.defer` 里解析 `.SystemUIFont`，成功后调 `sync_base`。FluxDown 的 `install` 恰好在 `ComponentTheme::sync_base` 之后把完整 token 写回 gpui-base（组件侧 `background` 取内容面 `surface`），这个延后回调又把投影盖回去；`background` 与 FluxDown token 永不相同，`plugin_ui` 的主题守护误判为脚本 `set_theme`，`defer(reinstall_current)` → `Theme::change` → 再排延后探测 → 死循环。表现：启动占满 UI 线程、每秒数千条 `UI font ".SystemUIFont" resolves to "Ubuntu"`、主窗口永不创建（0.6.10 / gpui-kit 0.12；0.6.9 同步解析无此问题）。守护改为 `defer(restore_projection)` 直接写回 token，不再重装 → `crates/plugin_ui/src/lib.rs::restore_theme_if_overridden`、`crates/theme/src/manager.rs::{write_base_projection,restore_projection}`，回归 `restore_projection_repairs_gpui_base_without_reinstalling`。
 
+- **X11 下 GPUI 输入法只走 XIM，启动前必须补齐系统没提供的 `XMODIFIERS` 与 XIM 服务器**：`zed-xim` 先从 `XMODIFIERS=@im=<名>` 取输入法名，再到根窗口 `XIM_SERVERS` 找同名服务器；两者缺一都无法组词中文。发行版常只把 IBus 配给 GTK/Qt（用户机器上 `ibus-daemon --daemonize`、无 `-x`、`XMODIFIERS` 为空、`XIM_SERVERS` 原子不存在），此时雷达搜索框等所有输入框都打不进中文。桌面入口在 `logging::init` 与建窗前识别 IBus / Fcitx（未知不猜），IBus 无服务器时拉起发行版自带的 `ibus-x11`（注册 `XIM_SERVERS`、随 ibus-daemon 退出，独立进程组），再用 `CommandExt::exec` 带 `XMODIFIERS` 原地换镜像（Edition 2024 下 `set_var` 是 unsafe，`crates/*` 禁用；`exec` 保持 PID，AppImage / 启动器跟踪与单实例锁不受影响）。Wayland 走 text-input 协议，不碰 XIM → `crates/app/src/linux_ime.rs::ensure_x11_input_method`、入口 `crates/app/src/main.rs`。
+
 ## Web SPA
 
 - **新建下载等处生成 UUID 不得用 `crypto.randomUUID()`，一律 `randomUuid()`**：浏览器只在安全上下文（HTTPS / localhost）暴露它，NAS / Docker 经 `http://<局域网 IP>:17800` 访问时缺失，调用即抛错；`getRandomValues` 无此限制 → `web/src/lib/uuid.ts::randomUuid`（使用方 `web/src/pages/downloads/dialogs/importRunner.ts`）。
@@ -245,7 +247,7 @@
 - **可在请求期间关闭的面板须按打开实例处理异步关闭**：任务 ID 相同也可能是新的表单。Web「添加 HTTP 源」每次打开分配会话 ID，用作 React key，关闭只清除匹配会话；迟到的成功回包不能清掉新面板或草稿 → `web/src/pages/downloads/dialogs/{store.ts,DownloadDialogsHost.tsx,TaskEditDialogs.tsx}`；回归 `web/src/pages/downloads/dialogs/store.test.ts`。
 - **Web 测试从 Rust 目录取共享夹具时，只能在测试运行时读取**：`tsc -b` 会检查 `src` 内测试，但 `docker/server.Dockerfile` 的 Web 阶段没有 `crates/` 或 `native/`，静态 JSON import 会报 `TS2307`。用 `Bun.file(new URL(relativePath, import.meta.url)).json()`，保留同一份夹具，且 CI 路径检查能识别引用 → `web/src/pages/downloads/model/groupRows.test.ts`（#1190）。
 
-- **搜索框的中文输入法组词不能被「受控值 / 防抖查询」打断**：Linux 上输入法预编辑会连续触发 `input`，受控输入每次写 state 后重渲染（轮询列表也会重渲染）会把预编辑文本写回旧值，候选窗口直接失效；Web 搜索框改为非受控输入（`defaultValue` + ref 记录 composition，`compositionend` 才提交 query），GPUI 搜索框在防抖任务里用 `InputState::is_composing()` 等到候选确认才读值查询 → `web/src/pages/radar/RadarPage.tsx`、`crates/app/src/windows/dht_radar.rs::handle_search_changed`。
+- **搜索框的中文输入法组词不能被「受控值 / 防抖查询」打断**：Linux 上输入法预编辑会连续触发 `input`，受控输入每次写 state 后重渲染（轮询列表也会重渲染）会把预编辑文本写回旧值，候选窗口直接失效；Web 搜索框改为非受控输入（`defaultValue` + ref 记录 composition，`compositionend` 才提交 query），GPUI 搜索框在防抖任务里用 `InputState::is_composing()` 等到候选确认才读值查询 → `web/src/pages/radar/RadarPage.tsx`、`crates/app/src/windows/dht_radar.rs::handle_search_changed`。注意这只能避免「已工作的输入法」被打断：X11 下 GPUI 只走 XIM，系统若只给 GTK / Qt 配了 IBus（`im-config` 以 `ibus-daemon --daemonize` 启动、不带 `-x`），既没有 `XMODIFIERS` 也没有 `XIM_SERVERS`，任何 GPUI 输入框都收不到组词事件（拼音根本不进框），与搜索框防抖无关。
 
 ## 浏览器扩展
 

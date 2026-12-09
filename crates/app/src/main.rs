@@ -20,6 +20,8 @@ mod instance_ipc;
 mod launch;
 mod legacy_themes;
 mod lifecycle;
+#[cfg(target_os = "linux")]
+mod linux_ime;
 mod logging;
 mod menus;
 mod plugin_contributions;
@@ -59,6 +61,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    // 中文输入：X11 下 GPUI 只走 XIM，补齐系统没有提供的 XMODIFIERS / XIM 服务器（必要时原地换镜像）。
+    #[cfg(target_os = "linux")]
+    linux_ime::ensure_x11_input_method();
     logging::init();
     let result = app::run();
     logging::finish(

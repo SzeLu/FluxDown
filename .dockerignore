@@ -16,6 +16,6 @@ scripts/*
 !assets/logo
 !assets/icon-packs
 !assets/flags
-!website-v2/src/lib/gpui-theme
+!shared/gpui-theme
 web/node_modules
 web/dist

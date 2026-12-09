@@ -25,7 +25,7 @@ COPY web/ ./
 COPY assets/i18n/ /src/assets/i18n/
 COPY assets/icon-packs/ /src/assets/icon-packs/
 COPY assets/flags/ /src/assets/flags/
-COPY website-v2/src/lib/gpui-theme/ /src/website-v2/src/lib/gpui-theme/
+COPY shared/gpui-theme/ /src/shared/gpui-theme/
 RUN bun run build
 
 # ── Stage 2a: Rust 源码与工具链（server 构建与 server-check 共用，COPY 清单只此一份）──

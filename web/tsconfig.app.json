@@ -8,7 +8,7 @@
     "resolveJsonModule": true,
     "paths": {
       "@i18n-assets/*": ["../assets/i18n/*"],
-      "@gpui-theme/*": ["../website-v2/src/lib/gpui-theme/*"],
+      "@gpui-theme/*": ["../shared/gpui-theme/*"],
       "@icon-packs/*": ["../assets/icon-packs/*"],
       "@flags/*": ["../assets/flags/*"]
     },

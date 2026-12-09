@@ -5,7 +5,7 @@
 //   1. 默认打开即是新设计，深浅两套齐备（对应 design/浅色模式.jpeg、深色模式主窗口和下载窗口.jpeg）；
 //   2. 用户主动切换到 midnight-blue / nord / graphite 等其他内置主题时原样保留 —— 不破坏主题切换功能；
 //   3. 强调色（primary / accent / ring）由 appearance 系统继续控制 —— 不破坏强调色切换功能；
-//   4. 不修改共享的 @gpui-theme registry（GPUI 桌面端、官网主题编辑器不受影响）。
+//   4. 不修改共享的 @gpui-theme registry（GPUI 桌面端不受影响）。
 //
 // 配色取自 design/配色标准.jpeg：
 //   Apple Green #60CD38 / Bleu De France #2D96F6 / Lightning Yellow #FFC225 /

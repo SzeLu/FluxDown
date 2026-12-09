@@ -1,10 +1,10 @@
 ---
-description: 主题 token 注册表、文件图标包与 chrome 布局模型改动须同步官网 / Web 镜像与共享夹具
+description: 主题 token 注册表、文件图标包与 chrome 布局模型改动须同步共享主题 / Web 镜像与共享夹具
 condition: '[\s\S]'
 scope: "tool:edit, tool:write"
 globs:
   - '**/crates/theme/src/**'
-  - '**/website-v2/src/lib/gpui-theme/**'
+  - '**/shared/gpui-theme/**'
   - '**/crates/icon_pack/**'
   - '**/assets/icon-packs/**'
   - '**/web/src/lib/icon-pack/**'
@@ -19,7 +19,7 @@ interruptMode: never
 
 ## `crates/theme` 的 token 注册表 / 解析 / 迁移 / 导出（`registry.rs`、`resolve.rs`、`migrate.rs`、`document.rs`、`flutter.rs`）
 
-→ 重跑 `cargo run -p fluxdown_ui_theme --example gen_theme_registry` → `website-v2/src/lib/gpui-theme/registry.json` + `website-v2/public/schemas/gpui-theme.v2.json` + fixtures `*.resolved.json`；`website-v2/src/lib/gpui-theme/*.ts` 逐项对齐并过 `cd website-v2 && bun test tests`。token **只加不改**，改名只走声明式 rename 迁移，已发布 fixtures 永不删除
+→ 重跑 `cargo run -p fluxdown_ui_theme --example gen_theme_registry` → `shared/gpui-theme/registry.json` + `shared/gpui-theme/gpui-theme.v2.json` + fixtures `*.resolved.json`；`shared/gpui-theme/*.ts` 逐项对齐并过 `bun test shared/gpui-theme`。token **只加不改**，改名只走声明式 rename 迁移，已发布 fixtures 永不删除
 
 ## `crates/icon_pack`（`pack.rs` 解析 / `svg_is_safe` / 匹配，`registry.rs` 回退链）、`assets/icon-packs/*`（内置包由 `bun scripts/gen_icon_packs.ts` 生成，勿手改；`kinds.json` 扩展名 → 大类）
 
