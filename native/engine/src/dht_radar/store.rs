@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::sync::{Mutex, MutexGuard};
 
 use super::classify::{self, Kind, Language, NameTags};
+use super::media::MediaInfo;
 
 /// infohash。
 pub type InfoHash = [u8; 20];
@@ -54,8 +55,10 @@ pub struct TorrentEntry {
     pub metadata: MetadataState,
     /// 从名字离线识别出的语言 / 类型 / 季集等标签。
     pub tags: NameTags,
-    /// 在线翻译得到的中文标题（未开启翻译或还没翻时为 `None`）。
+    /// 在线翻译 / 影视刮削得到的中文标题（没刮削过时为 `None`）。
     pub title_zh: Option<String>,
+    /// 影视刮削结果（没刮削过时为 `None`）。
+    pub media: Option<MediaInfo>,
 }
 
 impl TorrentEntry {
@@ -232,6 +235,7 @@ impl Store {
                         metadata: MetadataState::Pending,
                         tags: NameTags::default(),
                         title_zh: None,
+                        media: None,
                     },
                     peers: peers.clone(),
                     attempts: 0,
@@ -315,6 +319,7 @@ impl Store {
                     .map(classify::classify)
                     .unwrap_or_default();
                 stored.entry.title_zh = None;
+                stored.entry.media = None;
                 stored.translate_attempts = 0;
                 stored.translate_after = 0;
             }
@@ -381,6 +386,14 @@ impl Store {
             .collect()
     }
 
+    /// 按 infohash 取一条聚合结果（手工翻译等单点操作用）。
+    pub fn get(&self, infohash: InfoHash) -> Option<TorrentEntry> {
+        lock(&self.inner)
+            .torrents
+            .get(&infohash)
+            .map(|stored| stored.entry.clone())
+    }
+
     /// 取一批待在线翻译的 `(infohash, 原名)`：已有名字、不是中文、还没有译文、不在冷却中。
     ///
     /// 最近观测到的优先，但刚试过一轮的排到队尾（按上次尝试时间升序），
@@ -434,7 +447,18 @@ impl Store {
         true
     }
 
-    /// 写入译文并排队落库（重启后仍然有效，不必重新花钱翻一遍）。
+    /// 写入影视刮削结果并排队落库（重启后仍然有效，不必重新刮削一遍）。
+    pub fn set_media(&self, infohash: InfoHash, media: MediaInfo, now: i64) {
+        let mut inner = lock(&self.inner);
+        if let Some(stored) = inner.torrents.get_mut(&infohash) {
+            stored.entry.title_zh = Some(media.title_zh.clone());
+            stored.entry.media = Some(media);
+            stored.persisted_at = now;
+            inner.pending_persist.insert(infohash);
+        }
+    }
+
+    /// 写入译文并排队落库（历史调用方保留；刮削请用 [`Self::set_media`]）。
     pub fn set_translation(&self, infohash: InfoHash, title: String, now: i64) {
         let mut inner = lock(&self.inner);
         if let Some(stored) = inner.torrents.get_mut(&infohash) {
@@ -512,6 +536,10 @@ impl Store {
                             .title_zh
                             .as_deref()
                             .is_some_and(|title| title.to_lowercase().contains(text))
+                        || stored.entry.media.as_ref().is_some_and(|media| {
+                            media.original_title.to_lowercase().contains(text)
+                                || media.overview.to_lowercase().contains(text)
+                        })
                         || hex(&stored.entry.infohash).contains(text)
                 }
             })
@@ -613,7 +641,10 @@ impl Store {
                     stored.entry.metadata = MetadataState::Ready;
                     stored.entry.tags = classify::classify(&row.name);
                 }
-                stored.entry.title_zh = stored.entry.title_zh.take().or(row.title_zh);
+                stored.entry.title_zh = stored.entry.title_zh.take().or(row.title_zh.clone());
+                if stored.entry.media.is_none() {
+                    stored.entry.media = row.media_json.as_deref().and_then(MediaInfo::from_json);
+                }
                 continue;
             }
             inner.torrents.insert(
@@ -629,7 +660,8 @@ impl Store {
                         last_seen: row.last_seen,
                         metadata: MetadataState::Ready,
                         tags: classify::classify(&row.name),
-                        title_zh: row.title_zh,
+                        title_zh: row.title_zh.clone(),
+                        media: row.media_json.as_deref().and_then(MediaInfo::from_json),
                     },
                     // 载入的条目没有 peer 地址（库里不存），也就不会重抓元数据。
                     peers: Vec::new(),
@@ -673,6 +705,9 @@ impl Store {
                 if entry.title_zh.is_none() {
                     entry.title_zh = row.title_zh.clone();
                 }
+                if entry.media.is_none() {
+                    entry.media = row.media_json.as_deref().and_then(MediaInfo::from_json);
+                }
                 entry.peers = entry.peers.max(row.peers);
                 if row.first_seen > 0 {
                     entry.first_seen = if entry.first_seen <= 0 {
@@ -697,7 +732,8 @@ impl Store {
                         last_seen: row.last_seen,
                         metadata: MetadataState::Ready,
                         tags: classify::classify(&row.name),
-                        title_zh: row.title_zh,
+                        title_zh: row.title_zh.clone(),
+                        media: row.media_json.as_deref().and_then(MediaInfo::from_json),
                     },
                     // 导入的条目没有 peer 地址（导出文件不带），不会重抓元数据。
                     peers: Vec::new(),
@@ -758,6 +794,22 @@ impl Store {
                 first_seen: stored.entry.first_seen,
                 last_seen: stored.entry.last_seen,
                 title_zh: stored.entry.title_zh.clone(),
+                media_json: stored
+                    .entry
+                    .media
+                    .as_ref()
+                    .and_then(MediaInfo::to_json)
+                    .or_else(|| {
+                        stored
+                            .entry
+                            .title_zh
+                            .as_ref()
+                            .map(|title| MediaInfo {
+                                title_zh: title.clone(),
+                                ..Default::default()
+                            })
+                            .and_then(|info| info.to_json())
+                    }),
             });
         }
         rows
@@ -799,8 +851,10 @@ pub struct SavedTorrent {
     pub first_seen: i64,
     /// 最近观测时间（Unix 秒）。
     pub last_seen: i64,
-    /// 在线翻译得到的中文标题（没翻过就是 `None`）。
+    /// 中文标题（在线翻译或影视刮削产物，没处理过就是 `None`）。
     pub title_zh: Option<String>,
+    /// 影视刮削结果 JSON（没刮削过就是 `None`）。
+    pub media_json: Option<String>,
 }
 
 /// 元数据摘要（`info` 字典里展示需要的字段）。
@@ -1036,6 +1090,7 @@ mod tests {
             first_seen: 100,
             last_seen: 900,
             title_zh: None,
+            media_json: None,
         }]);
         assert_eq!(loaded, 1);
         let (page, _) = store.query(None, Sort::Recent, 0, 10);
@@ -1061,6 +1116,7 @@ mod tests {
             first_seen: 100,
             last_seen: 200,
             title_zh: None,
+            media_json: None,
         }]);
         assert_eq!(loaded, 0);
         let (page, _) = store.query(None, Sort::Recent, 0, 10);
@@ -1084,6 +1140,7 @@ mod tests {
                 first_seen: 100,
                 last_seen: 300,
                 title_zh: None,
+                media_json: None,
             },
             SavedTorrent {
                 infohash: hash(2),
@@ -1094,6 +1151,7 @@ mod tests {
                 first_seen: 50,
                 last_seen: 60,
                 title_zh: None,
+                media_json: None,
             },
         ]);
         assert_eq!(added, 1, "已存在的条目只合并，不重复添加");
@@ -1124,6 +1182,7 @@ mod tests {
                 first_seen: 50,
                 last_seen: 60,
                 title_zh: None,
+                media_json: None,
             }]),
             0
         );
@@ -1251,6 +1310,7 @@ mod tests {
             metadata: MetadataState::Pending,
             tags: NameTags::default(),
             title_zh: None,
+            media: None,
         };
         assert_eq!(
             entry.magnet(),

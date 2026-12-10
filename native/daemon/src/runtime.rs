@@ -383,31 +383,25 @@ pub async fn run_with(
         cancel.clone(),
     );
 
-    // 雷达的在线翻译（默认关闭）：把非中文种子名换成中文标题。设置来自配置表，
-    // 任务与雷达共用同一个聚合仓库，翻译结果直接进列表。
-    let dht_translate = crate::dht_radar_translate::TranslateSettings::new(
-        crate::dht_radar_translate::TranslateConfig {
-            enabled: config_enabled(&all_config, "dht_radar_translate_enabled", false),
-            base_url: all_config
-                .get("dht_radar_translate_base_url")
+    // 雷达的影视刮削：只在用户点单条资源的「刮削」按钮时发请求。设置来自配置表，
+    // HTTP client 与下载共用进程级 TLS / 代理配置；没配数据源也不影响雷达本身。
+    let scrape_client =
+        match crate::dht_radar_scrape::build_client(&ProxyConfig::from_config_map(&all_config)) {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::warn!(%error, "dht radar scrape client init failed");
+                reqwest::Client::new()
+            }
+        };
+    let dht_scrape = crate::dht_radar_scrape::ScrapeSettings::new(
+        crate::dht_radar_scrape::ScrapeConfig {
+            tmdb_api_key: all_config
+                .get("dht_radar_tmdb_api_key")
                 .cloned()
                 .unwrap_or_default(),
-            model: all_config
-                .get("dht_radar_translate_model")
-                .cloned()
-                .unwrap_or_default(),
-            api_key: all_config
-                .get("dht_radar_translate_api_key")
-                .cloned()
-                .unwrap_or_default(),
+            douban_fallback: config_enabled(&all_config, "dht_radar_douban_fallback", false),
         },
-    );
-    crate::dht_radar_translate::spawn(
-        Arc::clone(&dht_translate),
-        Arc::clone(&dht_radar),
-        service_db.clone(),
-        ProxyConfig::from_config_map(&all_config),
-        cancel.clone(),
+        scrape_client,
     );
 
     let token =
@@ -427,7 +421,7 @@ pub async fn run_with(
     )
     .with_demo_url(process_config.demo_url.clone())
     .with_dht_radar(dht_radar)
-    .with_dht_translate(dht_translate);
+    .with_dht_scrape(dht_scrape);
     #[cfg(feature = "bt")]
     let service = service.with_bt_guard(service_bt_guard);
     let service = Arc::new(service);

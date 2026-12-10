@@ -5,7 +5,7 @@
 //
 // stats / list 非快照字段，本页自行轮询（页面挂载且有连接时），与详情页一致。
 
-import { Copy, Download, FileDown, FileUp, RefreshCw, Search, Trash2, Wifi } from 'lucide-react'
+import { Clapperboard, Copy, Download, FileDown, FileUp, RefreshCw, Search, Trash2, Wifi } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, ReactNode } from 'react'
 import { useT } from '../../i18n'
@@ -27,7 +27,7 @@ const EMPTY_STATS: DhtRadarStatsDto = {
 }
 const EMPTY_CONFIG: DhtRadarConfigDto = {
   enabled: false, port: 0, capacity: 0, metadata: false, nodes: 0, archiveThreshold: 0,
-  translateEnabled: false, translateBaseUrl: '', translateModel: '', translateKeySet: false,
+  tmdbKeySet: false, doubanFallback: false,
 }
 const PAGE_SIZE = 100
 const POLL_MS = 4000
@@ -117,8 +117,10 @@ export function RadarPage() {
   const [namedOnly, setNamedOnly] = useState(false)
   const [language, setLanguage] = useState<string>(ALL)
   const [kind, setKind] = useState<string>(ALL)
-  // 写-only：Key 不回显，输入框只承载用户这一次要提交的值。
-  const [translateKey, setTranslateKey] = useState('')
+  // 写-only：TMDB Key 不回显，输入框只承载用户这一次要提交的值。
+  const [tmdbKey, setTmdbKey] = useState('')
+  // 手动刮削：一次只处理一条，避免误触重复请求。
+  const [scraping, setScraping] = useState<string | null>(null)
   const [offset, setOffset] = useState(0)
   const [busy, setBusy] = useState(false)
   const [clearArmed, setClearArmed] = useState(false)
@@ -193,23 +195,21 @@ export function RadarPage() {
       const patch: DhtRadarSetConfigParams = {
         port: draft.port, capacity: draft.capacity, metadata: draft.metadata,
         nodes: draft.nodes, archiveThreshold: draft.archiveThreshold,
-        translateEnabled: draft.translateEnabled,
-        translateBaseUrl: draft.translateBaseUrl,
-        translateModel: draft.translateModel,
+        doubanFallback: draft.doubanFallback,
       }
       // 输入框留空 = 不改动已保存的 Key（清除要显式点「清除」）。
-      if (translateKey.trim() !== '') patch.translateApiKey = translateKey.trim()
+      if (tmdbKey.trim() !== '') patch.tmdbApiKey = tmdbKey.trim()
       const next = await rpc.daemon.dhtRadar.setConfig(patch)
-      setConfig(next); setDraft(next); setTranslateKey(''); setShowConfig(false)
+      setConfig(next); setDraft(next); setTmdbKey(''); setShowConfig(false)
       toast.success(t('queueSaveAction'))
       await refresh()
     } catch (error) { toastActionError(error) }
   })
 
-  const clearTranslateKey = () => void runBusy(async () => {
+  const clearTmdbKey = () => void runBusy(async () => {
     try {
-      const next = await rpc.daemon.dhtRadar.setConfig({ translateApiKey: '' })
-      setConfig(next); setDraft(next); setTranslateKey('')
+      const next = await rpc.daemon.dhtRadar.setConfig({ tmdbApiKey: '' })
+      setConfig(next); setDraft(next); setTmdbKey('')
       toast.success(t('queueSaveAction'))
     } catch (error) { toastActionError(error) }
   })
@@ -270,6 +270,19 @@ export function RadarPage() {
   const download = (item: DhtRadarItemDto) => {
     openNewDownload({ urls: [item.magnet] })
     toast.success(t('dhtRadarDownloadStarted'))
+  }
+
+  const scrapeOne = (item: DhtRadarItemDto) => {
+    if (!item.name || item.media || scraping) return
+    setScraping(item.infoHash)
+    void rpc.daemon.dhtRadar
+      .scrape({ infoHash: item.infoHash })
+      .then(async () => {
+        toast.success(t('dhtRadarScraped'))
+        await refresh()
+      })
+      .catch(toastActionError)
+      .finally(() => { if (mounted.current) setScraping(null) })
   }
 
   const now = Math.floor(Date.now() / 1000)
@@ -357,30 +370,25 @@ export function RadarPage() {
                 <Switch checked={draft.metadata} onCheckedChange={(value) => setDraft((prev) => ({ ...prev, metadata: value }))} />
               </ConfigRow>
               <div className="sm:col-span-2 mt-1 border-t border-hairline pt-2">
-                <ConfigRow label={t('dhtRadarTranslate')}>
-                  <Switch checked={draft.translateEnabled} onCheckedChange={(value) => setDraft((prev) => ({ ...prev, translateEnabled: value }))} />
-                </ConfigRow>
-                <p className="px-1 pb-2 text-caption text-text-tertiary">{t('dhtRadarTranslateHint')}</p>
+                <div className="px-1 pb-1 text-sm font-medium">{t('dhtRadarScrape')}</div>
+                <p className="px-1 pb-2 text-caption text-text-tertiary">{t('dhtRadarScrapeHint')}</p>
                 <div className="grid gap-2 sm:grid-cols-2">
-                  <ConfigRow label={t('dhtRadarTranslateBaseUrl')}>
-                    <Input className="w-56" value={draft.translateBaseUrl} placeholder="https://api.openai.com/v1" onChange={(e) => setDraft((prev) => ({ ...prev, translateBaseUrl: e.target.value }))} />
-                  </ConfigRow>
-                  <ConfigRow label={t('dhtRadarTranslateModel')}>
-                    <Input className="w-40" value={draft.translateModel} placeholder="gpt-4o-mini" onChange={(e) => setDraft((prev) => ({ ...prev, translateModel: e.target.value }))} />
-                  </ConfigRow>
-                  <ConfigRow label={t('dhtRadarTranslateApiKey')}>
+                  <ConfigRow label={t('dhtRadarTmdbApiKey')}>
                     <Input
                       className="w-56"
                       type="password"
                       autoComplete="off"
-                      value={translateKey}
-                      placeholder={draft.translateKeySet ? t('dhtRadarTranslateKeySet') : t('dhtRadarTranslateKeyPlaceholder')}
-                      onChange={(e) => setTranslateKey(e.target.value)}
+                      value={tmdbKey}
+                      placeholder={draft.tmdbKeySet ? t('dhtRadarTmdbKeySet') : t('dhtRadarTmdbKeyPlaceholder')}
+                      onChange={(e) => setTmdbKey(e.target.value)}
                     />
                   </ConfigRow>
-                  {draft.translateKeySet ? (
-                    <div className="flex items-center justify-end">
-                      <Button variant="ghost" disabled={busy} onClick={clearTranslateKey}>{t('dhtRadarTranslateKeyClear')}</Button>
+                  <ConfigRow label={t('dhtRadarDoubanFallback')}>
+                    <Switch checked={draft.doubanFallback} onCheckedChange={(value) => setDraft((prev) => ({ ...prev, doubanFallback: value }))} />
+                  </ConfigRow>
+                  {draft.tmdbKeySet ? (
+                    <div className="flex items-center justify-end sm:col-span-2">
+                      <Button variant="ghost" disabled={busy} onClick={clearTmdbKey}>{t('dhtRadarTmdbKeyClear')}</Button>
                     </div>
                   ) : null}
                 </div>
@@ -491,11 +499,23 @@ export function RadarPage() {
                             <Badge key={chip.key} tone={chip.tone} className="shrink-0">{chip.text}</Badge>
                           ))}
                         </div>
-                        <div className="mt-0.5 flex min-w-0 items-center gap-2 text-caption text-text-tertiary">
-                          {item.titleZh && item.name ? (
-                            <span className="min-w-0 truncate" title={item.name}>{item.name}</span>
+                        <div className="mt-0.5 flex min-w-0 flex-col gap-0.5 text-caption text-text-tertiary">
+                          <div className="flex min-w-0 items-center gap-2">
+                            {item.titleZh && item.name ? (
+                              <span className="min-w-0 truncate" title={item.name}>{item.name}</span>
+                            ) : null}
+                            {item.media?.year ? <span className="shrink-0 tabular">{item.media.year}</span> : null}
+                            {item.media?.mediaType ? (
+                              <Badge tone="accent" className="shrink-0">{t(`dhtRadarMedia${capitalize(item.media.mediaType)}`)}</Badge>
+                            ) : null}
+                            {item.media?.source ? (
+                              <span className="shrink-0">{t(`dhtRadarSource${capitalize(item.media.source)}`)}</span>
+                            ) : null}
+                          </div>
+                          {item.media?.overview ? (
+                            <span className="line-clamp-2 min-w-0" title={item.media.overview}>{item.media.overview}</span>
                           ) : null}
-                          <span className="shrink-0 truncate font-mono" title={item.infoHash}>{item.infoHash.slice(0, 16)}…</span>
+                          <span className="truncate font-mono" title={item.infoHash}>{item.infoHash.slice(0, 16)}…</span>
                         </div>
                       </td>
                       <td className="tabular whitespace-nowrap px-3 py-2 text-right text-muted-foreground">{item.totalSize ? formatBytes(item.totalSize) : '—'}</td>
@@ -510,6 +530,19 @@ export function RadarPage() {
                           <Tooltip content={t('dhtRadarCopy')}>
                             <Button variant="ghost" iconOnly icon={Copy} aria-label={t('dhtRadarCopy')} onClick={() => copyMagnet(item)} />
                           </Tooltip>
+                          {item.name && !item.media ? (
+                            <Tooltip content={t('dhtRadarScrapeAction')}>
+                              <Button
+                                variant="ghost"
+                                iconOnly
+                                icon={Clapperboard}
+                                aria-label={t('dhtRadarScrapeAction')}
+                                loading={scraping === item.infoHash}
+                                disabled={scraping !== null && scraping !== item.infoHash}
+                                onClick={() => scrapeOne(item)}
+                              />
+                            </Tooltip>
+                          ) : null}
                         </div>
                       </td>
                     </tr>

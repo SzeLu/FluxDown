@@ -55,6 +55,8 @@ export interface DhtRadarItemDto {
   tags?: DhtRadarTagsDto
   /** 在线翻译得到的中文标题（未开启翻译或还没翻时为 `undefined`）。 */
   titleZh?: string
+  /** 影视刮削结果；没刮削过时为 `undefined`。 */
+  media?: DhtRadarMediaDto
 }
 
 export interface DhtRadarListDto {
@@ -93,13 +95,10 @@ export interface DhtRadarConfigDto {
   nodes: number
   /** 0 = 关闭自动归档。 */
   archiveThreshold: number
-  /** 是否开启在线翻译。 */
-  translateEnabled: boolean
-  /** OpenAI 兼容接口地址（含版本段）。 */
-  translateBaseUrl: string
-  translateModel: string
-  /** 是否已配置 API Key；Key 本身永不回传。 */
-  translateKeySet: boolean
+  /** 是否已配置 TMDB API Key；Key 本身永不回传。 */
+  tmdbKeySet: boolean
+  /** TMDB 查不到时是否回退豆瓣页面解析。 */
+  doubanFallback: boolean
 }
 
 /** `daemon.dht.radar.config.set` 参数；只提交需要修改的字段。 */
@@ -110,11 +109,32 @@ export interface DhtRadarSetConfigParams {
   metadata?: boolean
   nodes?: number
   archiveThreshold?: number
-  translateEnabled?: boolean
-  translateBaseUrl?: string
-  translateModel?: string
-  /** 写-only：空串表示清除已保存的 Key。 */
-  translateApiKey?: string
+  /** 写-only：空串表示清除已保存的 TMDB Key。 */
+  tmdbApiKey?: string
+  doubanFallback?: boolean
+}
+
+/** `daemon.dht.radar.translate` 参数。 */
+export interface DhtRadarScrapeParams {
+  infoHash: string
+}
+
+/** 一条影视刮削结果。 */
+export interface DhtRadarMediaDto {
+  titleZh: string
+  originalTitle: string
+  year?: number
+  mediaType: string
+  overview: string
+  source: string
+  externalId: string
+}
+
+/** `daemon.dht.radar.scrape` 结果。 */
+export interface DhtRadarScrapeDto {
+  infoHash: string
+  titleZh: string
+  media: DhtRadarMediaDto
 }
 
 export interface DhtRadarClearDto {

@@ -62,9 +62,12 @@ pub struct ExportItem {
     /// 最近观测时间（Unix 秒）。
     #[serde(default)]
     pub last_seen: i64,
-    /// 中文标题（在线翻译的产物；旧文件没有这个字段）。
+    /// 中文标题（在线翻译 / 影视刮削的产物；旧文件没有这个字段）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_zh: Option<String>,
+    /// 影视刮削元数据 JSON（旧文件没有这个字段）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_json: Option<String>,
 }
 
 /// 导入解析结果。
@@ -234,6 +237,7 @@ fn export_item(row: &SavedTorrent) -> ExportItem {
         first_seen: row.first_seen,
         last_seen: row.last_seen,
         title_zh: row.title_zh.clone(),
+        media_json: row.media_json.clone(),
     }
 }
 
@@ -263,6 +267,7 @@ fn sanitize(item: ExportItem) -> Option<SavedTorrent> {
             .title_zh
             .map(|title| title.trim().to_owned())
             .filter(|title| !title.is_empty()),
+        media_json: item.media_json,
     })
 }
 
@@ -284,6 +289,9 @@ fn merge_saved(existing: &mut SavedTorrent, incoming: SavedTorrent) {
     if existing.title_zh.is_none() {
         existing.title_zh = incoming.title_zh;
     }
+    if existing.media_json.is_none() {
+        existing.media_json = incoming.media_json;
+    }
 }
 
 #[cfg(test)]
@@ -301,6 +309,7 @@ mod tests {
             first_seen: 10,
             last_seen,
             title_zh: None,
+            media_json: None,
         }
     }
 

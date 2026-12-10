@@ -14,6 +14,7 @@ pub mod bencode;
 pub mod classify;
 pub mod crawler;
 pub mod krpc;
+pub mod media;
 pub mod metadata;
 pub mod store;
 
@@ -414,6 +415,11 @@ impl Radar {
         self.store.clear();
     }
 
+    /// 按 infohash 取一条聚合结果。
+    pub fn entry(&self, infohash: InfoHash) -> Option<TorrentEntry> {
+        self.store.get(infohash)
+    }
+
     /// 取一批待在线翻译的 `(infohash, 原名)`。
     pub fn translation_candidates(&self, limit: usize, now: i64) -> Vec<(InfoHash, String)> {
         self.store.translation_candidates(limit, now)
@@ -427,6 +433,11 @@ impl Radar {
     /// 写入中文标题（同时排进落库队列）。
     pub fn set_translation(&self, infohash: InfoHash, title: String, now: i64) {
         self.store.set_translation(infohash, title, now);
+    }
+
+    /// 写入影视刮削结果（同时排进落库队列）。
+    pub fn set_media(&self, infohash: InfoHash, media: media::MediaInfo, now: i64) {
+        self.store.set_media(infohash, media, now);
     }
 
     /// 标记一次翻译失败。

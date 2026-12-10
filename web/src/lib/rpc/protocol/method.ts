@@ -186,6 +186,8 @@ export const METHOD = {
   DAEMON_DHT_RADAR_CONFIG: 'daemon.dht.radar.config',
   /** DHT 种子雷达：修改配置 / 开关采集（`DhtRadarSetConfigParams` → `DhtRadarConfigDto`）。 */
   DAEMON_DHT_RADAR_CONFIG_SET: 'daemon.dht.radar.config.set',
+  /** DHT 种子雷达：手动刮削单条资源的影视信息（`DhtRadarScrapeParams` → `DhtRadarScrapeDto`）。 */
+  DAEMON_DHT_RADAR_SCRAPE: 'daemon.dht.radar.scrape',
   /** DHT 种子雷达：清空存档（无参 → `DhtRadarClearDto`）。 */
   DAEMON_DHT_RADAR_CLEAR: 'daemon.dht.radar.clear',
   /** DHT 种子雷达：导出存档（无参 → `DhtRadarExportDto`，慢方法）。 */
