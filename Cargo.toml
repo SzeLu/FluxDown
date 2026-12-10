@@ -6,7 +6,7 @@
 [workspace]
 resolver = "3"
 members = ["native/*", "crates/*", "scripts/desktop-dev"]
-exclude = ["third_party/reqwest", "third_party/gpui-fast-windows"]
+exclude = ["third_party/reqwest", "third_party/gpui-fast-windows", "third_party/xim-ctext"]
 
 [workspace.package]
 edition = "2024"
@@ -73,6 +73,12 @@ reqwest = { path = "third_party/reqwest" }
 # 原生文件拖拽）。副本不手改：先改副本再 `python3 scripts/vendor-patches.py refresh`，升级走
 # `sync gpui-fast-windows <版本>`；CI `check` 拦漂移。补丁被上游合入后删除对应文件，全部合入后删除本条。
 gpui-fast-windows = { path = "third_party/gpui-fast-windows" }
+# zed-xim 的 COMPOUND_TEXT 解码器（xim-ctext 0.3.0）只认 UTF-8 / ISO-2022-JP：IBus XIM 提交
+# 中文 / 韩文时发 `ESC $ ( A`（GB2312）/ `ESC $ ( C`（KSC5601）段，上游直接返回 UnsupportedEncoding，
+# zed-xim 又用 `.expect("Encoding Error")` 把 GPUI 进程 panic 掉——表现为「拼音能唤醒候选，选词后
+# 窗口直接消失」。副本补上 GB2312 / KSC5601（含 G0 / G1 两种形式）、ASCII / UTF-8 复位与混合段，
+# 未知转义改为宽松跳过，保证 IME 文本不会 panic。上游修复后删除本条与 third_party/xim-ctext。
+xim-ctext = { path = "third_party/xim-ctext" }
 
 [profile.dev]
 codegen-units = 16
