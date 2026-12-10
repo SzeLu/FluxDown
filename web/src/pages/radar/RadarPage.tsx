@@ -1,5 +1,6 @@
 // DHT 种子雷达页（对齐 GPUI crates/app/src/windows/dht_radar.rs 的功能面）。
-// 纯前端 + 既有 daemon.dht.radar.* RPC：采集开关 / 统计 / 发现列表 / 排序搜索 / 清空 / 导出导入。
+// 纯前端 + 既有 daemon.dht.radar.* RPC：采集开关 / 统计 / 发现列表 / 搜索筛选 / 清空 / 导出导入，
+// 以及「离线识别 + 可选在线翻译」（标签与中文标题都由 daemon 给出，这里只做呈现）。
 // 功能面与桌面 GPUI 页一致；样式沿用 Web 设计皮肤（--fx-* 语义 token）。
 //
 // stats / list 非快照字段，本页自行轮询（页面挂载且有连接时），与详情页一致。
@@ -8,12 +9,14 @@ import { Copy, Download, FileDown, FileUp, RefreshCw, Search, Trash2, Wifi } fro
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, ReactNode } from 'react'
 import { useT } from '../../i18n'
+import type { TFunction } from '../../i18n'
 import { cn } from '../../lib/cn'
 import { RpcError, rpc } from '../../lib/rpc'
 import { toastRpcError } from '../../lib/rpcToast'
-import type { DhtRadarConfigDto, DhtRadarItemDto, DhtRadarStatsDto } from '../../lib/rpc'
+import type { DhtRadarConfigDto, DhtRadarItemDto, DhtRadarSetConfigParams, DhtRadarStatsDto } from '../../lib/rpc'
 import { TitleBarSlot } from '../../shell'
-import { Badge, Button, Checkbox, EmptyState, Icon, Input, SectionHeader, SegmentedTabs, Spinner, Switch, Tooltip, confirmDialog, toast } from '../../ui'
+import { Badge, Button, Checkbox, EmptyState, Icon, Input, SectionHeader, SegmentedTabs, Select, Spinner, Switch, Tooltip, confirmDialog, toast } from '../../ui'
+import type { BadgeTone } from '../../ui'
 import { formatBytes } from '../downloads/model/task'
 import { openNewDownload } from '../downloads/dialogs'
 
@@ -22,11 +25,45 @@ const EMPTY_STATS: DhtRadarStatsDto = {
   nodes: 0, instances: 0, infohashes: 0, peers: 0, metadataOk: 0, metadataFailed: 0,
   lastPacket: 0, saved: 0, torrents: 0, withMetadata: 0,
 }
-const EMPTY_CONFIG: DhtRadarConfigDto = { enabled: false, port: 0, capacity: 0, metadata: false, nodes: 0, archiveThreshold: 0 }
+const EMPTY_CONFIG: DhtRadarConfigDto = {
+  enabled: false, port: 0, capacity: 0, metadata: false, nodes: 0, archiveThreshold: 0,
+  translateEnabled: false, translateBaseUrl: '', translateModel: '', translateKeySet: false,
+}
 const PAGE_SIZE = 100
 const POLL_MS = 4000
 
 type SortKey = 'recent' | 'peers' | 'size'
+
+/** Select 不接受空字符串值：用哨兵表示「全部」。 */
+const ALL = '*'
+
+/** 与引擎 `dht_radar::classify::Language` 的短码一一对应。 */
+const LANGUAGE_CODES = ['zh', 'ja', 'ko', 'ru', 'uk', 'en', 'es', 'fr', 'de', 'pt', 'pl', 'tr', 'vi', 'th', 'ar', 'he', 'el', 'hi', 'unknown'] as const
+/** 与引擎 `dht_radar::classify::Kind` 的短码一一对应。 */
+const KIND_CODES = ['movie', 'series', 'anime', 'music', 'software', 'game', 'ebook', 'course', 'pictures', 'unknown'] as const
+
+const capitalize = (code: string) => code.charAt(0).toUpperCase() + code.slice(1)
+
+/** 一行里展示的识别标签：语言、类型、季集、年份、分辨率。 */
+function tagChips(item: DhtRadarItemDto, t: TFunction): { key: string; text: string; tone: BadgeTone }[] {
+  const tags = item.tags
+  if (!tags) return []
+  const chips: { key: string; text: string; tone: BadgeTone }[] = []
+  if (tags.language && tags.language !== 'unknown') {
+    chips.push({ key: 'language', text: t(`dhtRadarLang${capitalize(tags.language)}`), tone: 'neutral' })
+  }
+  if (tags.kind && tags.kind !== 'unknown') {
+    chips.push({ key: 'kind', text: t(`dhtRadarKind${capitalize(tags.kind)}`), tone: 'accent' })
+  }
+  const season = tags.season ? `S${String(tags.season).padStart(2, '0')}` : ''
+  const episode = tags.episode ? `E${String(tags.episode).padStart(2, '0')}` : ''
+  if (season || episode) chips.push({ key: 'season', text: `${season}${episode}`, tone: 'neutral' })
+  if (tags.year) chips.push({ key: 'year', text: String(tags.year), tone: 'neutral' })
+  if (tags.resolution) {
+    chips.push({ key: 'resolution', text: tags.resolution === 'low' ? '<480p' : tags.resolution, tone: 'neutral' })
+  }
+  return chips
+}
 
 function relativeSeen(secs: number, now: number): string {
   if (secs <= 0) return '—'
@@ -78,6 +115,10 @@ export function RadarPage() {
   const composingRef = useRef(false)
   const [sort, setSort] = useState<SortKey>('recent')
   const [namedOnly, setNamedOnly] = useState(false)
+  const [language, setLanguage] = useState<string>(ALL)
+  const [kind, setKind] = useState<string>(ALL)
+  // 写-only：Key 不回显，输入框只承载用户这一次要提交的值。
+  const [translateKey, setTranslateKey] = useState('')
   const [offset, setOffset] = useState(0)
   const [busy, setBusy] = useState(false)
   const [clearArmed, setClearArmed] = useState(false)
@@ -94,7 +135,15 @@ export function RadarPage() {
     try {
       const [nextStats, list] = await Promise.all([
         rpc.daemon.dhtRadar.stats(),
-        rpc.daemon.dhtRadar.list({ query: query || undefined, sort, offset, limit: PAGE_SIZE, namedOnly }),
+        rpc.daemon.dhtRadar.list({
+          query: query || undefined,
+          sort,
+          offset,
+          limit: PAGE_SIZE,
+          namedOnly,
+          language: language === ALL ? undefined : language,
+          kind: kind === ALL ? undefined : kind,
+        }),
       ])
       if (!mounted.current) return
       setStats(nextStats)
@@ -106,7 +155,7 @@ export function RadarPage() {
     } finally {
       if (mounted.current) setLoading(false)
     }
-  }, [query, sort, offset, namedOnly])
+  }, [query, sort, offset, namedOnly, language, kind])
 
   const loadConfig = useCallback(async () => {
     try {
@@ -141,13 +190,27 @@ export function RadarPage() {
 
   const saveConfig = () => void runBusy(async () => {
     try {
-      const next = await rpc.daemon.dhtRadar.setConfig({
+      const patch: DhtRadarSetConfigParams = {
         port: draft.port, capacity: draft.capacity, metadata: draft.metadata,
         nodes: draft.nodes, archiveThreshold: draft.archiveThreshold,
-      })
-      setConfig(next); setDraft(next); setShowConfig(false)
+        translateEnabled: draft.translateEnabled,
+        translateBaseUrl: draft.translateBaseUrl,
+        translateModel: draft.translateModel,
+      }
+      // 输入框留空 = 不改动已保存的 Key（清除要显式点「清除」）。
+      if (translateKey.trim() !== '') patch.translateApiKey = translateKey.trim()
+      const next = await rpc.daemon.dhtRadar.setConfig(patch)
+      setConfig(next); setDraft(next); setTranslateKey(''); setShowConfig(false)
       toast.success(t('queueSaveAction'))
       await refresh()
+    } catch (error) { toastActionError(error) }
+  })
+
+  const clearTranslateKey = () => void runBusy(async () => {
+    try {
+      const next = await rpc.daemon.dhtRadar.setConfig({ translateApiKey: '' })
+      setConfig(next); setDraft(next); setTranslateKey('')
+      toast.success(t('queueSaveAction'))
     } catch (error) { toastActionError(error) }
   })
 
@@ -217,6 +280,14 @@ export function RadarPage() {
     { value: 'peers', label: t('dhtRadarSortPeers') },
     { value: 'size', label: t('dhtRadarSortSize') },
   ]
+  const languageOptions = [
+    { value: ALL, label: t('dhtRadarFilterAllLanguages') },
+    ...LANGUAGE_CODES.map((code) => ({ value: code, label: t(`dhtRadarLang${capitalize(code)}`) })),
+  ]
+  const kindOptions = [
+    { value: ALL, label: t('dhtRadarFilterAllKinds') },
+    ...KIND_CODES.map((code) => ({ value: code, label: t(`dhtRadarKind${capitalize(code)}`) })),
+  ]
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
@@ -285,6 +356,35 @@ export function RadarPage() {
               <ConfigRow label={t('dhtRadarWithMetadata')}>
                 <Switch checked={draft.metadata} onCheckedChange={(value) => setDraft((prev) => ({ ...prev, metadata: value }))} />
               </ConfigRow>
+              <div className="sm:col-span-2 mt-1 border-t border-hairline pt-2">
+                <ConfigRow label={t('dhtRadarTranslate')}>
+                  <Switch checked={draft.translateEnabled} onCheckedChange={(value) => setDraft((prev) => ({ ...prev, translateEnabled: value }))} />
+                </ConfigRow>
+                <p className="px-1 pb-2 text-caption text-text-tertiary">{t('dhtRadarTranslateHint')}</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <ConfigRow label={t('dhtRadarTranslateBaseUrl')}>
+                    <Input className="w-56" value={draft.translateBaseUrl} placeholder="https://api.openai.com/v1" onChange={(e) => setDraft((prev) => ({ ...prev, translateBaseUrl: e.target.value }))} />
+                  </ConfigRow>
+                  <ConfigRow label={t('dhtRadarTranslateModel')}>
+                    <Input className="w-40" value={draft.translateModel} placeholder="gpt-4o-mini" onChange={(e) => setDraft((prev) => ({ ...prev, translateModel: e.target.value }))} />
+                  </ConfigRow>
+                  <ConfigRow label={t('dhtRadarTranslateApiKey')}>
+                    <Input
+                      className="w-56"
+                      type="password"
+                      autoComplete="off"
+                      value={translateKey}
+                      placeholder={draft.translateKeySet ? t('dhtRadarTranslateKeySet') : t('dhtRadarTranslateKeyPlaceholder')}
+                      onChange={(e) => setTranslateKey(e.target.value)}
+                    />
+                  </ConfigRow>
+                  {draft.translateKeySet ? (
+                    <div className="flex items-center justify-end">
+                      <Button variant="ghost" disabled={busy} onClick={clearTranslateKey}>{t('dhtRadarTranslateKeyClear')}</Button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
               <div className="flex justify-end gap-2 pt-1 sm:col-span-2">
                 <Button variant="outline" onClick={saveConfig} disabled={busy}>{t('queueSaveAction')}</Button>
               </div>
@@ -317,6 +417,22 @@ export function RadarPage() {
           </div>
           <div className="w-[240px] max-w-full">
             <SegmentedTabs items={sortItems} value={sort} onValueChange={(value) => { setSort(value); setOffset(0) }} aria-label={t('dhtRadarSortRecent')} />
+          </div>
+          <div className="w-[150px] max-w-full">
+            <Select
+              value={language}
+              onValueChange={(value) => { setLanguage(value); setOffset(0) }}
+              options={languageOptions}
+              aria-label={t('dhtRadarFilterLanguage')}
+            />
+          </div>
+          <div className="w-[150px] max-w-full">
+            <Select
+              value={kind}
+              onValueChange={(value) => { setKind(value); setOffset(0) }}
+              options={kindOptions}
+              aria-label={t('dhtRadarFilterKind')}
+            />
           </div>
           <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
             <Checkbox checked={namedOnly} onCheckedChange={(value) => { setNamedOnly(value); setOffset(0) }} />
@@ -366,12 +482,21 @@ export function RadarPage() {
                 <tbody>
                   {items.map((item) => (
                     <tr key={item.infoHash} className="border-t border-hairline hover:bg-row-hover">
-                      <td className="max-w-[320px] px-3 py-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="truncate text-foreground" title={item.name ?? item.infoHash}>{item.name ?? item.infoHash.slice(0, 12)}</span>
-                          {item.hasMetadata ? <Badge tone="success">{t('dhtRadarWithMetadata')}</Badge> : null}
+                      <td className="max-w-[380px] px-3 py-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-foreground" title={item.name ?? item.infoHash}>
+                            {item.titleZh ?? item.name ?? item.infoHash.slice(0, 12)}
+                          </span>
+                          {tagChips(item, t).map((chip) => (
+                            <Badge key={chip.key} tone={chip.tone} className="shrink-0">{chip.text}</Badge>
+                          ))}
                         </div>
-                        <div className="truncate font-mono text-caption text-text-tertiary" title={item.infoHash}>{item.infoHash.slice(0, 16)}…</div>
+                        <div className="mt-0.5 flex min-w-0 items-center gap-2 text-caption text-text-tertiary">
+                          {item.titleZh && item.name ? (
+                            <span className="min-w-0 truncate" title={item.name}>{item.name}</span>
+                          ) : null}
+                          <span className="shrink-0 truncate font-mono" title={item.infoHash}>{item.infoHash.slice(0, 16)}…</span>
+                        </div>
                       </td>
                       <td className="tabular whitespace-nowrap px-3 py-2 text-right text-muted-foreground">{item.totalSize ? formatBytes(item.totalSize) : '—'}</td>
                       <td className="tabular px-3 py-2 text-right text-muted-foreground">{item.fileCount ?? '—'}</td>

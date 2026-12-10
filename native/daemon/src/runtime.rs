@@ -383,6 +383,33 @@ pub async fn run_with(
         cancel.clone(),
     );
 
+    // 雷达的在线翻译（默认关闭）：把非中文种子名换成中文标题。设置来自配置表，
+    // 任务与雷达共用同一个聚合仓库，翻译结果直接进列表。
+    let dht_translate = crate::dht_radar_translate::TranslateSettings::new(
+        crate::dht_radar_translate::TranslateConfig {
+            enabled: config_enabled(&all_config, "dht_radar_translate_enabled", false),
+            base_url: all_config
+                .get("dht_radar_translate_base_url")
+                .cloned()
+                .unwrap_or_default(),
+            model: all_config
+                .get("dht_radar_translate_model")
+                .cloned()
+                .unwrap_or_default(),
+            api_key: all_config
+                .get("dht_radar_translate_api_key")
+                .cloned()
+                .unwrap_or_default(),
+        },
+    );
+    crate::dht_radar_translate::spawn(
+        Arc::clone(&dht_translate),
+        Arc::clone(&dht_radar),
+        service_db.clone(),
+        ProxyConfig::from_config_map(&all_config),
+        cancel.clone(),
+    );
+
     let token =
         load_or_create_token(&data_dir, process_config.token_file_override.as_deref()).await?;
     let blobs = Arc::new(BlobStore::open(data_dir.join("daemon-blobs")).await?);
@@ -399,7 +426,8 @@ pub async fn run_with(
         service_plugin_manager,
     )
     .with_demo_url(process_config.demo_url.clone())
-    .with_dht_radar(dht_radar);
+    .with_dht_radar(dht_radar)
+    .with_dht_translate(dht_translate);
     #[cfg(feature = "bt")]
     let service = service.with_bt_guard(service_bt_guard);
     let service = Arc::new(service);

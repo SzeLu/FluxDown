@@ -17,14 +17,17 @@ use fluxdown_ui_components::{ButtonVariant, ControlExt as _, FluxIcon, card, loa
 use fluxdown_ui_i18n::Translator;
 use fluxdown_ui_theme::active_theme;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Anchor, AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
+    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Icon, h_flex,
+    Icon, Sizable as _, Size,
+    button::Button as ComponentButton,
+    h_flex,
     input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
     v_flex,
 };
@@ -41,6 +44,16 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(200);
 /// 搜索框宽度。
 const SEARCH_WIDTH: f32 = 200.;
+/// 语言筛选项（短码，与引擎 `classify::Language` 一一对应）；`None` 表示全部。
+const LANGUAGE_FILTERS: [&str; 19] = [
+    "zh", "ja", "ko", "ru", "uk", "en", "es", "fr", "de", "pt", "pl", "tr", "vi", "th", "ar", "he",
+    "el", "hi", "unknown",
+];
+/// 内容类型筛选项（短码，与引擎 `classify::Kind` 一一对应）。
+const KIND_FILTERS: [&str; 10] = [
+    "movie", "series", "anime", "music", "software", "game", "ebook", "course", "pictures",
+    "unknown",
+];
 /// 导出文件的建议名。
 const EXPORT_FILE_NAME: &str = "fluxdown-dht-radar.json";
 /// 导入文件的大小上限（与 daemon 侧一致）。
@@ -74,6 +87,22 @@ impl Sort {
     const ALL: [Self; 3] = [Self::Recent, Self::Peers, Self::Size];
 }
 
+/// 下拉筛选作用在哪个字段上。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FilterSlot {
+    Language,
+    Kind,
+}
+
+/// 短码 → i18n 键里的驼峰段（`zh` → `Zh`、`unknown` → `Unknown`）。
+fn capitalize(code: &str) -> String {
+    let mut chars = code.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
 /// 雷达页视图。
 pub(crate) struct DhtRadarView {
     translator: Translator,
@@ -101,6 +130,18 @@ pub(crate) struct DhtRadarView {
     query: String,
     /// 防抖世代号：连续输入只让最后一次提交查询。
     search_generation: Rc<Cell<u64>>,
+    /// 语言筛选（`None` = 全部）。
+    language: Option<&'static str>,
+    /// 内容类型筛选（`None` = 全部）。
+    kind: Option<&'static str>,
+    /// 「识别与翻译」设置面板是否展开。
+    show_translate: bool,
+    /// 翻译接口地址（OpenAI 兼容，含版本段）。
+    translate_base: Entity<InputState>,
+    /// 翻译模型名。
+    translate_model: Entity<InputState>,
+    /// API Key：写-only，打开面板时不回填已保存的值。
+    translate_key: Entity<InputState>,
 }
 
 impl DhtRadarView {
@@ -115,6 +156,17 @@ impl DhtRadarView {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         cx.subscribe_in(&search, window, Self::handle_search_changed)
             .detach();
+        let base_placeholder = "https://api.openai.com/v1".to_owned();
+        let translate_base = cx.new(|cx| InputState::new(window, cx).placeholder(base_placeholder));
+        let translate_model = cx.new(|cx| InputState::new(window, cx).placeholder("gpt-4o-mini"));
+        let key_placeholder = translator
+            .text("dhtRadarTranslateKeyPlaceholder")
+            .to_owned();
+        let translate_key = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(key_placeholder)
+                .masked(true)
+        });
         let mut view = Self {
             translator,
             client,
@@ -133,6 +185,12 @@ impl DhtRadarView {
             search,
             query: String::new(),
             search_generation: Rc::new(Cell::new(0)),
+            language: None,
+            kind: None,
+            show_translate: false,
+            translate_base,
+            translate_model,
+            translate_key,
         };
         view.refresh(cx);
         view.start_polling(cx);
@@ -167,6 +225,8 @@ impl DhtRadarView {
             offset: 0,
             limit: PAGE_LIMIT,
             named_only: self.only_named,
+            language: self.language.map(str::to_owned),
+            kind: self.kind.map(str::to_owned),
         };
         self.loading = true;
         cx.notify();
@@ -276,25 +336,81 @@ impl DhtRadarView {
         self.refresh(cx);
     }
 
-    /// 开 / 关采集：写配置后立即重拉，配置项里包含新状态。
-    fn toggle_enabled(&mut self, cx: &mut Context<Self>) {
+    fn set_language(&mut self, language: Option<&'static str>, cx: &mut Context<Self>) {
+        if self.language == language {
+            return;
+        }
+        self.language = language;
+        self.refresh(cx);
+    }
+
+    fn set_kind(&mut self, kind: Option<&'static str>, cx: &mut Context<Self>) {
+        if self.kind == kind {
+            return;
+        }
+        self.kind = kind;
+        self.refresh(cx);
+    }
+
+    /// 展开 / 收起「识别与翻译」面板；展开时把已保存的配置填进输入框（Key 不回填）。
+    fn toggle_translate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_translate = !self.show_translate;
+        if self.show_translate {
+            let (base, model, key_set) = self
+                .config
+                .as_ref()
+                .map(|config| {
+                    (
+                        config.translate_base_url.clone(),
+                        config.translate_model.clone(),
+                        config.translate_key_set,
+                    )
+                })
+                .unwrap_or_default();
+            self.translate_base
+                .update(cx, |input, cx| input.set_value(base, window, cx));
+            self.translate_model
+                .update(cx, |input, cx| input.set_value(model, window, cx));
+            let key_placeholder = if key_set {
+                self.t("dhtRadarTranslateKeySet")
+            } else {
+                self.t("dhtRadarTranslateKeyPlaceholder")
+            };
+            self.translate_key.update(cx, |input, cx| {
+                input.set_placeholder(key_placeholder, window, cx);
+                input.set_value("", window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// 保存识别与翻译设置：Key 留空表示不改动已保存的值。
+    fn save_translate(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        let Some(config) = self.config else {
-            return;
-        };
+        let base_url = self.translate_base.read(cx).value().trim().to_owned();
+        let model = self.translate_model.read(cx).value().trim().to_owned();
+        let api_key = self.translate_key.read(cx).value().trim().to_owned();
+        let translate_enabled = self
+            .config
+            .as_ref()
+            .is_some_and(|config| config.translate_enabled);
         self.busy = true;
         self.notice = None;
         cx.notify();
         let client = Arc::clone(&self.client);
         let params = DhtRadarSetConfigParams {
-            enabled: Some(!config.enabled),
+            enabled: None,
             port: None,
             capacity: None,
             metadata: None,
             nodes: None,
             archive_threshold: None,
+            translate_enabled: Some(translate_enabled),
+            translate_base_url: Some(base_url),
+            translate_model: Some(model),
+            translate_api_key: (!api_key.is_empty()).then_some(api_key),
         };
         cx.spawn(async move |this, cx| {
             let result = client
@@ -308,7 +424,105 @@ impl DhtRadarView {
                 match result {
                     Ok(config) => {
                         this.config = Some(config);
-                        this.notice = Some(this.t(if config.enabled {
+                        this.notice = Some(this.t("dhtRadarTranslateSaved"));
+                    }
+                    Err(_) => this.notice = Some(this.t("dhtRadarActionFailed")),
+                }
+                cx.notify();
+            }));
+        })
+        .detach();
+    }
+
+    /// 开 / 关在线翻译（开关本身也是写配置）。
+    fn toggle_translate_enabled(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(config) = self.config.clone() else {
+            return;
+        };
+        self.busy = true;
+        self.notice = None;
+        cx.notify();
+        let client = Arc::clone(&self.client);
+        let params = DhtRadarSetConfigParams {
+            enabled: None,
+            port: None,
+            capacity: None,
+            metadata: None,
+            nodes: None,
+            archive_threshold: None,
+            translate_enabled: Some(!config.translate_enabled),
+            translate_base_url: None,
+            translate_model: None,
+            translate_api_key: None,
+        };
+        cx.spawn(async move |this, cx| {
+            let result = client
+                .call::<DhtRadarSetConfigParams, DhtRadarConfigDto>(
+                    method::DAEMON_DHT_RADAR_CONFIG_SET,
+                    Some(params),
+                )
+                .await;
+            drop(this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(config) => {
+                        let enabled = config.translate_enabled;
+                        this.config = Some(config);
+                        this.notice = Some(this.t(if enabled {
+                            "dhtRadarTranslateStarted"
+                        } else {
+                            "dhtRadarTranslateStopped"
+                        }));
+                    }
+                    Err(_) => this.notice = Some(this.t("dhtRadarActionFailed")),
+                }
+                cx.notify();
+            }));
+        })
+        .detach();
+    }
+
+    /// 开 / 关采集：写配置后立即重拉，配置项里包含新状态。
+    fn toggle_enabled(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(config) = self.config.clone() else {
+            return;
+        };
+        self.busy = true;
+        self.notice = None;
+        cx.notify();
+        let client = Arc::clone(&self.client);
+        let params = DhtRadarSetConfigParams {
+            enabled: Some(!config.enabled),
+            port: None,
+            capacity: None,
+            metadata: None,
+            nodes: None,
+            archive_threshold: None,
+            translate_enabled: None,
+            translate_base_url: None,
+            translate_model: None,
+            translate_api_key: None,
+        };
+        cx.spawn(async move |this, cx| {
+            let result = client
+                .call::<DhtRadarSetConfigParams, DhtRadarConfigDto>(
+                    method::DAEMON_DHT_RADAR_CONFIG_SET,
+                    Some(params),
+                )
+                .await;
+            drop(this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(config) => {
+                        let enabled = config.enabled;
+                        this.config = Some(config);
+                        this.notice = Some(this.t(if enabled {
                             "dhtRadarStarted"
                         } else {
                             "dhtRadarStoppedNotice"
@@ -645,7 +859,7 @@ impl DhtRadarView {
                 parts.push(SharedString::from(format!("UDP: {}", stats.port)));
             }
         }
-        if let Some(config) = self.config
+        if let Some(config) = self.config.as_ref()
             && config.archive_threshold > 0
         {
             parts.push(SharedString::from(self.translator.text_with(
@@ -688,7 +902,7 @@ impl DhtRadarView {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = active_theme(cx).tokens().clone();
-        let enabled = self.config.is_some_and(|config| config.enabled);
+        let enabled = self.config.as_ref().is_some_and(|config| config.enabled);
         let toggle_label = self.t(if enabled {
             "dhtRadarDisable"
         } else {
@@ -771,18 +985,56 @@ impl DhtRadarView {
         bar.into_any_element()
     }
 
-    /// 过滤条：关键字搜索 + 排序 + 「仅有名字」。
+    /// 过滤条：关键字搜索 + 语言 / 类型 + 排序 + 「仅有名字」。
     ///
-    /// 搜索交给 daemon 侧过滤（名称子串或 infohash 子串），这里只负责输入防抖与重拉；
-    /// 3 秒轮询沿用同一个关键字，不会把用户刚敲的条件刷掉。
+    /// 搜索与筛选都交给 daemon 侧（名称 / 中文标题子串、infohash 子串、离线识别出的语言与类型），
+    /// 这里只负责输入防抖与重拉；3 秒轮询沿用同一组条件，不会把用户刚设的筛选刷掉。
     fn filter_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = active_theme(cx).tokens().clone();
+        let language_label = match self.language {
+            None => self.t("dhtRadarFilterAllLanguages"),
+            Some(code) => self.t(&format!("dhtRadarLang{}", capitalize(code))),
+        };
+        let kind_label = match self.kind {
+            None => self.t("dhtRadarFilterAllKinds"),
+            Some(code) => self.t(&format!("dhtRadarKind{}", capitalize(code))),
+        };
+        let mut language_options: Vec<(Option<&'static str>, SharedString)> =
+            vec![(None, self.t("dhtRadarFilterAllLanguages"))];
+        for code in LANGUAGE_FILTERS {
+            language_options.push((
+                Some(code),
+                self.t(&format!("dhtRadarLang{}", capitalize(code))),
+            ));
+        }
+        let mut kind_options: Vec<(Option<&'static str>, SharedString)> =
+            vec![(None, self.t("dhtRadarFilterAllKinds"))];
+        for code in KIND_FILTERS {
+            kind_options.push((
+                Some(code),
+                self.t(&format!("dhtRadarKind{}", capitalize(code))),
+            ));
+        }
         let mut bar = h_flex()
             .w_full()
             .flex_wrap()
             .items_center()
             .gap(tokens.spacing.sm)
-            .child(self.search_box(cx));
+            .child(self.search_box(cx))
+            .child(self.filter_menu(
+                "dht-radar-language",
+                language_label,
+                FilterSlot::Language,
+                language_options,
+                cx,
+            ))
+            .child(self.filter_menu(
+                "dht-radar-kind",
+                kind_label,
+                FilterSlot::Kind,
+                kind_options,
+                cx,
+            ));
         for sort in Sort::ALL {
             bar = bar.child(
                 filter_chip(
@@ -794,7 +1046,7 @@ impl DhtRadarView {
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_sort(sort, cx))),
             );
         }
-        bar.child(
+        bar = bar.child(
             filter_chip(
                 "dht-radar-only-named",
                 self.t("dhtRadarOnlyNamed"),
@@ -802,6 +1054,17 @@ impl DhtRadarView {
                 cx,
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_only_named(cx))),
+        );
+        bar.child(
+            filter_chip(
+                "dht-radar-translate-panel",
+                self.t("dhtRadarTranslateSettings"),
+                self.show_translate,
+                cx,
+            )
+            .on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_translate(window, cx)),
+            ),
         )
         .into_any_element()
     }
@@ -821,6 +1084,231 @@ impl DhtRadarView {
                         Icon::new(FluxIcon::Search)
                             .size(extended.icon.md)
                             .text_color(extended.colors.text_tertiary),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 筛选下拉：按钮 + 弹出菜单（菜单项是「全部」加各个短码对应的本地化名称）。
+    fn filter_menu(
+        &self,
+        id: &'static str,
+        label: SharedString,
+        slot: FilterSlot,
+        options: Vec<(Option<&'static str>, SharedString)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = active_theme(cx);
+        let tokens = theme.tokens();
+        let weak = cx.weak_entity();
+        ComponentButton::new(id)
+            .outline()
+            .with_size(Size::Medium)
+            .h(theme.density().control)
+            .text_size(tokens.typography.sm.size)
+            .label(label)
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                let mut menu = menu;
+                for (value, label) in options.clone() {
+                    let weak = weak.clone();
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        drop(weak.update(cx, |this, cx| match slot {
+                            FilterSlot::Language => this.set_language(value, cx),
+                            FilterSlot::Kind => this.set_kind(value, cx),
+                        }));
+                    }));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
+    /// 识别标签（语言 / 类型 / 季集 / 年份 / 分辨率）的展示文字。
+    fn tag_labels(&self, item: &DhtRadarItemDto) -> Vec<(SharedString, bool)> {
+        let mut labels = Vec::new();
+        let tags = &item.tags;
+        if !tags.language.is_empty() && tags.language != "unknown" {
+            labels.push((
+                self.t(&format!("dhtRadarLang{}", capitalize(&tags.language))),
+                false,
+            ));
+        }
+        if !tags.kind.is_empty() && tags.kind != "unknown" {
+            labels.push((
+                self.t(&format!("dhtRadarKind{}", capitalize(&tags.kind))),
+                true,
+            ));
+        }
+        let mut season_episode = String::new();
+        if let Some(season) = tags.season {
+            season_episode.push_str(&format!("S{season:02}"));
+        }
+        if let Some(episode) = tags.episode {
+            season_episode.push_str(&format!("E{episode:02}"));
+        }
+        if !season_episode.is_empty() {
+            labels.push((SharedString::from(season_episode), false));
+        }
+        if let Some(year) = tags.year {
+            labels.push((SharedString::from(year.to_string()), false));
+        }
+        if let Some(resolution) = tags.resolution.as_deref() {
+            labels.push((
+                SharedString::from(if resolution == "low" {
+                    "<480p".to_owned()
+                } else {
+                    resolution.to_owned()
+                }),
+                false,
+            ));
+        }
+        labels
+    }
+
+    fn tag_chip(&self, label: SharedString, accent: bool, cx: &App) -> Div {
+        let theme = active_theme(cx);
+        let tokens = theme.tokens();
+        let extended = theme.extended();
+        div()
+            .flex_none()
+            .px(tokens.spacing.xs)
+            .rounded(tokens.radius.sm)
+            .bg(if accent {
+                tokens.colors.primary.opacity(0.14)
+            } else {
+                extended.colors.hairline
+            })
+            .text_color(if accent {
+                tokens.colors.primary
+            } else {
+                extended.colors.text_tertiary
+            })
+            .text_size(extended.caption.size)
+            .line_height(extended.caption.line_height)
+            .child(label)
+    }
+
+    /// 「识别与翻译」面板：在线翻译开关 + 接口地址 / 模型 / Key。
+    fn translate_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tokens = active_theme(cx).tokens().clone();
+        let extended = active_theme(cx).extended().clone();
+        let enabled = self
+            .config
+            .as_ref()
+            .is_some_and(|config| config.translate_enabled);
+        let key_set = self
+            .config
+            .as_ref()
+            .is_some_and(|config| config.translate_key_set);
+        let field = |label: SharedString, input: AnyElement| {
+            h_flex()
+                .items_center()
+                .gap(tokens.spacing.sm)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(96.))
+                        .truncate()
+                        .text_color(extended.colors.text_tertiary)
+                        .child(label),
+                )
+                .child(div().flex_1().min_w_0().child(input))
+        };
+        card(cx)
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(tokens.spacing.xs)
+            .p(tokens.spacing.sm)
+            .text_size(tokens.typography.sm.size)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(96.))
+                            .text_color(extended.colors.text_tertiary)
+                            .child(self.t("dhtRadarTranslate")),
+                    )
+                    .child(
+                        filter_chip(
+                            "dht-radar-translate-toggle",
+                            self.t(if enabled {
+                                "dhtRadarDisable"
+                            } else {
+                                "dhtRadarEnable"
+                            }),
+                            enabled,
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.toggle_translate_enabled(cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(extended.caption.size)
+                            .text_color(extended.colors.text_tertiary)
+                            .child(self.t("dhtRadarTranslateHint")),
+                    ),
+            )
+            .child(field(
+                self.t("dhtRadarTranslateBaseUrl"),
+                Input::new(&self.translate_base)
+                    .control(cx)
+                    .w_full()
+                    .into_any_element(),
+            ))
+            .child(field(
+                self.t("dhtRadarTranslateModel"),
+                Input::new(&self.translate_model)
+                    .control(cx)
+                    .w_full()
+                    .into_any_element(),
+            ))
+            .child(field(
+                self.t("dhtRadarTranslateApiKey"),
+                Input::new(&self.translate_key)
+                    .control(cx)
+                    .w_full()
+                    .into_any_element(),
+            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        div()
+                            .text_size(extended.caption.size)
+                            .text_color(extended.colors.text_tertiary)
+                            .child(if key_set {
+                                self.t("dhtRadarTranslateKeySet")
+                            } else {
+                                self.t("dhtRadarTranslateKeyPlaceholder")
+                            }),
+                    )
+                    .child(
+                        loading_button(
+                            "dht-radar-translate-save",
+                            self.t("queueSaveAction"),
+                            ButtonVariant::Primary,
+                            self.busy,
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.save_translate(cx);
+                            },
+                        )),
                     ),
             )
             .into_any_element()
@@ -867,16 +1355,23 @@ impl DhtRadarView {
         let theme = active_theme(cx);
         let tokens = theme.tokens();
         let extended = theme.extended();
-        let name = item.name.clone().map_or_else(
-            || {
-                SharedString::from(format!(
-                    "{}…",
-                    &item.info_hash[..16.min(item.info_hash.len())]
-                ))
-            },
-            SharedString::from,
-        );
-        let has_name = item.name.is_some();
+        // 主标题：中文译文优先，其次原名，最后退回 infohash 前缀。
+        let name = item
+            .title_zh
+            .clone()
+            .or_else(|| item.name.clone())
+            .map_or_else(
+                || SharedString::from(format!("{}…", short_hash(&item.info_hash))),
+                SharedString::from,
+            );
+        let has_name = item.name.is_some() || item.title_zh.is_some();
+        // 有译文时第二行保留原名；没有译文就只留 infohash。
+        let subtitle = if item.title_zh.is_some() {
+            item.name.clone().map(SharedString::from)
+        } else {
+            None
+        };
+        let tags = self.tag_labels(item);
         let size = item
             .total_size
             .map(format_bytes)
@@ -909,15 +1404,43 @@ impl DhtRadarView {
             .line_height(tokens.typography.sm.line_height)
             .text_color(tokens.colors.foreground)
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .when(!has_name, |cell| {
-                        cell.font_family(tokens.typography.mono.clone())
-                            .text_color(tokens.colors.muted_foreground)
-                    })
-                    .child(name),
+                    .gap(px(1.))
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .items_center()
+                            .gap(tokens.spacing.xs)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(!has_name, |cell| {
+                                        cell.font_family(tokens.typography.mono.clone())
+                                            .text_color(tokens.colors.muted_foreground)
+                                    })
+                                    .child(name),
+                            )
+                            .children(
+                                tags.into_iter()
+                                    .map(|(label, accent)| self.tag_chip(label, accent, cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(extended.caption.size)
+                            .line_height(extended.caption.line_height)
+                            .text_color(extended.colors.text_tertiary)
+                            .when(subtitle.is_some(), |cell| {
+                                cell.font_family(tokens.typography.mono.clone())
+                            })
+                            .child(subtitle.unwrap_or_else(|| {
+                                SharedString::from(format!("{}…", short_hash(&item.info_hash)))
+                            })),
+                    ),
             )
             .child(cell(size, 96.))
             .child(cell(files, 56.))
@@ -1034,6 +1557,7 @@ impl Render for DhtRadarView {
                     .child(self.toolbar(cx)),
             )
             .child(self.filter_bar(cx))
+            .children(self.show_translate.then(|| self.translate_panel(cx)))
             .child(self.stats_line(cx))
             .child(self.body(cx))
     }
@@ -1084,6 +1608,11 @@ fn format_bytes(bytes: u64) -> String {
     } else {
         format!("{value:.1} {}", UNITS[unit])
     }
+}
+
+/// infohash 的短展示形式：只截 ASCII 前缀，绝不切坏 UTF-8。
+fn short_hash(hash: &str) -> &str {
+    hash.get(..16).unwrap_or(hash)
 }
 
 /// Unix 秒 → 相对时间（采集页只关心「多久之前」）。

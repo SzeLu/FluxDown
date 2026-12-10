@@ -11,6 +11,31 @@ export interface DhtRadarListParams {
   /** 默认 100，上限 500。 */
   limit?: number
   namedOnly?: boolean
+  /** 只返回该语言（短码，见 {@link DhtRadarTagsDto.language}）。 */
+  language?: string
+  /** 只返回该内容类型（短码，见 {@link DhtRadarTagsDto.kind}）。 */
+  kind?: string
+}
+
+/** 一条种子的离线识别结果（语言、类型与发布参数），短码与后端 `classify` 模块一一对应。 */
+export interface DhtRadarTagsDto {
+  /** `zh` / `ja` / `ko` / `ru` / `uk` / `en` / `es` / `fr` / `de` / `pt` / `pl` / `tr` /
+   *  `vi` / `th` / `ar` / `he` / `el` / `hi` / `unknown`。 */
+  language: string
+  /** `movie` / `series` / `anime` / `music` / `software` / `game` / `ebook` / `course` /
+   *  `pictures` / `unknown`。 */
+  kind: string
+  season?: number
+  episode?: number
+  year?: number
+  /** `2160p` / `1080p` / `720p` / `480p` / `low`。 */
+  resolution?: string
+  /** `bluray` / `remux` / `web` / `hdtv` / `dvd` / `cam`。 */
+  source?: string
+  /** `h264` / `h265` / `av1` / `vp9` / `mpeg4`。 */
+  codec?: string
+  /** `dts` / `dolby` / `atmos` / `truehd` / `aac` / `flac` / `opus` / `mp3` / `pcm`。 */
+  audio?: string
 }
 
 /** 雷达列表中的一条种子。 */
@@ -26,6 +51,10 @@ export interface DhtRadarItemDto {
   lastSeen: number
   hasMetadata: boolean
   magnet: string
+  /** 离线识别结果；旧版 daemon 不返回时按 `unknown` 处理。 */
+  tags?: DhtRadarTagsDto
+  /** 在线翻译得到的中文标题（未开启翻译或还没翻时为 `undefined`）。 */
+  titleZh?: string
 }
 
 export interface DhtRadarListDto {
@@ -64,6 +93,13 @@ export interface DhtRadarConfigDto {
   nodes: number
   /** 0 = 关闭自动归档。 */
   archiveThreshold: number
+  /** 是否开启在线翻译。 */
+  translateEnabled: boolean
+  /** OpenAI 兼容接口地址（含版本段）。 */
+  translateBaseUrl: string
+  translateModel: string
+  /** 是否已配置 API Key；Key 本身永不回传。 */
+  translateKeySet: boolean
 }
 
 /** `daemon.dht.radar.config.set` 参数；只提交需要修改的字段。 */
@@ -74,6 +110,11 @@ export interface DhtRadarSetConfigParams {
   metadata?: boolean
   nodes?: number
   archiveThreshold?: number
+  translateEnabled?: boolean
+  translateBaseUrl?: string
+  translateModel?: string
+  /** 写-only：空串表示清除已保存的 Key。 */
+  translateApiKey?: string
 }
 
 export interface DhtRadarClearDto {

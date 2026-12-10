@@ -4567,6 +4567,12 @@ pub struct DhtRadarListParams {
     /// 只返回已解析出名字的条目。
     #[serde(default)]
     pub named_only: bool,
+    /// 只返回该语言的条目（短码，见 `DhtRadarTagsDto::language`）；缺省 = 不限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// 只返回该内容类型的条目（短码，见 `DhtRadarTagsDto::kind`）；缺省 = 不限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 fn default_radar_limit() -> u32 {
@@ -4599,6 +4605,49 @@ pub struct DhtRadarItemDto {
     pub has_metadata: bool,
     /// 可直接交给下载引擎的磁力链接。
     pub magnet: String,
+    /// 从名字离线识别出的语言 / 类型 / 季集等标签。
+    #[serde(default)]
+    pub tags: DhtRadarTagsDto,
+    /// 在线翻译得到的中文标题（没开启翻译或还没翻时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_zh: Option<String>,
+}
+
+/// 一条种子的离线识别结果（语言、类型与发布参数）。
+///
+/// 语言与类型用短码而不是枚举：客户端按 `dhtRadarLang<Code>` / `dhtRadarKind<Code>`
+/// 查 i18n，引擎侧不必认识界面文案。认不出来时是 `unknown`。
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct DhtRadarTagsDto {
+    /// 语言短码：`zh` / `ja` / `ko` / `ru` / `uk` / `en` / `es` / `fr` / `de` / `pt` /
+    /// `pl` / `tr` / `vi` / `th` / `ar` / `he` / `el` / `hi` / `unknown`。
+    pub language: String,
+    /// 内容类型短码：`movie` / `series` / `anime` / `music` / `software` / `game` /
+    /// `ebook` / `course` / `pictures` / `unknown`。
+    pub kind: String,
+    /// 季。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season: Option<u16>,
+    /// 集。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode: Option<u16>,
+    /// 年份。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<u16>,
+    /// 分辨率短码：`2160p` / `1080p` / `720p` / `480p` / `low`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    /// 片源短码：`bluray` / `remux` / `web` / `hdtv` / `dvd` / `cam`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// 视频编码短码：`h264` / `h265` / `av1` / `vp9` / `mpeg4`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codec: Option<String>,
+    /// 音轨短码：`dts` / `dolby` / `atmos` / `truehd` / `aac` / `flac` / `opus` / `mp3` / `pcm`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<String>,
 }
 
 /// `daemon.dht.radar.list` 结果。
@@ -4651,7 +4700,7 @@ pub struct DhtRadarStatsDto {
 }
 
 /// 雷达配置。
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DhtRadarConfigDto {
@@ -4668,10 +4717,19 @@ pub struct DhtRadarConfigDto {
     /// 自动归档步长：每累计这么多条新落库的种子写一个归档副本，只保留最近三个文件；
     /// 0 = 关闭。归档不删除列表条目。
     pub archive_threshold: u32,
+    /// 是否开启在线翻译（把非中文种子名换成中文标题）。默认关闭。
+    pub translate_enabled: bool,
+    /// OpenAI 兼容接口地址，含版本段（`https://api.openai.com/v1`、
+    /// `http://127.0.0.1:11434/v1` 等）。
+    pub translate_base_url: String,
+    /// 翻译使用的模型名。
+    pub translate_model: String,
+    /// 是否已经配置了 API Key。Key 本身**永不回传**。
+    pub translate_key_set: bool,
 }
 
 /// `daemon.dht.radar.config.set` 参数；只提交需要修改的字段。
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DhtRadarSetConfigParams {
@@ -4688,6 +4746,18 @@ pub struct DhtRadarSetConfigParams {
     /// 自动归档步长；0 = 关闭自动归档。归档不删除列表条目。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_threshold: Option<u32>,
+    /// 是否开启在线翻译。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate_enabled: Option<bool>,
+    /// OpenAI 兼容接口地址。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate_base_url: Option<String>,
+    /// 翻译模型名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate_model: Option<String>,
+    /// 写-only：`Some("")` 表示清除已保存的 Key，`None` 表示不改动。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate_api_key: Option<String>,
 }
 
 /// `daemon.dht.radar.clear` 结果。

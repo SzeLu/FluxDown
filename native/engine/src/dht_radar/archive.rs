@@ -62,6 +62,9 @@ pub struct ExportItem {
     /// 最近观测时间（Unix 秒）。
     #[serde(default)]
     pub last_seen: i64,
+    /// 中文标题（在线翻译的产物；旧文件没有这个字段）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_zh: Option<String>,
 }
 
 /// 导入解析结果。
@@ -230,6 +233,7 @@ fn export_item(row: &SavedTorrent) -> ExportItem {
         peers: row.peers,
         first_seen: row.first_seen,
         last_seen: row.last_seen,
+        title_zh: row.title_zh.clone(),
     }
 }
 
@@ -255,6 +259,10 @@ fn sanitize(item: ExportItem) -> Option<SavedTorrent> {
         peers: item.peers,
         first_seen,
         last_seen,
+        title_zh: item
+            .title_zh
+            .map(|title| title.trim().to_owned())
+            .filter(|title| !title.is_empty()),
     })
 }
 
@@ -273,6 +281,9 @@ fn merge_saved(existing: &mut SavedTorrent, incoming: SavedTorrent) {
         existing.first_seen = incoming.first_seen;
     }
     existing.last_seen = existing.last_seen.max(incoming.last_seen);
+    if existing.title_zh.is_none() {
+        existing.title_zh = incoming.title_zh;
+    }
 }
 
 #[cfg(test)]
@@ -289,6 +300,7 @@ mod tests {
             peers: 2,
             first_seen: 10,
             last_seen,
+            title_zh: None,
         }
     }
 

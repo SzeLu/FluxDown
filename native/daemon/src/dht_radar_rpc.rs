@@ -4,12 +4,14 @@
 //! 配置持久化。列表查询是纯内存操作，不需要经过 actor。
 
 use fluxdown_engine::dht_radar::archive::{encode_export, parse_import};
-use fluxdown_engine::dht_radar::store::Sort;
+use fluxdown_engine::dht_radar::classify::{Kind, Language};
+use fluxdown_engine::dht_radar::store::{QueryFilter, Sort};
 use fluxdown_engine::dht_radar::{RadarConfig, RadarSnapshot};
 use fluxdown_protocol::{
     ApplicationErrorCode, DhtRadarClearDto, DhtRadarConfigDto, DhtRadarExportDto,
     DhtRadarImportDto, DhtRadarImportParams, DhtRadarItemDto, DhtRadarListDto, DhtRadarListParams,
-    DhtRadarSetConfigParams, DhtRadarStatsDto, RpcErrorData, RpcErrorObject, method,
+    DhtRadarSetConfigParams, DhtRadarStatsDto, DhtRadarTagsDto, RpcErrorData, RpcErrorObject,
+    method,
 };
 use serde_json::Value;
 
@@ -24,6 +26,10 @@ const KEY_CAPACITY: &str = "dht_radar_capacity";
 const KEY_METADATA: &str = "dht_radar_metadata";
 const KEY_NODES: &str = "dht_radar_nodes";
 const KEY_ARCHIVE_THRESHOLD: &str = "dht_radar_archive_threshold";
+const KEY_TRANSLATE_ENABLED: &str = "dht_radar_translate_enabled";
+const KEY_TRANSLATE_BASE_URL: &str = "dht_radar_translate_base_url";
+const KEY_TRANSLATE_MODEL: &str = "dht_radar_translate_model";
+const KEY_TRANSLATE_API_KEY: &str = "dht_radar_translate_api_key";
 
 /// 单页上限，避免一次拉爆 UI。
 const MAX_LIMIT: u32 = 500;
@@ -37,7 +43,11 @@ fn unavailable() -> RpcErrorObject {
     )
 }
 
-fn config_dto(config: RadarConfig) -> DhtRadarConfigDto {
+fn config_dto(
+    config: RadarConfig,
+    translate: Option<&crate::dht_radar_translate::TranslateConfig>,
+) -> DhtRadarConfigDto {
+    let translate = translate.cloned().unwrap_or_default();
     DhtRadarConfigDto {
         enabled: config.enabled,
         port: config.port,
@@ -45,6 +55,11 @@ fn config_dto(config: RadarConfig) -> DhtRadarConfigDto {
         metadata: config.metadata,
         nodes: u32::try_from(config.nodes).unwrap_or(u32::MAX),
         archive_threshold: u32::try_from(config.archive_threshold).unwrap_or(u32::MAX),
+        translate_enabled: translate.enabled,
+        translate_base_url: translate.base_url,
+        translate_model: translate.model,
+        // Key 永不回传，只说有没有配。
+        translate_key_set: !translate.api_key.trim().is_empty(),
     }
 }
 
@@ -84,7 +99,12 @@ impl DaemonService {
                     Sort::parse(params.sort.as_deref()),
                     params.offset as usize,
                     params.limit.clamp(1, MAX_LIMIT) as usize,
-                    params.named_only,
+                    QueryFilter {
+                        named_only: params.named_only,
+                        // 认不出的短码按「不限」处理：旧客户端不会传，新客户端只传我们给过的值。
+                        language: params.language.as_deref().and_then(Language::parse),
+                        kind: params.kind.as_deref().and_then(Kind::parse),
+                    },
                 );
                 to_value(DhtRadarListDto {
                     total: total as u64,
@@ -92,7 +112,13 @@ impl DaemonService {
                 })
             }
             method::DAEMON_DHT_RADAR_STATS => to_value(stats_dto(radar.snapshot())),
-            method::DAEMON_DHT_RADAR_CONFIG => to_value(config_dto(radar.config())),
+            method::DAEMON_DHT_RADAR_CONFIG => to_value(config_dto(
+                radar.config(),
+                self.dht_translate
+                    .as_ref()
+                    .map(|settings| settings.config())
+                    .as_ref(),
+            )),
             method::DAEMON_DHT_RADAR_CONFIG_SET => {
                 let params = parse_optional_params::<DhtRadarSetConfigParams>(params)?;
                 let mut config = radar.config();
@@ -118,6 +144,7 @@ impl DaemonService {
                     internal_error(format!("dht radar restart failed: {error}"))
                 })?;
                 self.persist_radar_config(config).await?;
+                self.apply_translate_patch(&params).await?;
                 // 步长可能被调低：立即把已攒够的待归档批次写出去。
                 let archive_dir = crate::dht_radar_archive::archive_dir(&self.data_dir);
                 if let Err(error) = crate::dht_radar_archive::flush_archive(
@@ -129,7 +156,13 @@ impl DaemonService {
                 {
                     tracing::warn!(%error, "dht radar archive after config change failed");
                 }
-                to_value(config_dto(radar.config()))
+                to_value(config_dto(
+                    radar.config(),
+                    self.dht_translate
+                        .as_ref()
+                        .map(|settings| settings.config())
+                        .as_ref(),
+                ))
             }
             method::DAEMON_DHT_RADAR_CLEAR => {
                 // 先清内存与待写队列，再删库：避免刷库任务把刚清掉的条目又写回来。
@@ -213,6 +246,62 @@ impl DaemonService {
         }
         Ok(())
     }
+
+    /// 应用在线翻译配置补丁：只改提交了的字段；Key 传空串表示清除。
+    async fn apply_translate_patch(
+        &self,
+        params: &DhtRadarSetConfigParams,
+    ) -> Result<(), RpcErrorObject> {
+        let Some(settings) = self.dht_translate.as_ref() else {
+            // 未接线（旧宿主 / 测试）：忽略翻译字段，不影响雷达本身的配置。
+            return Ok(());
+        };
+        let mut config = settings.config();
+        let mut changed = false;
+        if let Some(enabled) = params.translate_enabled {
+            config.enabled = enabled;
+            changed = true;
+        }
+        if let Some(url) = params.translate_base_url.as_deref() {
+            config.base_url = url.trim().to_owned();
+            changed = true;
+        }
+        if let Some(model) = params.translate_model.as_deref() {
+            config.model = model.trim().to_owned();
+            changed = true;
+        }
+        if let Some(key) = params.translate_api_key.as_deref() {
+            config.api_key = key.trim().to_owned();
+            changed = true;
+        }
+        if !changed {
+            return Ok(());
+        }
+        self.persist_translate_config(&config).await?;
+        settings.update(config);
+        Ok(())
+    }
+
+    /// 把翻译配置写回 daemon 配置表（Key 也在里面：本机应用，与代理口令同等对待）。
+    async fn persist_translate_config(
+        &self,
+        config: &crate::dht_radar_translate::TranslateConfig,
+    ) -> Result<(), RpcErrorObject> {
+        let pairs = [
+            (KEY_TRANSLATE_ENABLED, bool_text(config.enabled)),
+            (KEY_TRANSLATE_BASE_URL, config.base_url.clone()),
+            (KEY_TRANSLATE_MODEL, config.model.clone()),
+            (KEY_TRANSLATE_API_KEY, config.api_key.clone()),
+        ];
+        for (key, value) in pairs {
+            if let Err(error) = self.db.set_config(key, &value).await {
+                return Err(internal_error(format!(
+                    "persist dht radar translate config `{key}` failed: {error}"
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn bool_text(value: bool) -> String {
@@ -221,6 +310,7 @@ fn bool_text(value: bool) -> String {
 
 fn item_dto(entry: fluxdown_engine::dht_radar::store::TorrentEntry) -> DhtRadarItemDto {
     let magnet = entry.magnet();
+    let tags = entry.tags;
     DhtRadarItemDto {
         info_hash: entry.info_hash_hex(),
         has_metadata: entry.metadata == fluxdown_engine::dht_radar::store::MetadataState::Ready,
@@ -231,6 +321,18 @@ fn item_dto(entry: fluxdown_engine::dht_radar::store::TorrentEntry) -> DhtRadarI
         first_seen: entry.first_seen,
         last_seen: entry.last_seen,
         magnet,
+        tags: DhtRadarTagsDto {
+            language: tags.language.code().to_owned(),
+            kind: tags.kind.code().to_owned(),
+            season: tags.season,
+            episode: tags.episode,
+            year: tags.year,
+            resolution: tags.resolution.map(|value| value.code().to_owned()),
+            source: tags.source.map(|value| value.code().to_owned()),
+            codec: tags.codec.map(|value| value.code().to_owned()),
+            audio: tags.audio.map(|value| value.code().to_owned()),
+        },
+        title_zh: entry.title_zh,
     }
 }
 
@@ -251,6 +353,7 @@ mod tests {
     struct Fixture {
         service: DaemonService,
         radar: Arc<Radar>,
+        translate: Arc<crate::dht_radar_translate::TranslateSettings>,
         dir: std::path::PathBuf,
     }
 
@@ -296,14 +399,20 @@ mod tests {
             #[cfg(feature = "plugins")]
             None,
         );
+        let translate = crate::dht_radar_translate::TranslateSettings::new(
+            crate::dht_radar_translate::TranslateConfig::default(),
+        );
         let service = if wired {
-            service.with_dht_radar(Arc::clone(&radar))
+            service
+                .with_dht_radar(Arc::clone(&radar))
+                .with_dht_translate(Arc::clone(&translate))
         } else {
             service
         };
         Fixture {
             service,
             radar,
+            translate,
             dir,
         }
     }
@@ -356,6 +465,10 @@ mod tests {
         assert!(!config.metadata);
         assert_eq!(config.capacity, 64);
         assert_eq!(config.nodes, 1);
+        // 在线翻译默认关闭，且没有 Key。
+        assert!(!config.translate_enabled);
+        assert!(!config.translate_key_set);
+        assert!(config.translate_base_url.is_empty());
 
         // 只改端口与容量：不启动采集，避免测试里发真实 UDP。
         let patched: DhtRadarConfigDto = serde_json::from_value(
@@ -367,6 +480,10 @@ mod tests {
                     "capacity": 128,
                     "nodes": 2,
                     "archiveThreshold": 500,
+                    "translateEnabled": true,
+                    "translateBaseUrl": " https://api.openai.com/v1 ",
+                    "translateModel": "gpt-4o-mini",
+                    "translateApiKey": "sk-secret",
                 })),
             )
             .await
@@ -378,6 +495,12 @@ mod tests {
         assert_eq!(patched.archive_threshold, 500);
         assert!(!patched.enabled);
         assert!(!fx.radar.is_running());
+        // 翻译设置：地址去空白、Key 只回传「已配置」。
+        assert!(patched.translate_enabled);
+        assert_eq!(patched.translate_base_url, "https://api.openai.com/v1");
+        assert_eq!(patched.translate_model, "gpt-4o-mini");
+        assert!(patched.translate_key_set);
+        assert_eq!(fx.translate.config().api_key, "sk-secret");
 
         // 配置写回了 daemon 配置表。
         assert_eq!(
@@ -407,6 +530,39 @@ mod tests {
                 .as_deref(),
             Some("500")
         );
+        // 翻译设置也落库（Key 一起存：本机应用，与代理口令同等对待）。
+        assert_eq!(
+            fx.service
+                .db
+                .get_config("dht_radar_translate_api_key")
+                .await
+                .expect("read config")
+                .as_deref(),
+            Some("sk-secret")
+        );
+        assert_eq!(
+            fx.service
+                .db
+                .get_config("dht_radar_translate_enabled")
+                .await
+                .expect("read config")
+                .as_deref(),
+            Some("true")
+        );
+
+        // 传空串清除 Key：DTO 只报告「未配置」，内存与库里都不再保留。
+        let cleared: DhtRadarConfigDto = serde_json::from_value(
+            call(
+                &fx,
+                method::DAEMON_DHT_RADAR_CONFIG_SET,
+                Some(json!({ "translateApiKey": "" })),
+            )
+            .await
+            .expect("config set"),
+        )
+        .expect("config dto");
+        assert!(!cleared.translate_key_set);
+        assert!(fx.translate.config().api_key.is_empty());
     }
 
     #[tokio::test]
@@ -486,6 +642,63 @@ mod tests {
         .expect("list dto");
         assert_eq!(filtered.total, 1);
         assert_eq!(filtered.items[0].name.as_deref(), Some("debian.iso"));
+
+        // 离线识别：语言 / 类型 / 季集随条目一起给出。
+        assert_eq!(debian.tags.language, "en");
+        // `.iso` 归到软件（镜像 / 安装盘）；没有更硬的线索时不硬猜类型。
+        assert_eq!(debian.tags.kind, "software");
+        assert!(debian.title_zh.is_none());
+
+        // 在线翻译的译文只影响展示，不改原名。
+        store.set_translation([0xabu8; 20], "德邦镜像".to_owned(), 100);
+        let translated: DhtRadarListDto = serde_json::from_value(
+            call(
+                &fx,
+                method::DAEMON_DHT_RADAR_LIST,
+                Some(json!({ "query": "德邦" })),
+            )
+            .await
+            .expect("list"),
+        )
+        .expect("list dto");
+        assert_eq!(translated.total, 1);
+        assert_eq!(translated.items[0].title_zh.as_deref(), Some("德邦镜像"));
+        assert_eq!(translated.items[0].name.as_deref(), Some("debian.iso"));
+
+        // 按语言 / 类型过滤（短码认不出时按「不限」处理）。
+        let russian: DhtRadarListDto = serde_json::from_value(
+            call(
+                &fx,
+                method::DAEMON_DHT_RADAR_LIST,
+                Some(json!({ "language": "ru" })),
+            )
+            .await
+            .expect("list"),
+        )
+        .expect("list dto");
+        assert_eq!(russian.total, 0);
+        let english: DhtRadarListDto = serde_json::from_value(
+            call(
+                &fx,
+                method::DAEMON_DHT_RADAR_LIST,
+                Some(json!({ "language": "en" })),
+            )
+            .await
+            .expect("list"),
+        )
+        .expect("list dto");
+        assert_eq!(english.total, 1);
+        let bogus: DhtRadarListDto = serde_json::from_value(
+            call(
+                &fx,
+                method::DAEMON_DHT_RADAR_LIST,
+                Some(json!({ "language": "klingon" })),
+            )
+            .await
+            .expect("list"),
+        )
+        .expect("list dto");
+        assert_eq!(bogus.total, 2, "未知短码按不限处理");
 
         // 只要已解析出名字的。
         let named: DhtRadarListDto = serde_json::from_value(
@@ -631,6 +844,7 @@ mod tests {
             peers: 3,
             first_seen: 10,
             last_seen,
+            title_zh: None,
         }
     }
 

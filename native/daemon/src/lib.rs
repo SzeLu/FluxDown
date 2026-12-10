@@ -7,6 +7,7 @@ pub mod actor;
 pub mod blob_store;
 pub mod config;
 mod dht_radar_archive;
+mod dht_radar_translate;
 mod disk_free;
 mod doctor_probe;
 pub mod event_hub;

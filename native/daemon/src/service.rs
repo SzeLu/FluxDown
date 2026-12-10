@@ -96,6 +96,8 @@ pub struct DaemonService {
     bt_guard: Option<Arc<fluxdown_engine::bt_guard::BtGuardHost>>,
     /// DHT 种子雷达（`daemon.dht.radar.*`）；未接线时这些方法答 `unavailable`。
     dht_radar: Option<Arc<fluxdown_engine::dht_radar::Radar>>,
+    /// 雷达的在线翻译设置；未接线时配置接口只报告「未启用」。
+    dht_translate: Option<Arc<crate::dht_radar_translate::TranslateSettings>>,
 }
 
 impl DaemonService {
@@ -141,6 +143,7 @@ impl DaemonService {
             #[cfg(feature = "bt")]
             bt_guard: None,
             dht_radar: None,
+            dht_translate: None,
         }
     }
 
@@ -163,6 +166,16 @@ impl DaemonService {
     #[must_use]
     pub fn with_dht_radar(mut self, dht_radar: Arc<fluxdown_engine::dht_radar::Radar>) -> Self {
         self.dht_radar = Some(dht_radar);
+        self
+    }
+
+    /// 接入雷达的在线翻译设置（与 `with_dht_radar` 一起接线）。
+    #[must_use]
+    pub fn with_dht_translate(
+        mut self,
+        settings: Arc<crate::dht_radar_translate::TranslateSettings>,
+    ) -> Self {
+        self.dht_translate = Some(settings);
         self
     }
 

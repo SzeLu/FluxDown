@@ -11,6 +11,7 @@
 
 pub mod archive;
 pub mod bencode;
+pub mod classify;
 pub mod crawler;
 pub mod krpc;
 pub mod metadata;
@@ -344,17 +345,17 @@ impl Radar {
         self.store.query(needle, sort, offset, limit)
     }
 
-    /// 查询一页结果，可只保留已解析出名字的条目。
+    /// 查询一页结果，可按关键字、语言、内容类型与「是否有名字」过滤。
     pub fn list_filtered(
         &self,
         needle: Option<&str>,
         sort: Sort,
         offset: usize,
         limit: usize,
-        named_only: bool,
+        filter: store::QueryFilter,
     ) -> (Vec<TorrentEntry>, usize) {
         self.store
-            .query_filtered(needle, sort, offset, limit, named_only)
+            .query_filtered(needle, sort, offset, limit, filter)
     }
 
     /// 当前统计。
@@ -411,6 +412,26 @@ impl Radar {
     /// 清空聚合结果与待写队列（`daemon.dht.radar.clear`）。
     pub fn clear_all(&self) {
         self.store.clear();
+    }
+
+    /// 取一批待在线翻译的 `(infohash, 原名)`。
+    pub fn translation_candidates(&self, limit: usize, now: i64) -> Vec<(InfoHash, String)> {
+        self.store.translation_candidates(limit, now)
+    }
+
+    /// 标记开始翻译；返回 `false` 表示当前状态不需要翻。
+    pub fn begin_translation(&self, infohash: InfoHash, now: i64) -> bool {
+        self.store.begin_translation(infohash, now)
+    }
+
+    /// 写入中文标题（同时排进落库队列）。
+    pub fn set_translation(&self, infohash: InfoHash, title: String, now: i64) {
+        self.store.set_translation(infohash, title, now);
+    }
+
+    /// 标记一次翻译失败。
+    pub fn fail_translation(&self, infohash: InfoHash, now: i64) {
+        self.store.fail_translation(infohash, now);
     }
 
     /// 聚合仓库（测试与诊断用）。
