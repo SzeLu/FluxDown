@@ -420,29 +420,9 @@ impl Radar {
         self.store.get(infohash)
     }
 
-    /// 取一批待在线翻译的 `(infohash, 原名)`。
-    pub fn translation_candidates(&self, limit: usize, now: i64) -> Vec<(InfoHash, String)> {
-        self.store.translation_candidates(limit, now)
-    }
-
-    /// 标记开始翻译；返回 `false` 表示当前状态不需要翻。
-    pub fn begin_translation(&self, infohash: InfoHash, now: i64) -> bool {
-        self.store.begin_translation(infohash, now)
-    }
-
-    /// 写入中文标题（同时排进落库队列）。
-    pub fn set_translation(&self, infohash: InfoHash, title: String, now: i64) {
-        self.store.set_translation(infohash, title, now);
-    }
-
     /// 写入影视刮削结果（同时排进落库队列）。
     pub fn set_media(&self, infohash: InfoHash, media: media::MediaInfo, now: i64) {
         self.store.set_media(infohash, media, now);
-    }
-
-    /// 标记一次翻译失败。
-    pub fn fail_translation(&self, infohash: InfoHash, now: i64) {
-        self.store.fail_translation(infohash, now);
     }
 
     /// 聚合仓库（测试与诊断用）。

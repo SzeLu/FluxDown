@@ -383,7 +383,7 @@ mod tests {
     struct Fixture {
         service: DaemonService,
         radar: Arc<Radar>,
-        translate: Arc<crate::dht_radar_scrape::ScrapeSettings>,
+        scrape: Arc<crate::dht_radar_scrape::ScrapeSettings>,
         dir: std::path::PathBuf,
     }
 
@@ -429,21 +429,21 @@ mod tests {
             #[cfg(feature = "plugins")]
             None,
         );
-        let translate = crate::dht_radar_scrape::ScrapeSettings::new(
+        let scrape = crate::dht_radar_scrape::ScrapeSettings::new(
             crate::dht_radar_scrape::ScrapeConfig::default(),
             reqwest::Client::new(),
         );
         let service = if wired {
             service
                 .with_dht_radar(Arc::clone(&radar))
-                .with_dht_scrape(Arc::clone(&translate))
+                .with_dht_scrape(Arc::clone(&scrape))
         } else {
             service
         };
         Fixture {
             service,
             radar,
-            translate,
+            scrape,
             dir,
         }
     }
@@ -526,7 +526,7 @@ mod tests {
         // 刮削设置：Key 只回传「已配置」。
         assert!(patched.tmdb_key_set);
         assert!(patched.douban_fallback);
-        assert_eq!(fx.translate.config().tmdb_api_key, "tmdb-secret");
+        assert_eq!(fx.scrape.config().tmdb_api_key, "tmdb-secret");
 
         // 配置写回了 daemon 配置表。
         assert_eq!(
@@ -587,7 +587,7 @@ mod tests {
         )
         .expect("config dto");
         assert!(!cleared.tmdb_key_set);
-        assert!(fx.translate.config().tmdb_api_key.is_empty());
+        assert!(fx.scrape.config().tmdb_api_key.is_empty());
     }
 
     #[tokio::test]
@@ -674,9 +674,21 @@ mod tests {
         assert_eq!(debian.tags.kind, "software");
         assert!(debian.title_zh.is_none());
 
-        // 在线翻译的译文只影响展示，不改原名。
-        store.set_translation([0xabu8; 20], "德邦镜像".to_owned(), 100);
-        let translated: DhtRadarListDto = serde_json::from_value(
+        // 影视刮削结果只影响展示，不改原名。
+        store.set_media(
+            [0xabu8; 20],
+            fluxdown_engine::dht_radar::media::MediaInfo {
+                title_zh: "德邦镜像".to_owned(),
+                original_title: "Debian".to_owned(),
+                year: Some(12),
+                media_type: fluxdown_engine::dht_radar::media::MediaType::Movie,
+                source: fluxdown_engine::dht_radar::media::MediaSource::Tmdb,
+                external_id: "42".to_owned(),
+                ..Default::default()
+            },
+            100,
+        );
+        let scraped: DhtRadarListDto = serde_json::from_value(
             call(
                 &fx,
                 method::DAEMON_DHT_RADAR_LIST,
@@ -686,9 +698,13 @@ mod tests {
             .expect("list"),
         )
         .expect("list dto");
-        assert_eq!(translated.total, 1);
-        assert_eq!(translated.items[0].title_zh.as_deref(), Some("德邦镜像"));
-        assert_eq!(translated.items[0].name.as_deref(), Some("debian.iso"));
+        assert_eq!(scraped.total, 1);
+        assert_eq!(scraped.items[0].title_zh.as_deref(), Some("德邦镜像"));
+        assert_eq!(scraped.items[0].name.as_deref(), Some("debian.iso"));
+        assert_eq!(
+            scraped.items[0].media.as_ref().map(|media| media.year),
+            Some(Some(12))
+        );
 
         // 按语言 / 类型过滤（短码认不出时按「不限」处理）。
         let russian: DhtRadarListDto = serde_json::from_value(
@@ -740,7 +756,7 @@ mod tests {
         assert_eq!(named.items[0].name.as_deref(), Some("debian.iso"));
     }
 
-    /// 手动翻译：没配接口时明确失败；已有译文时幂等返回，不重复发请求。
+    /// 手动刮削：没配数据源时明确失败；已有结果时幂等返回，不重复发请求。
     #[tokio::test]
     async fn scrape_one_is_manual_and_idempotent() {
         let fx = fixture(true).await;

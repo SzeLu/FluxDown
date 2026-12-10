@@ -472,6 +472,33 @@ mod tests {
         assert!(media.overview.contains("巴斯"));
     }
 
+    /// 用 TMDB 真实条目 672 做夹具：验证 `Extended` 版本后缀不会影响电影匹配结果。
+    #[test]
+    fn harry_potter_chamber_of_secrets_tmdb_result_is_mapped() {
+        let json = r#"{"results":[{
+            "id":672,
+            "media_type":"movie",
+            "title":"哈利·波特与密室",
+            "original_title":"Harry Potter and the Chamber of Secrets",
+            "release_date":"2002-11-16",
+            "overview":"暑假期间，家养小精灵多比突然出现在哈利面前，警告他不要返回霍格沃茨，否则将面临巨大的危险。哈利没有听从劝告，仍与罗恩、赫敏开始了第二学年的生活。",
+            "genre_ids":[12,14]
+        }]}"#;
+        let parsed: TmdbSearch = serde_json::from_str(json).expect("tmdb");
+        let media = tmdb_item_to_media(parsed.results.first().expect("item"));
+
+        assert_eq!(media.title_zh, "哈利·波特与密室");
+        assert_eq!(
+            media.original_title,
+            "Harry Potter and the Chamber of Secrets"
+        );
+        assert_eq!(media.year, Some(2002));
+        assert_eq!(media.media_type, MediaType::Movie);
+        assert_eq!(media.source, MediaSource::Tmdb);
+        assert_eq!(media.external_id, "672");
+        assert!(media.overview.contains("多比"));
+    }
+
     #[test]
     fn douban_data_is_extracted_from_page() {
         let html = r#"<script>window.__DATA__ = {"items":[{"title":"肖申克的救赎","year":"1994","url":"https://movie.douban.com/subject/1292052/","overview":"希望"}]};</script>"#;

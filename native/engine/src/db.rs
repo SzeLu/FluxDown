@@ -433,7 +433,7 @@ CREATE TABLE IF NOT EXISTS dht_radar_torrents (
     -- 0 = 尚未写入自动归档副本；1 = 已归档或由导入写入（不参与自动归档）。
     -- 新插入由 upsert / import 显式指定；默认 1 让漏写路径不会触发归档。
     archived INTEGER NOT NULL DEFAULT 1,
-    -- 中文标题（在线翻译 / 影视刮削产物）；NULL = 还没处理过。
+    -- 中文标题（影视刮削产物）；NULL = 还没刮削过。
     title_zh TEXT,
     -- 影视刮削元数据 JSON；NULL = 还没刮削过。
     media_json TEXT
@@ -699,7 +699,7 @@ CREATE TABLE IF NOT EXISTS dht_radar_torrents (
     -- 0 = 尚未写入自动归档副本；1 = 已归档或由导入写入（不参与自动归档）。
     -- 新插入由 upsert / import 显式指定；默认 1 让漏写路径不会触发归档。
     archived INTEGER NOT NULL DEFAULT 1,
-    -- 中文标题（在线翻译 / 影视刮削产物）；NULL = 还没处理过。
+    -- 中文标题（影视刮削产物）；NULL = 还没刮削过。
     title_zh TEXT,
     -- 影视刮削元数据 JSON；NULL = 还没刮削过。
     media_json TEXT
@@ -1595,7 +1595,7 @@ impl Db {
             "INTEGER NOT NULL DEFAULT 1",
         )
         .await?;
-        // DHT 雷达：在线翻译的中文标题（旧库没有这一列）。
+        // DHT 雷达：影视刮削的中文标题（旧库没有这一列）。
         self.add_column_if_missing("dht_radar_torrents", "title_zh", "TEXT")
             .await?;
         self.add_column_if_missing("dht_radar_torrents", "media_json", "TEXT")
@@ -4170,31 +4170,6 @@ impl Db {
         }
         transaction.commit().await?;
         Ok(inserted)
-    }
-
-    /// 在线翻译写回：批量更新中文标题，返回实际更新条数。
-    ///
-    /// 只更新 `title_zh`：翻译任务与采集线程各写各的列，不会互相覆盖名字与体积。
-    pub async fn update_dht_radar_titles(
-        &self,
-        rows: &[(crate::dht_radar::store::InfoHash, String)],
-    ) -> Result<u64, DbError> {
-        if rows.is_empty() {
-            return Ok(0);
-        }
-        let mut transaction = self.pool.begin().await?;
-        let mut updated = 0u64;
-        for (infohash, title) in rows {
-            let result =
-                sqlx::query("UPDATE dht_radar_torrents SET title_zh = $1 WHERE info_hash = $2")
-                    .bind(title)
-                    .bind(crate::dht_radar::store::hex(infohash))
-                    .execute(&mut *transaction)
-                    .await?;
-            updated = updated.saturating_add(result.rows_affected());
-        }
-        transaction.commit().await?;
-        Ok(updated)
     }
 
     /// 影视刮削写回：同时更新中文标题与元数据 JSON。
@@ -10649,21 +10624,6 @@ mod tests {
         assert_eq!(updated.last_seen, 1_200);
         // 中文标题随行读回；重写同一行时没带译文也不会把它清掉（COALESCE）。
         assert_eq!(rows[0].title_zh.as_deref(), Some("乌班图"));
-
-        // 在线翻译写回：只动 title_zh 这一列。
-        assert_eq!(
-            db.update_dht_radar_titles(&[(first.infohash, "德邦 12".to_owned())])
-                .await
-                .expect("translate"),
-            1
-        );
-        let translated = db.load_dht_radar_torrents(10).await.expect("load");
-        let row = translated
-            .iter()
-            .find(|row| row.infohash == first.infohash)
-            .expect("translated row");
-        assert_eq!(row.title_zh.as_deref(), Some("德邦 12"));
-        assert_eq!(row.name, "debian-12.5.iso", "译文不能覆盖原名");
 
         // 影视刮削写回：`title_zh` + `media_json` 同时更新，导出 / 重启后仍可读。
         let media_json = r#"{"titleZh":"冰雪奇缘","originalTitle":"Frozen","year":2013,"mediaType":"movie","overview":"","source":"tmdb","externalId":"13"}"#;

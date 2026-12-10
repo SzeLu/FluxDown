@@ -404,6 +404,16 @@ mod tests {
     }
 
     #[test]
+    fn harry_potter_chamber_of_secrets_release_name_is_cleaned() {
+        let candidates = search_candidates("Harry.Potter.and.the.Chamber.of.Secrets.2002.Extended");
+        assert_eq!(
+            candidates.first().map(String::as_str),
+            Some("harry potter and the chamber of secrets"),
+            "年份与 Extended 版本后缀都不该进入搜索词"
+        );
+    }
+
+    #[test]
     fn bracketed_title_is_kept() {
         let candidates = search_candidates("[Frozen.2013][1080p][Bluray][RARBG]");
         assert_eq!(candidates.first().map(String::as_str), Some("frozen"));

@@ -53,7 +53,7 @@ export interface DhtRadarItemDto {
   magnet: string
   /** 离线识别结果；旧版 daemon 不返回时按 `unknown` 处理。 */
   tags?: DhtRadarTagsDto
-  /** 在线翻译得到的中文标题（未开启翻译或还没翻时为 `undefined`）。 */
+  /** 影视刮削得到的中文标题（没刮削过时为 `undefined`）。 */
   titleZh?: string
   /** 影视刮削结果；没刮削过时为 `undefined`。 */
   media?: DhtRadarMediaDto
@@ -114,7 +114,7 @@ export interface DhtRadarSetConfigParams {
   doubanFallback?: boolean
 }
 
-/** `daemon.dht.radar.translate` 参数。 */
+/** `daemon.dht.radar.scrape` 参数。 */
 export interface DhtRadarScrapeParams {
   infoHash: string
 }

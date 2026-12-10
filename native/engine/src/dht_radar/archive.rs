@@ -62,7 +62,7 @@ pub struct ExportItem {
     /// 最近观测时间（Unix 秒）。
     #[serde(default)]
     pub last_seen: i64,
-    /// 中文标题（在线翻译 / 影视刮削的产物；旧文件没有这个字段）。
+    /// 中文标题（影视刮削的产物；旧文件没有这个字段）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_zh: Option<String>,
     /// 影视刮削元数据 JSON（旧文件没有这个字段）。

@@ -45,7 +45,7 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(200);
 /// 搜索框宽度。
 const SEARCH_WIDTH: f32 = 200.;
-/// 操作列宽度（下载 / 复制 / 翻译三个按钮）。
+/// 操作列宽度（下载 / 复制 / 刮削三个按钮）。
 const ACTIONS_WIDTH: f32 = 200.;
 /// 语言筛选项（短码，与引擎 `classify::Language` 一一对应）；`None` 表示全部。
 const LANGUAGE_FILTERS: [&str; 19] = [
@@ -1024,7 +1024,7 @@ impl DhtRadarView {
         );
         bar.child(
             filter_chip(
-                "dht-radar-translate-panel",
+                "dht-radar-scrape-panel",
                 self.t("dhtRadarScrape"),
                 self.show_scrape,
                 cx,

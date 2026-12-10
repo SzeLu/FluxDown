@@ -55,7 +55,7 @@ pub struct TorrentEntry {
     pub metadata: MetadataState,
     /// 从名字离线识别出的语言 / 类型 / 季集等标签。
     pub tags: NameTags,
-    /// 在线翻译 / 影视刮削得到的中文标题（没刮削过时为 `None`）。
+    /// 影视刮削得到的中文标题（没刮削过时为 `None`）。
     pub title_zh: Option<String>,
     /// 影视刮削结果（没刮削过时为 `None`）。
     pub media: Option<MediaInfo>,
@@ -94,11 +94,6 @@ const METADATA_COOLDOWN_SECS: i64 = 600;
 /// 已落库的条目，最近观测时间最多每隔这么久刷新一次库里的 `last_seen`
 /// （避免每次观测都排队写库）。
 const PERSIST_TOUCH_SECS: i64 = 300;
-/// 单条种子的在线翻译尝试次数上限，用完进入冷却。
-const TRANSLATE_MAX_ATTEMPTS: u8 = 3;
-/// 翻译冷却时间（秒）：连续失败后隔一小时再试，避免对着同一个接口反复打。
-const TRANSLATE_COOLDOWN_SECS: i64 = 3600;
-
 /// 排序方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sort {
@@ -155,12 +150,6 @@ struct Stored {
     persisted_at: i64,
     /// 上次尝试抓元数据的时间（Unix 秒），用于轮转候选。
     last_attempt: i64,
-    /// 在线翻译已尝试次数。
-    translate_attempts: u8,
-    /// 翻译冷却到什么时候（Unix 秒）。
-    translate_after: i64,
-    /// 上次翻译尝试时间（Unix 秒），用于轮转候选。
-    translate_attempt_at: i64,
 }
 
 #[derive(Default)]
@@ -242,9 +231,6 @@ impl Store {
                     retry_after: 0,
                     persisted_at: 0,
                     last_attempt: 0,
-                    translate_attempts: 0,
-                    translate_after: 0,
-                    translate_attempt_at: 0,
                 });
                 (true, peers.first().copied(), false)
             }
@@ -311,7 +297,7 @@ impl Store {
     pub fn set_metadata(&self, infohash: InfoHash, summary: MetadataSummary, now: i64) {
         let mut inner = lock(&self.inner);
         if let Some(stored) = inner.torrents.get_mut(&infohash) {
-            // 名字变了（同一 infohash 换了元数据源）：标签跟着重算，旧译文作废。
+            // 名字变了（同一 infohash 换了元数据源）：标签跟着重算，旧刮削结果作废。
             if stored.entry.name != summary.name {
                 stored.entry.tags = summary
                     .name
@@ -320,8 +306,6 @@ impl Store {
                     .unwrap_or_default();
                 stored.entry.title_zh = None;
                 stored.entry.media = None;
-                stored.translate_attempts = 0;
-                stored.translate_after = 0;
             }
             stored.entry.name = summary.name;
             stored.entry.total_size = summary.total_size;
@@ -386,65 +370,12 @@ impl Store {
             .collect()
     }
 
-    /// 按 infohash 取一条聚合结果（手工翻译等单点操作用）。
+    /// 按 infohash 取一条聚合结果（影视刮削等单点操作用）。
     pub fn get(&self, infohash: InfoHash) -> Option<TorrentEntry> {
         lock(&self.inner)
             .torrents
             .get(&infohash)
             .map(|stored| stored.entry.clone())
-    }
-
-    /// 取一批待在线翻译的 `(infohash, 原名)`：已有名字、不是中文、还没有译文、不在冷却中。
-    ///
-    /// 最近观测到的优先，但刚试过一轮的排到队尾（按上次尝试时间升序），
-    /// 这样失败过的条目不会一直占着队头，新采到的条目也不会被饿死。
-    pub fn translation_candidates(&self, limit: usize, now: i64) -> Vec<(InfoHash, String)> {
-        let inner = lock(&self.inner);
-        let mut items: Vec<&Stored> = inner
-            .torrents
-            .values()
-            .filter(|stored| {
-                stored.entry.name.is_some()
-                    && stored.entry.title_zh.is_none()
-                    && stored.entry.tags.language != Language::Chinese
-                    && stored.entry.tags.language != Language::Unknown
-                    && stored.translate_attempts < TRANSLATE_MAX_ATTEMPTS
-                    && stored.translate_after <= now
-            })
-            .collect();
-        items.sort_by(|left, right| {
-            left.translate_attempt_at
-                .cmp(&right.translate_attempt_at)
-                .then_with(|| right.entry.last_seen.cmp(&left.entry.last_seen))
-        });
-        items
-            .into_iter()
-            .take(limit)
-            .filter_map(|stored| {
-                stored
-                    .entry
-                    .name
-                    .clone()
-                    .map(|name| (stored.entry.infohash, name))
-            })
-            .collect()
-    }
-
-    /// 标记开始翻译；返回 `false` 表示当前状态不需要翻（已有译文、在冷却或已放弃）。
-    pub fn begin_translation(&self, infohash: InfoHash, now: i64) -> bool {
-        let mut inner = lock(&self.inner);
-        let Some(stored) = inner.torrents.get_mut(&infohash) else {
-            return false;
-        };
-        if stored.entry.title_zh.is_some()
-            || stored.translate_attempts >= TRANSLATE_MAX_ATTEMPTS
-            || now < stored.translate_after
-        {
-            return false;
-        }
-        stored.translate_attempts = stored.translate_attempts.saturating_add(1);
-        stored.translate_attempt_at = now;
-        true
     }
 
     /// 写入影视刮削结果并排队落库（重启后仍然有效，不必重新刮削一遍）。
@@ -455,33 +386,6 @@ impl Store {
             stored.entry.media = Some(media);
             stored.persisted_at = now;
             inner.pending_persist.insert(infohash);
-        }
-    }
-
-    /// 写入译文并排队落库（历史调用方保留；刮削请用 [`Self::set_media`]）。
-    pub fn set_translation(&self, infohash: InfoHash, title: String, now: i64) {
-        let mut inner = lock(&self.inner);
-        if let Some(stored) = inner.torrents.get_mut(&infohash) {
-            let title = title.trim().to_owned();
-            if title.is_empty() {
-                return;
-            }
-            stored.entry.title_zh = Some(title);
-            stored.translate_attempts = 0;
-            stored.translate_after = 0;
-            stored.persisted_at = now;
-            inner.pending_persist.insert(infohash);
-        }
-    }
-
-    /// 标记一次翻译失败：用完尝试次数后进入冷却，冷却到点再给一轮机会。
-    pub fn fail_translation(&self, infohash: InfoHash, now: i64) {
-        let mut inner = lock(&self.inner);
-        if let Some(stored) = inner.torrents.get_mut(&infohash)
-            && stored.translate_attempts >= TRANSLATE_MAX_ATTEMPTS
-        {
-            stored.translate_attempts = 0;
-            stored.translate_after = now.saturating_add(TRANSLATE_COOLDOWN_SECS);
         }
     }
 
@@ -669,9 +573,6 @@ impl Store {
                     retry_after: 0,
                     persisted_at: row.last_seen,
                     last_attempt: 0,
-                    translate_attempts: 0,
-                    translate_after: 0,
-                    translate_attempt_at: 0,
                 },
             );
             loaded += 1;
@@ -741,9 +642,6 @@ impl Store {
                     retry_after: 0,
                     persisted_at: row.last_seen,
                     last_attempt: 0,
-                    translate_attempts: 0,
-                    translate_after: 0,
-                    translate_attempt_at: 0,
                 },
             );
             added += 1;
@@ -851,7 +749,7 @@ pub struct SavedTorrent {
     pub first_seen: i64,
     /// 最近观测时间（Unix 秒）。
     pub last_seen: i64,
-    /// 中文标题（在线翻译或影视刮削产物，没处理过就是 `None`）。
+    /// 中文标题（影视刮削产物，没刮削过就是 `None`）。
     pub title_zh: Option<String>,
     /// 影视刮削结果 JSON（没刮削过就是 `None`）。
     pub media_json: Option<String>,
@@ -1377,85 +1275,57 @@ mod tests {
     }
 
     #[test]
-    fn search_also_matches_the_translated_title() {
+    fn search_also_matches_the_scraped_title() {
         let store = Store::new(64);
         named(&store, 1, "Холодное сердце 2013 1080p");
-        store.set_translation(hash(1), "冰雪奇缘".to_owned(), NOW);
+        store.set_media(
+            hash(1),
+            MediaInfo {
+                title_zh: "冰雪奇缘".to_owned(),
+                original_title: "Frozen".to_owned(),
+                year: Some(2013),
+                ..Default::default()
+            },
+            NOW,
+        );
         assert_eq!(store.query(Some("冰雪"), Sort::Recent, 0, 10).1, 1);
         assert_eq!(store.query(Some("холод"), Sort::Recent, 0, 10).1, 1);
     }
 
     #[test]
-    fn translation_candidates_skip_chinese_and_rotates() {
+    fn scraped_media_is_stored_and_queued_for_persist() {
         let store = Store::new(64);
-        named(&store, 1, "Холодное сердце 2013");
-        named(&store, 2, "三体 第一季");
-        named(&store, 3, "The Last of Us S02E03");
-
-        let candidates = store.translation_candidates(10, NOW);
-        let hashes: Vec<InfoHash> = candidates.iter().map(|(hash, _)| *hash).collect();
-        assert!(hashes.contains(&hash(1)));
-        assert!(hashes.contains(&hash(3)));
-        assert!(!hashes.contains(&hash(2)), "中文条目不需要翻译");
-        // 名字跟着候选一起给出，调用方不必回查。
-        assert_eq!(
-            candidates
-                .iter()
-                .find(|(candidate, _)| *candidate == hash(1))
-                .map(|(_, name)| name.as_str()),
-            Some("Холодное сердце 2013")
-        );
-
-        // 开始翻译后从队头挪走（本次轮转不重复取同一条）。
-        assert!(store.begin_translation(hash(1), NOW));
-        let next = store.translation_candidates(1, NOW);
-        assert_eq!(next.len(), 1);
-        assert_ne!(next[0].0, hash(1));
-    }
-
-    #[test]
-    fn translation_is_stored_queued_and_not_retried() {
-        let store = Store::new(64);
-        named(&store, 1, "Холодное сердце 2013");
-        // 元数据落库队列先清空，避免和译文混淆。
+        named(&store, 1, "Frozen 2013 1080p");
+        // 元数据落库队列先清空，避免和刮削结果混淆。
         assert_eq!(store.take_pending_persist(10).len(), 1);
 
-        store.set_translation(hash(1), "  冰雪奇缘  ".to_owned(), NOW);
+        store.set_media(
+            hash(1),
+            MediaInfo {
+                title_zh: "冰雪奇缘".to_owned(),
+                original_title: "Frozen".to_owned(),
+                year: Some(2013),
+                media_type: super::super::media::MediaType::Movie,
+                source: super::super::media::MediaSource::Tmdb,
+                external_id: "13".to_owned(),
+                ..Default::default()
+            },
+            NOW,
+        );
         let (page, _) = store.query(None, Sort::Recent, 0, 10);
         assert_eq!(page[0].title_zh.as_deref(), Some("冰雪奇缘"));
+        assert_eq!(
+            page[0]
+                .media
+                .as_ref()
+                .map(|media| media.external_id.as_str()),
+            Some("13")
+        );
 
-        // 译文要跟着落库，重启后不必重新花钱翻。
+        // 刮削结果要跟着落库，重启后不必重新刮一遍。
         let batch = store.take_pending_persist(10);
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].title_zh.as_deref(), Some("冰雪奇缘"));
-
-        // 已有译文不再进候选，重复写也会被忽略。
-        assert!(store.translation_candidates(10, NOW).is_empty());
-        assert!(!store.begin_translation(hash(1), NOW));
-    }
-
-    #[test]
-    fn failed_translation_cools_down_after_max_attempts() {
-        let store = Store::new(64);
-        named(&store, 1, "Холодное сердце 2013");
-        for _ in 0..TRANSLATE_MAX_ATTEMPTS {
-            assert!(store.begin_translation(hash(1), NOW));
-            store.fail_translation(hash(1), NOW);
-        }
-        // 用完一轮：进入冷却，不再进候选。
-        assert!(store.translation_candidates(10, NOW).is_empty());
-        // 冷却到点后重新给一轮机会。
-        let later = NOW + TRANSLATE_COOLDOWN_SECS;
-        assert_eq!(store.translation_candidates(10, later).len(), 1);
-        assert!(store.begin_translation(hash(1), later));
-    }
-
-    #[test]
-    fn empty_translation_is_ignored() {
-        let store = Store::new(64);
-        named(&store, 1, "Холодное сердце 2013");
-        store.set_translation(hash(1), "   ".to_owned(), NOW);
-        let (page, _) = store.query(None, Sort::Recent, 0, 10);
-        assert_eq!(page[0].title_zh, None);
+        assert!(batch[0].media_json.is_some());
     }
 }
