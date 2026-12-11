@@ -72,7 +72,6 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
         let mut actions = Vec::new();
         for entry in ActivityEntry::ALL {
             let button_id = entry.button_id();
-            let optional = entry.toggle().is_some();
             match entry {
                 ActivityEntry::Downloads => routes.push(
                     ShellRoute::new(
@@ -84,31 +83,24 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
                         downloads.clone().into(),
                     )
                     .with_title_bar(downloads_title_bar.clone())
-                    .with_sidebar(downloads_sidebar.clone())
-                    .optional(optional),
+                    .with_sidebar(downloads_sidebar.clone()),
                 ),
-                ActivityEntry::Webhooks => routes.push(
-                    ShellRoute::new(
-                        crate::activity::WEBHOOKS_ROUTE,
-                        button_id,
-                        "activity-webhooks-tooltip",
-                        entry.label_key(),
-                        Icon::new(FluxIcon::Webhook),
-                        push.clone().into(),
-                    )
-                    .optional(optional),
-                ),
-                ActivityEntry::DhtRadar => routes.push(
-                    ShellRoute::new(
-                        crate::activity::DHT_RADAR_ROUTE,
-                        button_id,
-                        "activity-dht-radar-tooltip",
-                        entry.label_key(),
-                        Icon::new(FluxIcon::Globe),
-                        dht_radar.clone().into(),
-                    )
-                    .optional(optional),
-                ),
+                ActivityEntry::Webhooks => routes.push(ShellRoute::new(
+                    crate::activity::WEBHOOKS_ROUTE,
+                    button_id,
+                    "activity-webhooks-tooltip",
+                    entry.label_key(),
+                    Icon::new(FluxIcon::Webhook),
+                    push.clone().into(),
+                )),
+                ActivityEntry::DhtRadar => routes.push(ShellRoute::new(
+                    crate::activity::DHT_RADAR_ROUTE,
+                    button_id,
+                    "activity-dht-radar-tooltip",
+                    entry.label_key(),
+                    Icon::new(FluxIcon::Globe),
+                    dht_radar.clone().into(),
+                )),
                 ActivityEntry::Settings => actions.push(
                     ShellAction::new(
                         button_id,
@@ -117,8 +109,7 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
                         Icon::new(FluxIcon::Settings),
                         move |_, cx| crate::windows::settings::open(cx),
                     )
-                    .layout_id(entry.layout_id())
-                    .optional(optional),
+                    .layout_id(entry.layout_id()),
                 ),
             }
         }
@@ -169,6 +160,8 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
         let translator_for_categories = translator.clone();
         let shutdown_status = crate::power::status(cx);
         let shutdown_port = crate::power::shutdown_port(cx);
+        let game_mode_status = crate::game_mode::status(cx);
+        let game_mode_port = crate::game_mode::port(cx);
         downloads.update(cx, |downloads, _| {
             let host = DownloadHostActions {
                 open_new_download: Some(Rc::new(|context, _, cx| {
@@ -198,6 +191,8 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
                 })),
                 shutdown_status,
                 shutdown: shutdown_port,
+                game_mode_status,
+                game_mode: game_mode_port,
                 on_user_started: Some(Rc::new(crate::progress_windows::user_started)),
                 run_plugin_command: Some(crate::plugin_contributions::command_runner()),
                 plugin_tab_view: Some(crate::plugin_contributions::tab_view_factory()),

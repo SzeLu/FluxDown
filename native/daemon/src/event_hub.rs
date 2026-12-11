@@ -769,9 +769,10 @@ impl fluxdown_engine::events::EventSink for DaemonEngineEventSink {
                 return;
             }
             EngineEvent::TaskChanged(task) => {
-                self.0.publish_with_runtime_stats(DaemonEvent::TaskChanged(
-                    fluxdown_engine_protocol::task_info_to_dto(*task),
-                ));
+                self.0
+                    .publish_with_runtime_stats(DaemonEvent::TaskChanged(Box::new(
+                        fluxdown_engine_protocol::task_info_to_dto(*task),
+                    )));
                 return;
             }
             EngineEvent::TasksChanged(tasks) => {
@@ -1405,6 +1406,7 @@ mod tests {
             source_bytes: Default::default(),
             properties: Default::default(),
             html_only: false,
+            request_method: String::new(),
         }
     }
 
@@ -1712,7 +1714,7 @@ mod tests {
             let id = format!("small-{index}");
             hub.publish_locked_at(
                 &mut state,
-                DaemonEvent::TaskChanged(traffic_task(&id, 0, 0, 0)),
+                DaemonEvent::TaskChanged(Box::new(traffic_task(&id, 0, 0, 0))),
                 start,
             );
             // No nonzero task EMA, and no intermediate progress is required.
@@ -1765,7 +1767,7 @@ mod tests {
         assert_eq!(accounting.window_bytes(), (1_000, 200));
         assert_eq!((accounting.active, accounting.pending), (1, 0));
         accounting.apply(
-            &DaemonEvent::TaskChanged(traffic_task("resumed", 2, 8_005_000, 9_005_000)),
+            &DaemonEvent::TaskChanged(Box::new(traffic_task("resumed", 2, 8_005_000, 9_005_000))),
             start,
         );
         accounting.apply(&traffic_progress("resumed", 1, 8_005_000, 9_005_000), start);
@@ -1851,7 +1853,7 @@ mod tests {
         accounting.apply(&traffic_progress("hls", 3, 5 * MIB, 0), start);
         assert_eq!(accounting.window_bytes().0, 2 * MIB);
         accounting.apply(
-            &DaemonEvent::TaskChanged(traffic_task("hls", 1, 5 * MIB, 0)),
+            &DaemonEvent::TaskChanged(Box::new(traffic_task("hls", 1, 5 * MIB, 0))),
             start,
         );
         accounting.apply(&traffic_progress("hls", 1, 6 * MIB, 0), start);
@@ -1998,7 +2000,7 @@ mod tests {
         let mut accounting =
             super::RuntimeAccounting::new(&[traffic_task("steady", 0, 0, 0)], start);
         accounting.apply(
-            &DaemonEvent::TaskChanged(traffic_task("steady", 1, 0, 0)),
+            &DaemonEvent::TaskChanged(Box::new(traffic_task("steady", 1, 0, 0))),
             start,
         );
         for tick in 1..=200_u64 {
@@ -2027,7 +2029,10 @@ mod tests {
             let id = format!("small-{index}");
             let begin = start + std::time::Duration::from_millis(index * 10);
             let end = begin + std::time::Duration::from_millis(10);
-            accounting.apply(&DaemonEvent::TaskChanged(traffic_task(&id, 1, 0, 0)), begin);
+            accounting.apply(
+                &DaemonEvent::TaskChanged(Box::new(traffic_task(&id, 1, 0, 0))),
+                begin,
+            );
             accounting.apply(&traffic_progress(&id, 3, MIB, 0), end);
             if index % 10 == 9 && index >= 299 {
                 assert_eq!(accounting.rates(end), (100 * MIB, 0), "file {index}");
@@ -2174,9 +2179,9 @@ mod tests {
         };
         for index in 0..300_u64 {
             let id = format!("t{index}");
-            hub.publish(DaemonEvent::TaskChanged(task(&id, 1)));
+            hub.publish(DaemonEvent::TaskChanged(Box::new(task(&id, 1))));
             hub.publish(DaemonEvent::TaskRuntimeChanged(sample(&id, index + 1)));
-            hub.publish(DaemonEvent::TaskChanged(task(&id, 3)));
+            hub.publish(DaemonEvent::TaskChanged(Box::new(task(&id, 3))));
             // 完成后迟到的采样不得把条目加回快照。
             hub.publish(DaemonEvent::TaskRuntimeChanged(sample(&id, index + 10_000)));
         }

@@ -365,6 +365,8 @@ pub struct AgentSnapshot {
     #[serde(default)]
     pub power: PowerStatusDto,
     #[serde(default)]
+    pub game_mode: crate::GameModeStatusDto,
+    #[serde(default)]
     pub update: crate::UpdateStatusDto,
 }
 
@@ -384,6 +386,7 @@ impl AgentSnapshot {
             link_discovered: self.link_discovered.clone(),
             shell: self.shell.clone(),
             power: self.power,
+            game_mode: self.game_mode,
             update: self.update.clone(),
         }
     }
@@ -433,7 +436,7 @@ pub enum DaemonEvent {
         queue: Option<u64>,
     },
     Engine(WsServerMsg),
-    TaskChanged(TaskDto),
+    TaskChanged(Box<TaskDto>),
     /// 一批任务事实（批量建任务）：语义等同按序逐条应用 [`DaemonEvent::TaskChanged`]。
     TasksChanged(Vec<TaskDto>),
     TaskDeleted {
@@ -515,6 +518,7 @@ pub enum AgentEvent {
     PendingCapturesChanged(Vec<PendingCaptureDto>),
     ShellChanged(ShellStatusDto),
     PowerChanged(PowerStatusDto),
+    GameModeChanged(crate::GameModeStatusDto),
     UpdateChanged(crate::UpdateStatusDto),
     /// 外部来源未经确认直接建成的任务（免打扰下载 / 系统打开链接 / 拖入 / 插件页面脚本经
     /// `flux.tasks.create` 新建）。一次性通知，不进快照；官方 UI 据此为单任务弹出进度窗口。
@@ -744,6 +748,7 @@ pub fn apply_agent_event(snapshot: &mut AgentSnapshot, event: &AgentEvent) {
         }
         AgentEvent::ShellChanged(shell) => snapshot.shell.clone_from(shell),
         AgentEvent::PowerChanged(power) => snapshot.power = *power,
+        AgentEvent::GameModeChanged(game_mode) => snapshot.game_mode = *game_mode,
         AgentEvent::UpdateChanged(update) => snapshot.update.clone_from(update),
         AgentEvent::CaptureTasksStarted(_) | AgentEvent::CaptureTasksResumed(_) => {}
     }
@@ -1121,8 +1126,8 @@ mod tests {
         // 克隆后索引重建；调用方整体替换 `tasks` 后也不会命中旧下标。
         let mut cloned = snapshot.clone();
         cloned.tasks = vec![task("c"), task("x")];
-        super::apply_daemon_event(&mut cloned, &DaemonEvent::TaskChanged(task("x")));
-        super::apply_daemon_event(&mut cloned, &DaemonEvent::TaskChanged(task("a")));
+        super::apply_daemon_event(&mut cloned, &DaemonEvent::TaskChanged(Box::new(task("x"))));
+        super::apply_daemon_event(&mut cloned, &DaemonEvent::TaskChanged(Box::new(task("a"))));
         assert_eq!(
             cloned
                 .tasks
@@ -1137,7 +1142,7 @@ mod tests {
                 task_id: "x".to_owned(),
             },
         );
-        super::apply_daemon_event(&mut cloned, &DaemonEvent::TaskChanged(task("c")));
+        super::apply_daemon_event(&mut cloned, &DaemonEvent::TaskChanged(Box::new(task("c"))));
         assert_eq!(
             cloned
                 .tasks
@@ -1220,7 +1225,10 @@ mod tests {
         assert_eq!(snapshot.task_runtime["t"].segments[0].active, Some(false));
         let mut active = snapshot.tasks[0].clone();
         active.status = 1;
-        super::apply_daemon_event(&mut snapshot, &DaemonEvent::TaskChanged(active.clone()));
+        super::apply_daemon_event(
+            &mut snapshot,
+            &DaemonEvent::TaskChanged(Box::new(active.clone())),
+        );
         super::apply_daemon_event(
             &mut snapshot,
             &DaemonEvent::TaskRuntimeChanged(crate::TaskRuntimeDto {
@@ -1257,7 +1265,7 @@ mod tests {
         assert_eq!(snapshot.task_runtime["t"].segments[0].downloaded_bytes, 40);
         assert_eq!(snapshot.task_runtime["t"].active_transfers, Some(2));
         active.status = 4;
-        super::apply_daemon_event(&mut snapshot, &DaemonEvent::TaskChanged(active));
+        super::apply_daemon_event(&mut snapshot, &DaemonEvent::TaskChanged(Box::new(active)));
         assert_eq!(snapshot.task_runtime["t"].active_transfers, Some(0));
         assert_eq!(snapshot.task_runtime["t"].segments[0].active, Some(false));
         super::apply_daemon_event(
@@ -1382,7 +1390,7 @@ mod tests {
             let id = format!("t{index}");
             super::apply_daemon_event(
                 &mut snapshot,
-                &DaemonEvent::TaskChanged(sample_task(&id, 1)?),
+                &DaemonEvent::TaskChanged(Box::new(sample_task(&id, 1)?)),
             );
             super::apply_daemon_event(
                 &mut snapshot,
@@ -1391,7 +1399,7 @@ mod tests {
             assert_eq!(snapshot.task_runtime.len(), 1, "{id}");
             // 三条完成路径：TaskChanged / TasksChanged / 引擎 TaskProgress。
             let done = match index % 3 {
-                0 => DaemonEvent::TaskChanged(sample_task(&id, 3)?),
+                0 => DaemonEvent::TaskChanged(Box::new(sample_task(&id, 3)?)),
                 1 => DaemonEvent::TasksChanged(vec![sample_task(&id, 3)?]),
                 _ => progress_frame(&id, 3),
             };

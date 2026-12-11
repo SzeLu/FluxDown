@@ -646,8 +646,8 @@ mod tests {
             daemon_connected: true,
             ..AgentSnapshot::default()
         });
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("a", 1)?));
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("a", 4)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("a", 1)?)));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("a", 4)?)));
         acknowledge_current(&hub, &["a"]);
         hub.publish(fluxdown_protocol::AgentEvent::DaemonConnectionChanged(true));
         hub.record_tray_result(&failed_notice("a"));
@@ -665,7 +665,7 @@ mod tests {
             ..AgentSnapshot::default()
         });
         for id in ["visible", "hidden"] {
-            hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task(id, 1)?));
+            hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task(id, 1)?)));
         }
         let failed = hub.apply_daemon_event(DaemonEvent::TasksChanged(vec![
             tray_task("visible", 4)?,
@@ -678,7 +678,7 @@ mod tests {
         hub.record_tray_result(&failed_notice("visible"));
         assert_eq!(hub.tray_download_dot(), Some(DownloadDot::Failed));
 
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("new", 1)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("new", 1)?)));
         acknowledge_current(&hub, &[]);
         assert_eq!(hub.tray_download_dot(), Some(DownloadDot::Failed));
         hub.acknowledge_tray_downloads("another epoch", failed.sequence, &["hidden".into()]);
@@ -698,8 +698,8 @@ mod tests {
             daemon_connected: true,
             ..AgentSnapshot::default()
         });
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("a", 1)?));
-        let failed = hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("a", 4)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("a", 1)?)));
+        let failed = hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("a", 4)?)));
         hub.publish(AgentEvent::DaemonConnectionChanged(true));
         acknowledge_current(&hub, &[]);
         assert_eq!(hub.tray_download_dot(), None);
@@ -720,13 +720,14 @@ mod tests {
             daemon_connected: true,
             ..AgentSnapshot::default()
         });
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("a", 1)?));
-        let first_failure = hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("a", 4)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("a", 1)?)));
+        let first_failure =
+            hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("a", 4)?)));
         hub.record_tray_result(&failed_notice("a"));
         assert_eq!(hub.tray_download_dot(), Some(DownloadDot::Failed));
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("a", 0)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("a", 0)?)));
         assert_eq!(hub.tray_download_dot(), Some(DownloadDot::Downloading));
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("a", 4)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("a", 4)?)));
         hub.acknowledge_tray_downloads(&first_failure.epoch, first_failure.sequence, &["a".into()]);
         hub.record_tray_result(&failed_notice("a"));
         assert_eq!(hub.tray_download_dot(), Some(DownloadDot::Failed));
@@ -737,8 +738,8 @@ mod tests {
         hub.record_tray_result(&failed_notice("a"));
         assert_eq!(hub.tray_download_dot(), None);
 
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("b", 1)?));
-        let failed = hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("b", 4)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("b", 1)?)));
+        let failed = hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("b", 4)?)));
         hub.record_tray_result(&failed_notice("b"));
         hub.replace_daemon_snapshot(DaemonSnapshot {
             tasks: vec![tray_task("b", 4)?],
@@ -748,8 +749,8 @@ mod tests {
         hub.acknowledge_tray_downloads(&failed.epoch, failed.sequence, &["b".into()]);
         assert_eq!(hub.tray_download_dot(), None);
 
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("c", 1)?));
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("c", 4)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("c", 1)?)));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("c", 4)?)));
         hub.record_tray_result(&failed_notice("c"));
         assert_eq!(hub.tray_download_dot(), Some(DownloadDot::Failed));
         hub.apply_daemon_event(DaemonEvent::Engine(WsServerMsg::TasksSnapshot {
@@ -769,7 +770,7 @@ mod tests {
             daemon_connected: true,
             ..AgentSnapshot::default()
         });
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("old", 1)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("old", 1)?)));
         // Snapshot reconciliation can finish the round before the notice arrives.
         hub.replace_daemon_snapshot(DaemonSnapshot {
             tasks: vec![tray_task("old", 4)?],
@@ -778,10 +779,10 @@ mod tests {
         assert_eq!(hub.tray_download_dot(), Some(DownloadDot::Failed));
         acknowledge_current(&hub, &["old"]);
 
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("new", 1)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("new", 1)?)));
         hub.record_tray_result(&failed_notice("old"));
         assert_eq!(hub.tray_download_dot(), Some(DownloadDot::Downloading));
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("new", 3)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("new", 3)?)));
         hub.record_tray_result(&fluxdown_protocol::TaskNoticeDto {
             event: "task.completed".into(),
             ..failed_notice("new")
@@ -790,9 +791,9 @@ mod tests {
 
         // The same task ID can join a new round by actually resuming.
         acknowledge_current(&hub, &[]);
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("old", 1)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("old", 1)?)));
         hub.record_tray_result(&failed_notice("old"));
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("old", 4)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("old", 4)?)));
         assert_eq!(hub.tray_download_dot(), Some(DownloadDot::Downloading));
         hub.record_tray_result(&failed_notice("old"));
         assert_eq!(hub.tray_download_dot(), Some(DownloadDot::Failed));
@@ -807,11 +808,11 @@ mod tests {
             daemon_connected: true,
             ..AgentSnapshot::default()
         });
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("a", 1)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("a", 1)?)));
         hub.record_tray_result(&failed_notice("a"));
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("a", 0)?));
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("a", 1)?));
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("a", 4)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("a", 0)?)));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("a", 1)?)));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("a", 4)?)));
         assert_eq!(
             hub.tray_download_dot(),
             Some(crate::shell::DownloadDot::Downloading)
@@ -840,7 +841,7 @@ mod tests {
     {
         let hub = AgentEventHub::new(AgentSnapshot::default());
         for (id, row_first) in [("early", false), ("late", true)] {
-            let row = DaemonEvent::TaskChanged(tray_task(id, 1)?);
+            let row = DaemonEvent::TaskChanged(Box::new(tray_task(id, 1)?));
             if row_first {
                 hub.apply_daemon_event(row.clone());
             }
@@ -881,7 +882,7 @@ mod tests {
         let notice = |id: &str, event: &str| -> Result<(), serde_json::Error> {
             if matches!(event, "task.completed" | "task.failed") {
                 let status = if event == "task.completed" { 3 } else { 4 };
-                hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task(id, status)?));
+                hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task(id, status)?)));
             }
             hub.record_tray_result(&fluxdown_protocol::TaskNoticeDto {
                 event: event.to_owned(),
@@ -889,7 +890,7 @@ mod tests {
             });
             if matches!(event, "task.started" | "task.created") {
                 let status = i32::from(event == "task.started");
-                hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task(id, status)?));
+                hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task(id, status)?)));
             }
             Ok(())
         };
@@ -985,18 +986,18 @@ mod tests {
         assert_eq!(hub.tray_download_dot(), Some(DownloadDot::Completed));
         acknowledge_current(&hub, &[]);
 
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("old", 1)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("old", 1)?)));
         assert_eq!(hub.tray_download_dot(), Some(DownloadDot::Downloading));
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("old", 2)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("old", 2)?)));
         acknowledge_current(&hub, &[]);
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("old", 1)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("old", 1)?)));
         assert_eq!(hub.tray_download_dot(), Some(DownloadDot::Downloading));
         acknowledge_current(&hub, &[]);
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("old", 1)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("old", 1)?)));
         assert_eq!(hub.tray_download_dot(), None);
 
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("old", 2)?));
-        hub.apply_daemon_event(DaemonEvent::TaskChanged(tray_task("later", 1)?));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("old", 2)?)));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(tray_task("later", 1)?)));
         hub.replace_daemon_snapshot(DaemonSnapshot {
             tasks: vec![tray_task("old", 2)?, tray_task("later", 3)?],
             ..DaemonSnapshot::default()

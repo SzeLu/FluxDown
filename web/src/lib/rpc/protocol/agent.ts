@@ -205,6 +205,20 @@ export interface PowerStatusDto {
   lowSpeedElapsedSecs?: number | null;
 }
 
+/** 游戏模式当前触发原因。 */
+export type GameModeReason = 'inactive' | 'manual' | 'autoCpu' | 'autoMemory';
+
+/** 游戏模式运行状态（仅桌面独立宿主支持）。 */
+export interface GameModeStatusDto {
+  available?: boolean;
+  active?: boolean;
+  reason?: GameModeReason;
+  manualOverride?: boolean | null;
+  effectiveDownloadLimitBytes?: number;
+  effectiveUploadLimitBytes?: number;
+  currentCpuPercent?: number | null;
+  currentMemoryPercent?: number | null;
+}
 /**
  * agent 自有偏好及其原子版本。`values` 的值类型随键而异（布尔/整数/浮点/字符串，
  * `custom_categories` 可为 JSON 字符串或数组）。

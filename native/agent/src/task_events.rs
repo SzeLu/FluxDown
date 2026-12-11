@@ -496,11 +496,11 @@ mod tests {
     fn task_changed_uses_the_same_transition_rules() {
         let mut tracker = Tracker::default();
         assert_eq!(
-            kinds(&tracker.apply(&DaemonEvent::TaskChanged(task("t", 1)))),
+            kinds(&tracker.apply(&DaemonEvent::TaskChanged(Box::new(task("t", 1))))),
             [("t".to_owned(), TaskEventKind::Start)]
         );
         assert_eq!(
-            kinds(&tracker.apply(&DaemonEvent::TaskChanged(task("t", 3)))),
+            kinds(&tracker.apply(&DaemonEvent::TaskChanged(Box::new(task("t", 3))))),
             [("t".to_owned(), TaskEventKind::Complete)]
         );
     }
@@ -511,7 +511,7 @@ mod tests {
         let mut sequential = Tracker::default();
         let expected: Vec<_> = batch
             .iter()
-            .flat_map(|task| sequential.apply(&DaemonEvent::TaskChanged(task.clone())))
+            .flat_map(|task| sequential.apply(&DaemonEvent::TaskChanged(Box::new(task.clone()))))
             .collect();
         assert_eq!(expected.len(), 3);
 

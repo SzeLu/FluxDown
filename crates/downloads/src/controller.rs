@@ -682,7 +682,7 @@ impl DownloadsController {
         self.store
             .local()
             .iter()
-            .filter(|row| row.state == TaskState::Failed)
+            .filter(|row| row.state == TaskState::Failed && row.request_method.is_empty())
             .map(|row| DownloadsCommand::Resume {
                 task_id: row.key.task_id().to_owned(),
             })
@@ -859,7 +859,7 @@ impl DownloadsController {
                     self.live_speeds.remove(&task.task_id);
                     self.settle_runtime(&task.task_id, task.status);
                 }
-                self.upsert(task.clone());
+                self.upsert(task.as_ref().clone());
                 true
             }
             DaemonEvent::TasksChanged(tasks) => {
@@ -1389,7 +1389,7 @@ mod tests {
         let mut running = task("a");
         running.status = 1;
         for controller in [&mut batched, &mut sequential] {
-            controller.apply_daemon_event(&DaemonEvent::TaskChanged(running.clone()));
+            controller.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(running.clone())));
             controller.apply_daemon_event(&DaemonEvent::TaskRuntimeChanged(
                 fluxdown_protocol::TaskRuntimeDto {
                     task_id: "a".to_owned(),
@@ -1412,7 +1412,7 @@ mod tests {
             structure.wrapping_add(1)
         );
         for event in events {
-            sequential.apply_daemon_event(&DaemonEvent::TaskChanged(event));
+            sequential.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(event)));
         }
         assert_eq!(batched.local, sequential.local);
         assert_eq!(
@@ -1464,7 +1464,7 @@ mod tests {
             let id = format!("t{index}");
             let mut running = task(&id);
             running.status = 1;
-            controller.apply_daemon_event(&DaemonEvent::TaskChanged(running.clone()));
+            controller.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(running.clone())));
             controller
                 .apply_daemon_event(&DaemonEvent::TaskRuntimeChanged(sampled(&id, index + 1)));
             assert!(controller.task_runtime(&id).is_some());
@@ -1472,7 +1472,7 @@ mod tests {
             match index % 3 {
                 0 => {
                     running.status = 3;
-                    controller.apply_daemon_event(&DaemonEvent::TaskChanged(running));
+                    controller.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(running)));
                 }
                 1 => {
                     controller.apply_daemon_event(&DaemonEvent::Engine(
@@ -1525,10 +1525,10 @@ mod tests {
         for (id, status) in [("paused", 2), ("failed", 4)] {
             let mut running = task(id);
             running.status = 1;
-            controller.apply_daemon_event(&DaemonEvent::TaskChanged(running.clone()));
+            controller.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(running.clone())));
             controller.apply_daemon_event(&DaemonEvent::TaskRuntimeChanged(sampled(id, 1)));
             running.status = status;
-            controller.apply_daemon_event(&DaemonEvent::TaskChanged(running));
+            controller.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(running)));
             let runtime = controller.task_runtime(id).expect("runtime kept");
             assert_eq!(runtime.segments.len(), 1);
             assert_eq!(runtime.active_transfers, Some(0));
@@ -1575,11 +1575,11 @@ mod tests {
         assert!(retry_ids(&controller).is_empty());
         controller.stale = false;
         failed.status = 1;
-        controller.apply_daemon_event(&DaemonEvent::TaskChanged(failed.clone()));
+        controller.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(failed.clone())));
         assert_eq!(controller.store.failed_count(), 0);
         assert!(retry_ids(&controller).is_empty());
         failed.status = 4;
-        controller.apply_daemon_event(&DaemonEvent::TaskChanged(failed));
+        controller.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(failed)));
         assert_eq!(retry_ids(&controller), ["failed"]);
         controller.apply_daemon_event(&DaemonEvent::Engine(WsServerMsg::TasksSnapshot {
             tasks: Vec::new(),
@@ -1710,7 +1710,7 @@ mod tests {
         let mut tasks: Vec<_> = (0..20_000).map(|ix| task(&format!("task-{ix}"))).collect();
         let start = std::time::Instant::now();
         for task in &tasks {
-            controller.apply_daemon_event(&DaemonEvent::TaskChanged(task.clone()));
+            controller.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(task.clone())));
         }
         let create_time = start.elapsed();
         assert_eq!(controller.store.local().len(), 20_000);
@@ -1729,7 +1729,7 @@ mod tests {
             task.status = 3;
             task.downloaded_bytes = 128 * 1024;
             task.total_bytes = 128 * 1024;
-            controller.apply_daemon_event(&DaemonEvent::TaskChanged(task.clone()));
+            controller.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(task.clone())));
         }
         assert_eq!(controller.store.generation(), generation + 20_000);
         assert!(
@@ -1938,7 +1938,7 @@ mod tests {
         assert!(controller.apply_daemon_event(&progress_event("t0", 3, "")));
         let after_status = controller.store().counts_generation();
         assert_ne!(after_status, counts);
-        assert!(controller.apply_daemon_event(&DaemonEvent::TaskChanged(task("t2"))));
+        assert!(controller.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(task("t2")))));
         assert_ne!(controller.store().counts_generation(), after_status);
     }
 
@@ -2165,7 +2165,7 @@ mod tests {
         for id in ids {
             let mut running = task(id);
             running.status = 1;
-            controller.apply_daemon_event(&DaemonEvent::TaskChanged(running));
+            controller.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(running)));
             controller.apply_daemon_event(&progress_event(id, 1, ""));
             controller.apply_daemon_event(&DaemonEvent::TaskRuntimeChanged(
                 fluxdown_protocol::TaskRuntimeDto {
@@ -2306,7 +2306,7 @@ mod tests {
 
         let mut paused = snapshot.daemon.tasks[0].clone();
         paused.status = 2;
-        controller.apply_daemon_event(&DaemonEvent::TaskChanged(paused));
+        controller.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(paused)));
         {
             let row = &controller.store().local()[0];
             assert_eq!(row.active_transfers(), Some(0));
@@ -2386,7 +2386,7 @@ mod tests {
         }
 
         task.status = 2;
-        controller.apply_daemon_event(&DaemonEvent::TaskChanged(task));
+        controller.apply_daemon_event(&DaemonEvent::TaskChanged(Box::new(task)));
         let mut later = current;
         later.sample_sequence = 12;
         later.sampled_at_ms = 1;

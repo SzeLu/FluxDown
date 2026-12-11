@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::api_host::AgentApiHost;
 use crate::daemon_client::{DaemonClient, DaemonClientConfig, DaemonClientEvent};
 use crate::event_hub::AgentEventHub;
+use crate::game_mode::GameModeService;
 use crate::gateway::{GatewayService, GatewayShell, load_or_create_bearer};
 use crate::lifecycle::Lifecycle;
 use crate::power::PowerService;
@@ -283,6 +284,12 @@ async fn run_agent(
         power
     });
     let power_task = tokio::spawn(power.clone().run(cancel.clone()));
+    let game_mode = Arc::new(GameModeService::new(
+        events.clone(),
+        Some(daemon.clone()),
+        server.is_none(),
+    ));
+    let game_mode_task = tokio::spawn(game_mode.clone().run(cancel.clone()));
     // 提示音只在桌面宿主播放：headless server 没有「本机用户」，不发声。
     let (sound_tx, sound_task) =
         crate::sound::start(events.clone(), cancel.clone(), server.is_none());
@@ -482,6 +489,7 @@ async fn run_agent(
         GatewayShell {
             shell: shell.clone(),
             power: power.clone(),
+            game_mode: game_mode.clone(),
             lifecycle: lifecycle.clone(),
             notifier: notifier.clone(),
         },
@@ -495,6 +503,7 @@ async fn run_agent(
             state: shell.clone(),
             lifecycle,
             power,
+            game_mode,
             daemon: daemon.clone(),
             events: events.clone(),
             gateway: gateway_service.clone(),
@@ -622,6 +631,7 @@ async fn run_agent(
         ("sound", sound_task),
         ("analytics", analytics_task),
         ("power", power_task),
+        ("game mode", game_mode_task),
         ("shell", shell_task),
     ] {
         match handle.await {

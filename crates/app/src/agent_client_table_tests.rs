@@ -246,12 +246,11 @@ async fn paging_after_handshake_converges_with_changes_arriving_mid_paging() {
         epoch: EPOCH.to_owned(),
         sequence: 10,
         previous: None,
-        event: ServiceEvent::Agent(AgentEvent::Daemon(DaemonEvent::TaskChanged(task(
-            &task_id(7),
-            2,
+        event: ServiceEvent::Agent(AgentEvent::Daemon(DaemonEvent::TaskChanged(Box::new(
+            task(&task_id(7), 2),
         )))),
     };
-    let changed = server.mutate(DaemonEvent::TaskChanged(task(&task_id(7), 3)));
+    let changed = server.mutate(DaemonEvent::TaskChanged(Box::new(task(&task_id(7), 3))));
     assert_eq!(changed.sequence, 11);
     let sync = TableSync::new(EPOCH, 10, Some(2_500), None).expect("tables to load");
     let mut client = start(socket, 10, vec![stale, changed], Some(sync));
@@ -268,12 +267,12 @@ async fn paging_after_handshake_converges_with_changes_arriving_mid_paging() {
         DaemonEvent::TaskDeleted {
             task_id: task_id(5),
         },
-        DaemonEvent::TaskChanged(task("t0001x", 1)),
-        DaemonEvent::TaskChanged(task(&task_id(2_400), 3)),
+        DaemonEvent::TaskChanged(Box::new(task("t0001x", 1))),
+        DaemonEvent::TaskChanged(Box::new(task(&task_id(2_400), 3))),
         DaemonEvent::TaskDeleted {
             task_id: task_id(2_300),
         },
-        DaemonEvent::TaskChanged(task("t2600", 1)),
+        DaemonEvent::TaskChanged(Box::new(task("t2600", 1))),
     ];
     for event in mid {
         let frame = server.mutate(event);
@@ -378,7 +377,7 @@ async fn reload_in_the_connection_loop_routes_command_replies_and_defers_later_f
     assert!(second_ack.is_ok());
 
     // 载入期间的事件：必须等表装入后才出现。
-    let during = server.mutate(DaemonEvent::TaskChanged(task(&task_id(3), 3)));
+    let during = server.mutate(DaemonEvent::TaskChanged(Box::new(task(&task_id(3), 3))));
     publish(&mut peer, &during).await;
     reply(&mut peer, &first, server.page(&first["params"])).await;
     let second = next_page_request(&mut peer).await;

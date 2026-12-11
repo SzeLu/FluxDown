@@ -2166,9 +2166,12 @@ mod tests {
                     sequence: 10,
                     body: SnapshotBody::Daemon(Box::new(header)),
                 };
-                ws.send(frame_message(11, DaemonEvent::TaskChanged(task("t9", 0))))
-                    .await
-                    .unwrap();
+                ws.send(frame_message(
+                    11,
+                    DaemonEvent::TaskChanged(Box::new(task("t9", 0))),
+                ))
+                .await
+                .unwrap();
                 send_response(
                     &mut ws,
                     RpcResponse::success(
@@ -2202,9 +2205,12 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-                ws.send(frame_message(13, DaemonEvent::TaskChanged(task("a0", 0))))
-                    .await
-                    .unwrap();
+                ws.send(frame_message(
+                    13,
+                    DaemonEvent::TaskChanged(Box::new(task("a0", 0))),
+                ))
+                .await
+                .unwrap();
                 loop {
                     let request = read_request(&mut ws).await;
                     assert_eq!(request.method, method::SYSTEM_TASK_PAGE);
@@ -2236,9 +2242,12 @@ mod tests {
                 let reload_rows = ["r0", "r1", "r2"];
                 let request = read_request(&mut ws).await;
                 assert_eq!(request.method, method::SYSTEM_TASK_PAGE);
-                ws.send(frame_message(15, DaemonEvent::TaskChanged(task("r3", 0))))
-                    .await
-                    .unwrap();
+                ws.send(frame_message(
+                    15,
+                    DaemonEvent::TaskChanged(Box::new(task("r3", 0))),
+                ))
+                .await
+                .unwrap();
                 send_response(
                     &mut ws,
                     RpcResponse::success(command.id, serde_json::json!({ "ok": true })),

@@ -4,8 +4,8 @@ import type { JsonValue, ServiceRole } from './common';
 import type { RpcErrorObject } from './error';
 
 export const JSONRPC_VERSION = '2.0';
-/** 当前协议版本；v30 起曾在 v30–v32 增加的云账号 / 配置同步 / AI 助手 / 云端主题市场接口已整体移除。 */
-export const PROTOCOL_VERSION = 32;
+/** 当前协议版本；v30 起曾在 v30–v36 增加的云账号 / 配置同步 / AI 助手 / 云端主题市场 / 云端离线下载接口已整体移除（本 fork 不递增对应版本号）；v33 = 游戏模式（`agent.gameMode.setManual` / `gameModeChanged` / `AgentSnapshot.gameMode`）与浏览器代管 POST 下载（`TaskDto.requestMethod` / `daemon.task.browser*`）（纯增量）。 */
+export const PROTOCOL_VERSION = 33;
 /** 服务端拒绝低于此版本的客户端，握手时不兼容即断开。 */
 export const MIN_PROTOCOL_VERSION = 19;
 /** 服务因 `system.shutdown` 退出时的 WebSocket 关闭原因：客户端据此停止重连与重拉。 */

@@ -41,6 +41,10 @@ const SUPPORTED_ACTIONS: &[&str] = &[
     "page_scripts",
     "page_script_source",
     "plugin_invoke",
+    "browser_download_start",
+    "browser_download_progress",
+    "browser_download_complete",
+    "browser_download_fail",
 ];
 const MAX_CAPTURE_STATUS_IDS: usize = 256;
 
@@ -269,6 +273,22 @@ impl NmhService {
             }
             "plugin_invoke" => self.plugin_invoke(message.msg_id, message.payload).await,
             "sniff_rules" => self.sniff_rules(message.msg_id, message.payload).await,
+            "browser_download_start" => {
+                self.browser_download_start(message.msg_id, message.payload)
+                    .await
+            }
+            "browser_download_progress" => {
+                self.browser_download_progress(message.msg_id, message.payload)
+                    .await
+            }
+            "browser_download_complete" => {
+                self.browser_download_complete(message.msg_id, message.payload)
+                    .await
+            }
+            "browser_download_fail" => {
+                self.browser_download_fail(message.msg_id, message.payload)
+                    .await
+            }
             other => PipeResponse::error(message.msg_id, format!("unknown action: {other}")),
         }
     }
@@ -408,6 +428,127 @@ impl NmhService {
                     .announce_page_started(&result.created_task_ids, &result.resumed_task_ids);
                 PipeResponse::ok_data(msg_id, "ok", serde_json::json!({ "value": result.value }))
             }
+            Err(error) => PipeResponse::error(msg_id, error.message),
+        }
+    }
+
+    async fn browser_download_start(&self, msg_id: u64, payload: Value) -> PipeResponse {
+        let mut params = match serde_json::from_value::<
+            fluxdown_protocol::DaemonBrowserDownloadStartParams,
+        >(payload)
+        {
+            Ok(params) if !params.url.trim().is_empty() => params,
+            Ok(_) => return PipeResponse::error(msg_id, "missing url"),
+            Err(error) => return PipeResponse::error(msg_id, error.to_string()),
+        };
+        if params.save_dir.trim().is_empty() || params.category_route.is_none() {
+            let (default_dir, route) = self.capture.silent_save_dir_and_category_route();
+            if params.save_dir.trim().is_empty() {
+                params.save_dir = default_dir;
+            }
+            if params.category_route.is_none() {
+                params.category_route = route;
+            }
+        }
+        match self
+            .daemon
+            .call_detailed::<_, fluxdown_protocol::CreatedTask>(
+                fluxdown_protocol::method::DAEMON_TASK_BROWSER_START,
+                Some(params),
+            )
+            .await
+        {
+            Ok(created) => {
+                self.capture
+                    .announce_page_started(std::slice::from_ref(&created.task_id), &[]);
+                PipeResponse::ok_data(
+                    msg_id,
+                    "browser download started",
+                    serde_json::json!({ "taskId": created.task_id }),
+                )
+            }
+            Err(error) => PipeResponse::error(msg_id, error.message),
+        }
+    }
+
+    async fn browser_download_progress(&self, msg_id: u64, payload: Value) -> PipeResponse {
+        let params = match serde_json::from_value::<
+            fluxdown_protocol::DaemonBrowserDownloadProgressParams,
+        >(payload)
+        {
+            Ok(params) if !params.task_id.trim().is_empty() => params,
+            Ok(_) => return PipeResponse::error(msg_id, "missing taskId"),
+            Err(error) => return PipeResponse::error(msg_id, error.to_string()),
+        };
+        match self
+            .daemon
+            .call_detailed::<_, fluxdown_protocol::DaemonBrowserDownloadProgressResult>(
+                fluxdown_protocol::method::DAEMON_TASK_BROWSER_PROGRESS,
+                Some(params),
+            )
+            .await
+        {
+            Ok(result) => PipeResponse::ok_data(
+                msg_id,
+                "ok",
+                serde_json::json!({ "cancelled": result.cancelled }),
+            ),
+            Err(error) => PipeResponse::error(msg_id, error.message),
+        }
+    }
+
+    async fn browser_download_complete(&self, msg_id: u64, payload: Value) -> PipeResponse {
+        let params = match serde_json::from_value::<
+            fluxdown_protocol::DaemonBrowserDownloadCompleteParams,
+        >(payload)
+        {
+            Ok(params)
+                if !params.task_id.trim().is_empty() && !params.source_path.trim().is_empty() =>
+            {
+                params
+            }
+            Ok(_) => return PipeResponse::error(msg_id, "missing taskId or sourcePath"),
+            Err(error) => return PipeResponse::error(msg_id, error.to_string()),
+        };
+        match self
+            .daemon
+            .call_detailed::<_, fluxdown_protocol::TaskDto>(
+                fluxdown_protocol::method::DAEMON_TASK_BROWSER_COMPLETE,
+                Some(params),
+            )
+            .await
+        {
+            Ok(task) => PipeResponse::ok_data(
+                msg_id,
+                "browser download completed",
+                serde_json::json!({
+                    "taskId": task.task_id,
+                    "saveDir": task.save_dir,
+                    "fileName": task.file_name,
+                }),
+            ),
+            Err(error) => PipeResponse::error(msg_id, error.message),
+        }
+    }
+
+    async fn browser_download_fail(&self, msg_id: u64, payload: Value) -> PipeResponse {
+        let params = match serde_json::from_value::<
+            fluxdown_protocol::DaemonBrowserDownloadFailParams,
+        >(payload)
+        {
+            Ok(params) if !params.task_id.trim().is_empty() => params,
+            Ok(_) => return PipeResponse::error(msg_id, "missing taskId"),
+            Err(error) => return PipeResponse::error(msg_id, error.to_string()),
+        };
+        match self
+            .daemon
+            .call_detailed::<_, serde_json::Value>(
+                fluxdown_protocol::method::DAEMON_TASK_BROWSER_FAIL,
+                Some(params),
+            )
+            .await
+        {
+            Ok(_) => PipeResponse::ok(msg_id, "browser download failed"),
             Err(error) => PipeResponse::error(msg_id, error.message),
         }
     }
@@ -694,6 +835,8 @@ fn select_task_briefs(
         .collect()
 }
 
+/// 一条中继连接：按序一问一答直到对端关闭。每个中继另持一条从不发请求的监视连接
+/// （`native/nmh` 靠它的 EOF 感知本进程退出），所以这里不能给空闲连接加超时。
 async fn handle_stream<S>(mut stream: S, service: NmhService) -> Result<(), std::io::Error>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -1830,6 +1973,8 @@ pub mod registry {
                 lib.join("Thorium").join("NativeMessagingHosts"),
                 // Norton Neo (Chromium-based AI browser; user-reported, #623/#653).
                 lib.join("Neo").join("NativeMessagingHosts"),
+                // Helium 先读自己的目录再读 Chrome 的；只装 Helium 的机器没有 Chrome 目录（#1375）。
+                lib.join("net.imput.helium").join("NativeMessagingHosts"),
             ]
         }
 
@@ -1866,6 +2011,7 @@ pub mod registry {
                 "Mozilla" => "Firefox",
                 "Thorium" => "Thorium",
                 "Neo" => "Neo",
+                "net.imput.helium" => "Helium",
                 "" => "Unknown browser",
                 other => other,
             }
@@ -1904,6 +2050,8 @@ pub mod registry {
                 config.join("thorium").join("NativeMessagingHosts"),
                 // Norton Neo (Chromium-based AI browser; user-reported, #623/#653).
                 config.join("neo").join("NativeMessagingHosts"),
+                // Helium（#1321）：数据目录名来自其 Linux 品牌补丁。
+                config.join("net.imput.helium").join("NativeMessagingHosts"),
                 var_app
                     .join("com.google.Chrome")
                     .join("config")
@@ -2016,6 +2164,7 @@ pub mod registry {
                 "vivaldi" => "Vivaldi",
                 "thorium" => "Thorium",
                 "neo" => "Neo",
+                "net.imput.helium" => "Helium",
                 ".mozilla" => "Firefox",
                 ".librewolf" => "LibreWolf",
                 ".zen" => "Zen Browser",
@@ -2449,6 +2598,24 @@ pub mod registry {
                         "Edge Beta"
                     );
                 }
+            }
+
+            /// Helium 的清单目录以反向域名命名（macOS / Linux 相同），诊断里显示为浏览器名。
+            #[test]
+            fn helium_registers_in_its_own_folder() {
+                use super::{chromium_nmh_dirs, label_for_dir};
+                let dirs = chromium_nmh_dirs();
+                let helium = dirs
+                    .iter()
+                    .find(|dir| dir.ends_with("net.imput.helium/NativeMessagingHosts"));
+                assert!(
+                    helium.is_some(),
+                    "missing Helium in chromium_nmh_dirs: {dirs:?}"
+                );
+                assert_eq!(
+                    helium.map(|dir| label_for_dir(dir)).as_deref(),
+                    Some("Helium")
+                );
             }
 
             #[test]
