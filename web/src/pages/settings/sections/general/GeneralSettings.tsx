@@ -6,6 +6,9 @@ import { useAgent } from '../../../../lib/rpc'
 import { Switch } from '../../../../ui'
 import { HIDE_TASK_SOURCE_PREF } from '../../../downloads/model/viewPrefs'
 import { PrefSwitchRow, SettingsPage, SettingsRow, SettingsSection, setPref, usePrefRaw } from '../../kit'
+import { usePluginActivityEntries } from '../../../plugins/usePluginContributions'
+import { isHidden } from '../../../../shell/chromeLayout'
+import { setChromeItemHidden, useChromeLayout } from '../../../../shell/chromeStore'
 
 /** `ui.show_sidebar_devices` 三态：未设置 = 有其他直连设备时自动显示；开关显示有效值。 */
 function SidebarDevicesRow() {
@@ -22,6 +25,8 @@ function SidebarDevicesRow() {
 
 export function GeneralSettings() {
   const t = useT()
+  const pluginEntries = usePluginActivityEntries()
+  const layout = useChromeLayout()
   return (
     <SettingsPage title={t('settingsCatGeneral')} description={t('settingsCatGeneralDesc')}>
       <SettingsSection title={t('settingsGroupSystem')}>
@@ -38,6 +43,14 @@ export function GeneralSettings() {
       </SettingsSection>
       <SettingsSection title={t('activityBarSection')} subtitle={t('activityBarSectionDesc')}>
         <PrefSwitchRow prefKey="ui.show_activity_webhooks" fallback titleKey="showActivityWebhooks" descKey="showActivityWebhooksDesc" />
+        {pluginEntries.map((entry) => {
+          const visible = !isHidden(layout, entry.id)
+          return (
+            <SettingsRow key={entry.id} title={entry.label} description={entry.pluginName} compact>
+              <Switch checked={visible} onCheckedChange={(next) => setChromeItemHidden(entry.id, !next)} aria-label={entry.label} />
+            </SettingsRow>
+          )
+        })}
       </SettingsSection>
     </SettingsPage>
   )

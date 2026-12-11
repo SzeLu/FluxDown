@@ -1,7 +1,7 @@
 // 下载页命令的分派规划（纯函数）：本地任务 ≥2 个时合并为一次批量 RPC，
 // 避免逐任务并发请求撑满 agent 的 daemon 通道并造成 N 次快照重发。
 
-import { canResumeSeeding } from './task'
+import { canResumeSeeding, isBrowserOnlyUrl } from './task'
 import type { DownloadTaskView } from './task'
 
 export type LocalTaskAction = 'pause' | 'resume' | 'delete'
@@ -21,6 +21,7 @@ export function planTaskCommand(views: readonly DownloadTaskView[], action: Loca
   const seen = new Set<string>()
   for (const view of views) {
     if (action === 'resume' && view.state === 'completed' && !canResumeSeeding(view)) continue
+    if (action === 'resume' && view.state === 'failed' && isBrowserOnlyUrl(view.url)) continue
     if (!seen.has(view.taskId)) {
       seen.add(view.taskId)
       localIds.push(view.taskId)

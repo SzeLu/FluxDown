@@ -173,6 +173,10 @@ export function canResumeSeeding(view: SeedingFacts): boolean {
   )
 }
 
+/** `blob:` / `data:` 链接只存在于发起它的浏览器标签页上下文，引擎无法恢复或重试。 */
+export function isBrowserOnlyUrl(url: string | null | undefined): boolean {
+  return typeof url === 'string' && /^(blob|data):/i.test(url.trim())
+}
 /**
  * 时间戳 → Unix 秒：Unix 秒字符串按数值，否则按日期解析，都失败为 0。
  */

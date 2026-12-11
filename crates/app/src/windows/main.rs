@@ -133,7 +133,14 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
                 Desktop::set_pref(cx, crate::chrome_layout::CHROME_LAYOUT_PREF, value);
             }),
         };
-        let shell = cx.new(|cx| ShellView::new(translator.clone(), routes, actions, chrome, cx));
+        let shell = cx.new(|cx| {
+            ShellView::new(translator.clone(), routes, actions, chrome, cx)
+                .on_entry_visibility_change(|layout_id, visible, cx| {
+                    if let Some(pref_key) = crate::activity::pref_key_for_layout_id(layout_id) {
+                        Desktop::set_pref(cx, pref_key, serde_json::Value::Bool(visible));
+                    }
+                })
+        });
         // 页面插槽不进 chrome 布局：编辑模式下由插槽自己提供外观切换。
         let title_bar_for_editing = downloads_title_bar.downgrade();
         cx.subscribe(&shell, move |_, event: &ChromeEditingChanged, cx| {

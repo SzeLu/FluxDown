@@ -81,6 +81,38 @@ export function isDownloadHistoryItem(
   return Number.isFinite(settledAt) && now - settledAt > HISTORY_ITEM_AGE_MS;
 }
 
+/**
+ * 浏览器下载项是否应跳过代管（已中断、历史旧记录、或已完成但磁盘文件已不存在）。
+ * 已移动或删除的已完成记录绝不应在桌面端建任务或弹进度窗。
+ */
+export function isSkippedBrowserHandoffItem(
+  item: { state?: string; startTime?: string; endTime?: string; exists?: boolean },
+  now: number,
+): boolean {
+  if (item.state === "interrupted") return true;
+  if (isDownloadHistoryItem(item, now)) return true;
+  if (item.state === "complete" && item.exists === false) return true;
+  return false;
+}
+
+/** 镜像引擎 `native/engine/src/downloader.rs` 的 `BROWSER_HANDOFF_SOURCE_MISSING_MESSAGE`。 */
+export const BROWSER_HANDOFF_SOURCE_MISSING_MESSAGE =
+  "The downloaded file was moved or deleted before archiving";
+
+/**
+ * 归档失败后是否应弹「已回退到浏览器下载」通知。
+ * 仅当源文件仍留在浏览器下载目录时才提示回退；文件已缺失时桌面端已标失败并给出失败提示，
+ * 再弹「已回退到浏览器下载」会与事实矛盾。
+ */
+export function shouldNotifyFallbackOnArchiveFailure(
+  failureMessage: string | undefined,
+  browserItemExists: boolean | undefined,
+): boolean {
+  if (failureMessage?.trim() === BROWSER_HANDOFF_SOURCE_MISSING_MESSAGE) return false;
+  if (browserItemExists === false) return false;
+  return true;
+}
+
 /** 规范化 SW 作用域：仅接受 http(s)，去掉 query / hash。非法返回 null。 */
 export function normalizeScope(scope: string): string | null {
   let parsed: URL;

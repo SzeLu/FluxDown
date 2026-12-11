@@ -11106,21 +11106,63 @@ impl DownloadManager {
 
     /// 浏览器落盘完成后将文件原子移入 FluxDown 目标/分类目录并推进任务到 `Completed(3)`。
     /// 仅接受本进程 `browser_hosted_tasks` 中登记的任务且拒绝符号链接，防止任意路径搬移。
+    /// 任一归档步骤失败（如源文件被删除/移动、符号链接、搬移失败）都会将任务收口为
+    /// `Failed(4)` 并推送 `TaskChanged`，避免任务永久卡在「下载中」。
     pub async fn complete_browser_download(
         &mut self,
         task_id: &str,
         source_path: &Path,
         final_file_name: Option<&str>,
     ) -> Result<TaskInfo, String> {
-        let db_error = |error: DbError| format!("db: {error:#}");
         let Some(hosted) = self.browser_hosted_tasks.remove(task_id) else {
             return Err(format!(
                 "unknown or inactive browser-hosted task: {task_id}"
             ));
         };
+        let last_bytes = hosted.last_bytes;
+        match self
+            .archive_browser_download(task_id, hosted, source_path, final_file_name)
+            .await
+        {
+            Ok(done) => Ok(done),
+            Err(err) => {
+                log_info!(
+                    "[manager] browser-hosted download archive failed: {} ({})",
+                    task_id,
+                    err
+                );
+                if let Err(mark_err) = self
+                    .mark_browser_download_failed(task_id, &err, Some(last_bytes))
+                    .await
+                {
+                    crate::logger::report_warning(
+                        "download-manager",
+                        "mark failed browser-hosted task",
+                        &mark_err,
+                    );
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn archive_browser_download(
+        &mut self,
+        task_id: &str,
+        hosted: BrowserHostedTask,
+        source_path: &Path,
+        final_file_name: Option<&str>,
+    ) -> Result<TaskInfo, String> {
+        let db_error = |error: DbError| format!("db: {error:#}");
         let meta = tokio::fs::symlink_metadata(source_path)
             .await
-            .map_err(|error| format!("stat browser download file: {error:#}"))?;
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    downloader::BROWSER_HANDOFF_SOURCE_MISSING_MESSAGE.to_owned()
+                } else {
+                    format!("stat browser download file: {error:#}")
+                }
+            })?;
         if !meta.file_type().is_file() {
             return Err("browser download source must be a regular file".to_owned());
         }
@@ -11244,10 +11286,9 @@ impl DownloadManager {
         error: &str,
         cancelled: bool,
     ) -> Result<(), String> {
-        let db_error = |error: DbError| format!("db: {error:#}");
-        if self.browser_hosted_tasks.remove(task_id).is_none() {
+        let Some(hosted) = self.browser_hosted_tasks.remove(task_id) else {
             return Ok(());
-        }
+        };
         if cancelled {
             if let Err(err) = self.db.delete_task(task_id).await {
                 crate::logger::report_warning(
@@ -11259,15 +11300,28 @@ impl DownloadManager {
             self.send_tasks_snapshot().await;
             return Ok(());
         }
+        self.mark_browser_download_failed(task_id, error, Some(hosted.last_bytes))
+            .await
+            .map_err(|err| format!("db: {err:#}"))
+    }
+
+    async fn mark_browser_download_failed(
+        &mut self,
+        task_id: &str,
+        error: &str,
+        last_bytes: Option<i64>,
+    ) -> Result<(), DbError> {
         let msg = if error.trim().is_empty() {
             "browser download failed"
         } else {
             error.trim()
         };
-        self.db
-            .update_task_status(task_id, 4, msg)
-            .await
-            .map_err(db_error)?;
+        // report_browser_download_progress 只发实时进度不写库；落失败前同步最后进度，
+        // 避免 TaskChanged 覆盖 UI 行时进度条从 99%/100% 瞬间跳回 0%。
+        if let Some(bytes) = last_bytes.filter(|&bytes| bytes > 0) {
+            self.db.update_task_progress(task_id, bytes).await?;
+        }
+        self.db.update_task_status(task_id, 4, msg).await?;
         if let Ok(Some(failed)) = self.db.load_task_by_id(task_id).await {
             self.sink
                 .emit(EngineEvent::TaskChanged(Box::new(failed.clone())));
@@ -14504,10 +14558,9 @@ impl DownloadManager {
         self.sync_queue_occupancy();
     }
 
-    /// 浏览器 POST 接管任务无法恢复：以 [`downloader::POST_ONLY_RESUME_MESSAGE`]
-    /// 落为失败并通知宿主（进度不清，用户回浏览器重新发起即可）。
-    async fn fail_post_only_resume(&mut self, task_id: &str, task: &TaskInfo) {
-        let msg = downloader::POST_ONLY_RESUME_MESSAGE;
+    /// 浏览器代管/POST 任务无法由引擎恢复：以指定稳定消息落为失败并通知宿主
+    /// （进度不清，用户回浏览器重新发起即可）。
+    async fn fail_unresumable_browser_task(&mut self, task_id: &str, task: &TaskInfo, msg: &str) {
         if let Err(error) = self.db.update_task_status(task_id, 4, msg).await {
             crate::logger::report_error("download-manager", "persist task state", &error);
         }
@@ -14684,7 +14737,12 @@ impl DownloadManager {
                 task_id,
                 task.url
             );
-            self.fail_post_only_resume(task_id, &task).await;
+            self.fail_unresumable_browser_task(
+                task_id,
+                &task,
+                downloader::BROWSER_ONLY_RESUME_MESSAGE,
+            )
+            .await;
             return;
         }
         if !request_replaced {
@@ -14711,7 +14769,12 @@ impl DownloadManager {
                                 task_id,
                                 method
                             );
-                            self.fail_post_only_resume(task_id, &task).await;
+                            self.fail_unresumable_browser_task(
+                                task_id,
+                                &task,
+                                downloader::POST_ONLY_RESUME_MESSAGE,
+                            )
+                            .await;
                             return;
                         }
                     }

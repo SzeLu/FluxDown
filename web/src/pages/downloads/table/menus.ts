@@ -51,7 +51,7 @@ import {
   retryFailedInGroup,
   revealTaskFile,
 } from '../model/actions'
-import { canPause, canResumeSeeding, isSeeding } from '../model/task'
+import { canPause, canResumeSeeding, isBrowserOnlyUrl, isSeeding } from '../model/task'
 import type { DownloadTaskView } from '../model/task'
 import { anyActive, anyResumable } from '../model/groupTree'
 import type { GroupCounts } from '../model/groupTree'
@@ -71,7 +71,9 @@ interface TaskMenuContext {
 }
 
 const resumeApplies = (view: DownloadTaskView): boolean =>
-  (view.state !== 'completed' ? view.state !== 'downloading' : canResumeSeeding(view))
+  (view.state !== 'completed'
+    ? view.state !== 'downloading' && !(view.state === 'failed' && isBrowserOnlyUrl(view.url))
+    : canResumeSeeding(view))
 
 const pauseApplies = (view: DownloadTaskView): boolean => canPause(view)
 

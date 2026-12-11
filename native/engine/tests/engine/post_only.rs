@@ -986,7 +986,132 @@ async fn browser_hosted_post_and_blob_archive_end_to_end() {
             .await
             .unwrap_err();
         assert!(err.contains("regular file"), "unexpected error: {err}");
+        let rejected = h
+            .engine
+            .db
+            .load_task_by_id(&blob_task_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            rejected.status, 4,
+            "rejected symlink archive must transition task to Failed(4), not stay Downloading(1)"
+        );
+        assert!(rejected.error_message.contains("regular file"));
     }
+    h.cleanup().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn browser_hosted_missing_or_moved_source_marks_task_failed() {
+    let mut h = Harness::new("browser_hosted_missing_source").await;
+    let browser_dir = h.work_dir.join("browser_downloads");
+    tokio::fs::create_dir_all(&browser_dir).await.unwrap();
+
+    // Case 1: source file deleted before archiving
+    let deleted_path = browser_dir.join("deleted_export.csv");
+    tokio::fs::write(&deleted_path, b"a,b,c").await.unwrap();
+    let deleted_task_id = h
+        .engine
+        .manager
+        .start_browser_download(
+            fluxdown_engine::download_manager::BrowserDownloadStartSpec {
+                url: "blob:https://app.example/deleted".to_owned(),
+                file_name: "deleted_export.csv".to_owned(),
+                save_dir: h.work_dir.to_string_lossy().into_owned(),
+                queue_id: "default".to_owned(),
+                referrer: String::new(),
+                total_bytes: 5,
+                request_method: String::new(),
+                category_route: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        h.engine
+            .manager
+            .report_browser_download_progress(&deleted_task_id, 4, 5, Some(1024))
+            .await
+    );
+    tokio::fs::remove_file(&deleted_path).await.unwrap();
+
+    let err = h
+        .engine
+        .manager
+        .complete_browser_download(&deleted_task_id, &deleted_path, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        fluxdown_engine::downloader::BROWSER_HANDOFF_SOURCE_MISSING_MESSAGE,
+        "unexpected error: {err}"
+    );
+    let deleted_task = h
+        .engine
+        .db
+        .load_task_by_id(&deleted_task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        deleted_task.status, 4,
+        "deleted source must mark task Failed(4) instead of leaving Downloading(1)"
+    );
+    assert_eq!(
+        deleted_task.downloaded_bytes, 4,
+        "archiving failure must preserve last reported browser progress instead of resetting to 0"
+    );
+    assert_eq!(
+        deleted_task.error_message,
+        fluxdown_engine::downloader::BROWSER_HANDOFF_SOURCE_MISSING_MESSAGE
+    );
+    // Case 2: source file moved elsewhere before archiving
+    let orig_path = browser_dir.join("moved_report.pdf");
+    let moved_path = browser_dir.join("relocated_report.pdf");
+    tokio::fs::write(&orig_path, b"%PDF-1.7").await.unwrap();
+    let moved_task_id = h
+        .engine
+        .manager
+        .start_browser_download(
+            fluxdown_engine::download_manager::BrowserDownloadStartSpec {
+                url: "https://service.example/export".to_owned(),
+                file_name: "moved_report.pdf".to_owned(),
+                save_dir: h.work_dir.to_string_lossy().into_owned(),
+                queue_id: "default".to_owned(),
+                referrer: String::new(),
+                total_bytes: 8,
+                request_method: "POST".to_owned(),
+                category_route: None,
+            },
+        )
+        .await
+        .unwrap();
+    tokio::fs::rename(&orig_path, &moved_path).await.unwrap();
+
+    let move_err = h
+        .engine
+        .manager
+        .complete_browser_download(&moved_task_id, &orig_path, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        move_err,
+        fluxdown_engine::downloader::BROWSER_HANDOFF_SOURCE_MISSING_MESSAGE,
+        "unexpected error: {move_err}"
+    );
+    let moved_task = h
+        .engine
+        .db
+        .load_task_by_id(&moved_task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(moved_task.status, 4);
+    assert_eq!(
+        moved_task.error_message,
+        fluxdown_engine::downloader::BROWSER_HANDOFF_SOURCE_MISSING_MESSAGE
+    );
 
     h.cleanup().await;
 }
@@ -1036,7 +1161,10 @@ async fn browser_hosted_blob_fail_refuses_resume() {
         .unwrap()
         .unwrap();
     assert_eq!(after.status, 4);
-    assert!(after.error_message.contains("browser"));
+    assert_eq!(
+        after.error_message,
+        fluxdown_engine::downloader::BROWSER_ONLY_RESUME_MESSAGE
+    );
     assert!(h.requests().is_empty());
     h.cleanup().await;
 }

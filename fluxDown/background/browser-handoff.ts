@@ -26,11 +26,15 @@ import { t } from "@/utils/i18n";
 import { logError, logWarn } from "@/utils/error-log";
 import { hasDownloadsApi } from "@/utils/platform";
 import {
+  BROWSER_HANDOFF_SOURCE_MISSING_MESSAGE,
   basenameFromBrowserPath,
   isBrowserDownloadReadyToStart,
   isBrowserOnlyScheme,
+  isSkippedBrowserHandoffItem,
+  shouldNotifyFallbackOnArchiveFailure,
 } from "@/utils/download-source";
 import {
+  BROWSER_HANDOFF_PROTOCOL_VERSION,
   nmhBrowserDownloadComplete,
   nmhBrowserDownloadFail,
   nmhBrowserDownloadProgress,
@@ -137,6 +141,20 @@ async function settleComplete(
     entry.pollTimer = null;
   }
 
+  if (item.exists === false) {
+    logWarn(
+      "[FluxDown] browser-handoff: downloaded file missing before archive:",
+      entry.downloadId,
+    );
+    await nmhBrowserDownloadFail({
+      taskId: entry.taskId,
+      error: BROWSER_HANDOFF_SOURCE_MISSING_MESSAGE,
+      canceled: false,
+    }).catch(() => {});
+    cleanupTracked(entry.downloadId);
+    return;
+  }
+
   const sourcePath = item.filename?.trim() ?? "";
   if (!sourcePath) {
     logWarn(
@@ -151,7 +169,6 @@ async function settleComplete(
     cleanupTracked(entry.downloadId);
     return;
   }
-
   const fileSize =
     item.fileSize > 0
       ? item.fileSize
@@ -180,18 +197,38 @@ async function settleComplete(
         logWarn("[FluxDown] browser-handoff: erase browser history failed:", e);
       }
     } else {
-      // 归档失败：保留浏览器下载目录里的原文件，绝不删除，同时明确通知用户。
       logWarn(
-        "[FluxDown] browser-handoff: desktop archive failed, file kept in browser downloads:",
+        "[FluxDown] browser-handoff: desktop archive failed:",
         res.message,
       );
-      notify(t("notify.fallbackBrowser"), finalFilename || sourcePath);
+      const latestExists = await checkBrowserFileExists(entry.downloadId);
+      if (shouldNotifyFallbackOnArchiveFailure(res.message, latestExists)) {
+        notify(t("notify.fallbackBrowser"), finalFilename || sourcePath);
+      }
     }
   } catch (e) {
     logError("[FluxDown] browser-handoff: complete RPC threw:", e);
-    notify(t("notify.fallbackBrowser"), finalFilename || sourcePath);
+    const errorMessage = e instanceof Error ? e.message : String(e);
+    await nmhBrowserDownloadFail({
+      taskId: entry.taskId,
+      error: errorMessage,
+      canceled: false,
+    }).catch(() => {});
+    const latestExists = await checkBrowserFileExists(entry.downloadId);
+    if (shouldNotifyFallbackOnArchiveFailure(errorMessage, latestExists)) {
+      notify(t("notify.fallbackBrowser"), finalFilename || sourcePath);
+    }
   } finally {
     cleanupTracked(entry.downloadId);
+  }
+}
+
+async function checkBrowserFileExists(downloadId: number): Promise<boolean | undefined> {
+  try {
+    const items = await browser.downloads.search({ id: downloadId });
+    return items[0]?.exists;
+  } catch {
+    return undefined;
   }
 }
 
@@ -285,6 +322,7 @@ async function promoteToActive(
       mimeType: input.mimeType,
       referrer: input.referrer,
       requestMethod: input.requestMethod,
+      handoffVersion: BROWSER_HANDOFF_PROTOCOL_VERSION,
     });
     const taskId = startRes.data?.taskId;
     if (!startRes.success || !taskId) {
@@ -391,7 +429,7 @@ export async function trackBrowserDownload(
   try {
     const items = await browser.downloads.search({ id: input.downloadId });
     const item = items[0];
-    if (!item || item.state === "interrupted") {
+    if (!item || isSkippedBrowserHandoffItem(item, Date.now())) {
       clearPending(input.downloadId);
       return false;
     }

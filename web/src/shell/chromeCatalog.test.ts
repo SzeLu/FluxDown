@@ -22,13 +22,13 @@ describe('dynamic chrome catalog', () => {
     off()
   })
 
-  test('only downloads and settings are fixed; plugin specs stay hideable', () => {
-    expect(CHROME_CATALOG.filter((spec) => spec.fixed).map((spec) => spec.id)).toEqual(['downloads', 'settings'])
+  test('downloads, settings and plugin specs are all hideable', () => {
+    expect(CHROME_CATALOG.filter((spec) => spec.fixed).map((spec) => spec.id)).toEqual([])
     const spec = { id: 'plugin:a@x:dash', defaultZone: 'railTop' as const, families: ['rail', 'title'] as const }
     setPluginChromeSpecs([spec])
     const layout = normalizeLayout({ hidden: ['plugin:a@x:dash', 'downloads', 'settings', 'dht-radar'] }, getChromeCatalog())
     // 存储值没摆放 diskFree：默认隐藏条目按目录顺序加入。
-    expect(layout.hidden).toEqual(['dht-radar', 'diskFree', 'plugin:a@x:dash'])
+    expect(layout.hidden).toEqual(['downloads', 'dht-radar', 'settings', 'diskFree', 'plugin:a@x:dash'])
     setPluginChromeSpecs([])
   })
 })

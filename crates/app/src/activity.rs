@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use fluxdown_ui_settings::ActivityBarToggle;
 use fluxdown_ui_shell::{RouteId, ShellView};
 use fluxdown_ui_theme::{THEME_MODE_KEY, ThemePreference, active_theme};
-use gpui::{App, Context, Window};
+use gpui::{App, Context, WeakEntity, Window};
 
 use crate::app::Desktop;
 
@@ -81,29 +81,65 @@ impl ActivityEntry {
         }
     }
 
-    /// 可选入口的可见性开关（偏好缺省视为显示）；`None` = 固定显示。
+    /// 可选入口的可见性开关（偏好缺省视为显示）；`None` = 无对应可见性偏好。
     pub(crate) const fn toggle(self) -> Option<ActivityBarToggle> {
         match self {
             Self::Downloads | Self::Settings => None,
-            Self::Webhooks => Some(ActivityBarToggle {
+            Self::Webhooks => Some(ActivityBarToggle::Pref {
                 pref_key: "ui.show_activity_webhooks",
                 title_key: "showActivityWebhooks",
                 desc_key: "showActivityWebhooksDesc",
             }),
-            Self::DhtRadar => Some(ActivityBarToggle {
+            Self::DhtRadar => Some(ActivityBarToggle::Pref {
                 pref_key: "ui.show_activity_dht_radar",
                 title_key: "showActivityDhtRadar",
                 desc_key: "showActivityDhtRadarDesc",
             }),
         }
     }
+
+    /// 能力门控：本 fork 的活动入口均为本地能力，恒可用（云端门控入口已随云账号移除）。
+    fn available(self, _desktop: &Desktop) -> bool {
+        true
+    }
+
+    /// 对应的可见性偏好键；`None` = 无对应偏好。
+    pub(crate) fn pref_key(self) -> Option<&'static str> {
+        match self.toggle() {
+            Some(ActivityBarToggle::Pref { pref_key, .. }) => Some(pref_key),
+            Some(ActivityBarToggle::Plugin { .. }) | None => None,
+        }
+    }
 }
 
-/// 设置页「活动栏」分区的开关行，与活动栏同序。
-pub(crate) fn toggles(_cx: &App) -> Vec<ActivityBarToggle> {
+/// 布局条目 id → 对应的可见性偏好键（用于自定义布局与设置「界面入口」双向绑定）。
+pub(crate) fn pref_key_for_layout_id(layout_id: &str) -> Option<&'static str> {
     ActivityEntry::ALL
         .into_iter()
+        .find(|entry| entry.layout_id() == layout_id)
+        .and_then(ActivityEntry::pref_key)
+}
+
+/// 刷新已打开设置窗口中的「界面入口」开关列表（内置可用性或插件动态贡献变化时调用）。
+pub(crate) fn sync_settings_activity_bar(cx: &mut App) {
+    if let Some(settings) = Desktop::global(cx)
+        .settings_view
+        .as_ref()
+        .and_then(WeakEntity::upgrade)
+    {
+        let toggles = toggles(cx);
+        settings.update(cx, |settings, cx| settings.set_activity_bar(toggles, cx));
+    }
+}
+
+/// 设置页「界面入口」分区的开关行：内置可用入口在前，插件动态活动页在后。
+pub(crate) fn toggles(cx: &App) -> Vec<ActivityBarToggle> {
+    let desktop = Desktop::global(cx);
+    ActivityEntry::ALL
+        .into_iter()
+        .filter(|entry| entry.available(desktop))
         .filter_map(ActivityEntry::toggle)
+        .chain(crate::plugin_contributions::activity_toggles(cx))
         .collect()
 }
 
@@ -114,14 +150,21 @@ pub(crate) fn apply_visibility(
     cx: &mut Context<ShellView>,
 ) {
     for entry in ActivityEntry::ALL {
-        let Some(toggle) = entry.toggle() else {
+        let Some(pref_key) = entry.pref_key() else {
             continue;
         };
-        let visible = preferences
-            .get(toggle.pref_key)
+        let visibility = if !entry.available(Desktop::global(cx)) {
+            fluxdown_ui_shell::EntryVisibility::Unavailable
+        } else if preferences
+            .get(pref_key)
             .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true);
-        shell.set_entry_visible(entry.button_id(), visible, cx);
+            .unwrap_or(true)
+        {
+            fluxdown_ui_shell::EntryVisibility::Visible
+        } else {
+            fluxdown_ui_shell::EntryVisibility::Hidden
+        };
+        shell.set_entry_visibility(entry.button_id(), visibility, cx);
     }
 }
 

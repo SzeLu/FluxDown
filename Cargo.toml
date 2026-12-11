@@ -83,6 +83,7 @@ gpui-fast-windows = { path = "third_party/gpui-fast-windows" }
 # 窗口直接消失」。副本补上 GB2312 / KSC5601（含 G0 / G1 两种形式）、ASCII / UTF-8 复位与混合段，
 # 未知转义改为宽松跳过，保证 IME 文本不会 panic。上游修复后删除本条与 third_party/xim-ctext。
 xim-ctext = { path = "third_party/xim-ctext" }
+gpui-fast-macos = { path = "third_party/gpui-fast-macos" }
 
 [profile.dev]
 codegen-units = 16
