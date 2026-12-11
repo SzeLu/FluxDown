@@ -61,6 +61,7 @@ struct PropertiesForm {
     cookies_configured_label: SharedString,
     scheduled_hint: SharedString,
     copy_text: SharedString,
+    copied_text: SharedString,
 }
 
 impl PropertiesForm {
@@ -87,6 +88,7 @@ impl PropertiesForm {
             cookies_configured_label: translator.text("taskEditCookiesConfigured").into(),
             scheduled_hint: translator.text("taskEditScheduledHint").into(),
             copy_text: translator.text("copy").into(),
+            copied_text: translator.text("urlCopied").into(),
         }
     }
 
@@ -577,7 +579,7 @@ impl Render for PropertiesForm {
         };
         let mut body = form(cx).child(form_field(
             self.url_label.clone(),
-            h_url(&snapshot.url, &self.copy_text, cx),
+            h_url(&snapshot.url, &self.copy_text, self.copied_text.clone(), cx),
             None,
             cx,
         ));
@@ -690,7 +692,12 @@ impl Render for PropertiesForm {
     }
 }
 
-fn h_url(url: &str, copy: &str, cx: &Context<PropertiesForm>) -> impl IntoElement {
+fn h_url(
+    url: &str,
+    copy: &str,
+    copied: SharedString,
+    cx: &Context<PropertiesForm>,
+) -> impl IntoElement {
     use gpui_component::h_flex;
     let value = url.to_owned();
     h_flex()
@@ -709,8 +716,9 @@ fn h_url(url: &str, copy: &str, cx: &Context<PropertiesForm>) -> impl IntoElemen
             Button::new("task-edit-copy-url")
                 .control(cx)
                 .label(copy.to_owned())
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()))
+                .on_click(move |_, window, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()));
+                    window.push_notification(toast::success(copied.clone()), cx);
                 }),
         )
 }

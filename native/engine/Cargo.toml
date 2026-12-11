@@ -3,6 +3,10 @@ name = "fluxdown_engine"
 version = "0.1.0"
 edition = "2024"
 
+[package.metadata.cargo-machete]
+# 包名 `md-5` 的 lib 名是 `md5`（`file_hash.rs`），machete 按包名匹配会误报。
+ignored = ["md-5"]
+
 [lints]
 workspace = true
 

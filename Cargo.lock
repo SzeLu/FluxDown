@@ -3535,7 +3535,6 @@ dependencies = [
  "fluxdown_protocol",
  "futures-util",
  "mimalloc",
- "reqwest 0.12.28",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

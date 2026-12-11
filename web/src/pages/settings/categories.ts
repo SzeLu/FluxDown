@@ -2,11 +2,12 @@
 // 后续「设置页」agent：为每个分类提供真实的 `Component`（替换 `SettingsCategoryStub`）。
 // 路由 `/settings/$category` 的 `$category` 即这里的 `id`。
 
-import { Code, Download, Gauge, Globe, HardDrive, Info, Magnet, Package, Palette, Settings } from 'lucide-react'
+import { Code, Download, Gauge, Globe, HardDrive, Info, Magnet, Network, Package, Palette, Settings } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { AboutSettings } from './sections/about'
 import { ApiSettings } from './sections/api'
+import { DhtRadarSettings } from './sections/dhtRadar'
 import { DoctorSettings } from './sections/doctor'
 import { ExtensionsSettings } from './sections/extensions'
 import { AppearanceSettings } from './sections/appearance'
@@ -21,6 +22,7 @@ export type SettingsCategoryId =
   | 'appearance'
   | 'download'
   | 'bt'
+  | 'dht_radar'
   | 'ed2k'
   | 'proxy'
   | 'api'
@@ -42,6 +44,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
   { id: 'appearance', labelKey: 'settingsCatAppearance', descKey: 'settingsCatAppearanceDesc', icon: Palette, Component: AppearanceSettings },
   { id: 'download', labelKey: 'settingsCatDownload', descKey: 'settingsCatDownloadDesc', icon: Download, Component: DownloadSettings },
   { id: 'bt', labelKey: 'settingsCatBt', descKey: 'settingsCatBtDesc', icon: Magnet, Component: BtSettings },
+  { id: 'dht_radar', labelKey: 'settingsCatDhtRadar', descKey: 'settingsCatDhtRadarDesc', icon: Network, Component: DhtRadarSettings },
   { id: 'ed2k', labelKey: 'settingsCatEd2k', descKey: 'settingsCatEd2kDesc', icon: HardDrive, Component: Ed2kSettings },
   { id: 'proxy', labelKey: 'settingsCatProxy', descKey: 'settingsCatProxyDesc', icon: Globe, Component: ProxySettings },
   { id: 'api', labelKey: 'settingsCatApiService', descKey: 'settingsCatApiServiceDesc', icon: Code, Component: ApiSettings },

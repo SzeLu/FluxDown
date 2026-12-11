@@ -9,7 +9,6 @@ use std::net::SocketAddr;
 use std::sync::{Mutex, MutexGuard};
 
 use super::classify::{self, Kind, Language, NameTags};
-use super::media::MediaInfo;
 
 /// infohash。
 pub type InfoHash = [u8; 20];
@@ -55,10 +54,6 @@ pub struct TorrentEntry {
     pub metadata: MetadataState,
     /// 从名字离线识别出的语言 / 类型 / 季集等标签。
     pub tags: NameTags,
-    /// 影视刮削得到的中文标题（没刮削过时为 `None`）。
-    pub title_zh: Option<String>,
-    /// 影视刮削结果（没刮削过时为 `None`）。
-    pub media: Option<MediaInfo>,
 }
 
 impl TorrentEntry {
@@ -223,8 +218,6 @@ impl Store {
                         last_seen: now,
                         metadata: MetadataState::Pending,
                         tags: NameTags::default(),
-                        title_zh: None,
-                        media: None,
                     },
                     peers: peers.clone(),
                     attempts: 0,
@@ -297,15 +290,13 @@ impl Store {
     pub fn set_metadata(&self, infohash: InfoHash, summary: MetadataSummary, now: i64) {
         let mut inner = lock(&self.inner);
         if let Some(stored) = inner.torrents.get_mut(&infohash) {
-            // 名字变了（同一 infohash 换了元数据源）：标签跟着重算，旧刮削结果作废。
+            // 名字变了（同一 infohash 换了元数据源）：标签跟着重算。
             if stored.entry.name != summary.name {
                 stored.entry.tags = summary
                     .name
                     .as_deref()
                     .map(classify::classify)
                     .unwrap_or_default();
-                stored.entry.title_zh = None;
-                stored.entry.media = None;
             }
             stored.entry.name = summary.name;
             stored.entry.total_size = summary.total_size;
@@ -370,25 +361,6 @@ impl Store {
             .collect()
     }
 
-    /// 按 infohash 取一条聚合结果（影视刮削等单点操作用）。
-    pub fn get(&self, infohash: InfoHash) -> Option<TorrentEntry> {
-        lock(&self.inner)
-            .torrents
-            .get(&infohash)
-            .map(|stored| stored.entry.clone())
-    }
-
-    /// 写入影视刮削结果并排队落库（重启后仍然有效，不必重新刮削一遍）。
-    pub fn set_media(&self, infohash: InfoHash, media: MediaInfo, now: i64) {
-        let mut inner = lock(&self.inner);
-        if let Some(stored) = inner.torrents.get_mut(&infohash) {
-            stored.entry.title_zh = Some(media.title_zh.clone());
-            stored.entry.media = Some(media);
-            stored.persisted_at = now;
-            inner.pending_persist.insert(infohash);
-        }
-    }
-
     /// 查询一页结果。
     pub fn query(
         &self,
@@ -435,15 +407,6 @@ impl Store {
                         .name
                         .as_deref()
                         .is_some_and(|name| name.to_lowercase().contains(text))
-                        || stored
-                            .entry
-                            .title_zh
-                            .as_deref()
-                            .is_some_and(|title| title.to_lowercase().contains(text))
-                        || stored.entry.media.as_ref().is_some_and(|media| {
-                            media.original_title.to_lowercase().contains(text)
-                                || media.overview.to_lowercase().contains(text)
-                        })
                         || hex(&stored.entry.infohash).contains(text)
                 }
             })
@@ -545,10 +508,6 @@ impl Store {
                     stored.entry.metadata = MetadataState::Ready;
                     stored.entry.tags = classify::classify(&row.name);
                 }
-                stored.entry.title_zh = stored.entry.title_zh.take().or(row.title_zh.clone());
-                if stored.entry.media.is_none() {
-                    stored.entry.media = row.media_json.as_deref().and_then(MediaInfo::from_json);
-                }
                 continue;
             }
             inner.torrents.insert(
@@ -564,8 +523,6 @@ impl Store {
                         last_seen: row.last_seen,
                         metadata: MetadataState::Ready,
                         tags: classify::classify(&row.name),
-                        title_zh: row.title_zh.clone(),
-                        media: row.media_json.as_deref().and_then(MediaInfo::from_json),
                     },
                     // 载入的条目没有 peer 地址（库里不存），也就不会重抓元数据。
                     peers: Vec::new(),
@@ -603,12 +560,6 @@ impl Store {
                     entry.total_size = entry.total_size.or(row.total_size);
                     entry.file_count = entry.file_count.or(row.file_count);
                 }
-                if entry.title_zh.is_none() {
-                    entry.title_zh = row.title_zh.clone();
-                }
-                if entry.media.is_none() {
-                    entry.media = row.media_json.as_deref().and_then(MediaInfo::from_json);
-                }
                 entry.peers = entry.peers.max(row.peers);
                 if row.first_seen > 0 {
                     entry.first_seen = if entry.first_seen <= 0 {
@@ -633,8 +584,6 @@ impl Store {
                         last_seen: row.last_seen,
                         metadata: MetadataState::Ready,
                         tags: classify::classify(&row.name),
-                        title_zh: row.title_zh.clone(),
-                        media: row.media_json.as_deref().and_then(MediaInfo::from_json),
                     },
                     // 导入的条目没有 peer 地址（导出文件不带），不会重抓元数据。
                     peers: Vec::new(),
@@ -691,23 +640,6 @@ impl Store {
                 peers: stored.entry.peers,
                 first_seen: stored.entry.first_seen,
                 last_seen: stored.entry.last_seen,
-                title_zh: stored.entry.title_zh.clone(),
-                media_json: stored
-                    .entry
-                    .media
-                    .as_ref()
-                    .and_then(MediaInfo::to_json)
-                    .or_else(|| {
-                        stored
-                            .entry
-                            .title_zh
-                            .as_ref()
-                            .map(|title| MediaInfo {
-                                title_zh: title.clone(),
-                                ..Default::default()
-                            })
-                            .and_then(|info| info.to_json())
-                    }),
             });
         }
         rows
@@ -749,10 +681,6 @@ pub struct SavedTorrent {
     pub first_seen: i64,
     /// 最近观测时间（Unix 秒）。
     pub last_seen: i64,
-    /// 中文标题（影视刮削产物，没刮削过就是 `None`）。
-    pub title_zh: Option<String>,
-    /// 影视刮削结果 JSON（没刮削过就是 `None`）。
-    pub media_json: Option<String>,
 }
 
 /// 元数据摘要（`info` 字典里展示需要的字段）。
@@ -987,8 +915,6 @@ mod tests {
             peers: 4,
             first_seen: 100,
             last_seen: 900,
-            title_zh: None,
-            media_json: None,
         }]);
         assert_eq!(loaded, 1);
         let (page, _) = store.query(None, Sort::Recent, 0, 10);
@@ -1013,8 +939,6 @@ mod tests {
             peers: 9,
             first_seen: 100,
             last_seen: 200,
-            title_zh: None,
-            media_json: None,
         }]);
         assert_eq!(loaded, 0);
         let (page, _) = store.query(None, Sort::Recent, 0, 10);
@@ -1037,8 +961,6 @@ mod tests {
                 peers: 4,
                 first_seen: 100,
                 last_seen: 300,
-                title_zh: None,
-                media_json: None,
             },
             SavedTorrent {
                 infohash: hash(2),
@@ -1048,8 +970,6 @@ mod tests {
                 peers: 2,
                 first_seen: 50,
                 last_seen: 60,
-                title_zh: None,
-                media_json: None,
             },
         ]);
         assert_eq!(added, 1, "已存在的条目只合并，不重复添加");
@@ -1079,8 +999,6 @@ mod tests {
                 peers: 2,
                 first_seen: 50,
                 last_seen: 60,
-                title_zh: None,
-                media_json: None,
             }]),
             0
         );
@@ -1207,8 +1125,6 @@ mod tests {
             last_seen: 0,
             metadata: MetadataState::Pending,
             tags: NameTags::default(),
-            title_zh: None,
-            media: None,
         };
         assert_eq!(
             entry.magnet(),
@@ -1272,60 +1188,5 @@ mod tests {
         );
         assert_eq!(total, 2, "英文剧集与中文剧集");
         assert!(page.iter().all(|entry| entry.tags.kind == Kind::Series));
-    }
-
-    #[test]
-    fn search_also_matches_the_scraped_title() {
-        let store = Store::new(64);
-        named(&store, 1, "Холодное сердце 2013 1080p");
-        store.set_media(
-            hash(1),
-            MediaInfo {
-                title_zh: "冰雪奇缘".to_owned(),
-                original_title: "Frozen".to_owned(),
-                year: Some(2013),
-                ..Default::default()
-            },
-            NOW,
-        );
-        assert_eq!(store.query(Some("冰雪"), Sort::Recent, 0, 10).1, 1);
-        assert_eq!(store.query(Some("холод"), Sort::Recent, 0, 10).1, 1);
-    }
-
-    #[test]
-    fn scraped_media_is_stored_and_queued_for_persist() {
-        let store = Store::new(64);
-        named(&store, 1, "Frozen 2013 1080p");
-        // 元数据落库队列先清空，避免和刮削结果混淆。
-        assert_eq!(store.take_pending_persist(10).len(), 1);
-
-        store.set_media(
-            hash(1),
-            MediaInfo {
-                title_zh: "冰雪奇缘".to_owned(),
-                original_title: "Frozen".to_owned(),
-                year: Some(2013),
-                media_type: super::super::media::MediaType::Movie,
-                source: super::super::media::MediaSource::Tmdb,
-                external_id: "13".to_owned(),
-                ..Default::default()
-            },
-            NOW,
-        );
-        let (page, _) = store.query(None, Sort::Recent, 0, 10);
-        assert_eq!(page[0].title_zh.as_deref(), Some("冰雪奇缘"));
-        assert_eq!(
-            page[0]
-                .media
-                .as_ref()
-                .map(|media| media.external_id.as_str()),
-            Some("13")
-        );
-
-        // 刮削结果要跟着落库，重启后不必重新刮一遍。
-        let batch = store.take_pending_persist(10);
-        assert_eq!(batch.len(), 1);
-        assert_eq!(batch[0].title_zh.as_deref(), Some("冰雪奇缘"));
-        assert!(batch[0].media_json.is_some());
     }
 }

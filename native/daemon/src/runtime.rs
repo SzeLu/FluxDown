@@ -383,27 +383,6 @@ pub async fn run_with(
         cancel.clone(),
     );
 
-    // 雷达的影视刮削：只在用户点单条资源的「刮削」按钮时发请求。设置来自配置表，
-    // HTTP client 与下载共用进程级 TLS / 代理配置；没配数据源也不影响雷达本身。
-    let scrape_client =
-        match crate::dht_radar_scrape::build_client(&ProxyConfig::from_config_map(&all_config)) {
-            Ok(client) => client,
-            Err(error) => {
-                tracing::warn!(%error, "dht radar scrape client init failed");
-                reqwest::Client::new()
-            }
-        };
-    let dht_scrape = crate::dht_radar_scrape::ScrapeSettings::new(
-        crate::dht_radar_scrape::ScrapeConfig {
-            tmdb_api_key: all_config
-                .get("dht_radar_tmdb_api_key")
-                .cloned()
-                .unwrap_or_default(),
-            douban_fallback: config_enabled(&all_config, "dht_radar_douban_fallback", false),
-        },
-        scrape_client,
-    );
-
     let token =
         load_or_create_token(&data_dir, process_config.token_file_override.as_deref()).await?;
     let blobs = Arc::new(BlobStore::open(data_dir.join("daemon-blobs")).await?);
@@ -420,8 +399,7 @@ pub async fn run_with(
         service_plugin_manager,
     )
     .with_demo_url(process_config.demo_url.clone())
-    .with_dht_radar(dht_radar)
-    .with_dht_scrape(dht_scrape);
+    .with_dht_radar(dht_radar);
     #[cfg(feature = "bt")]
     let service = service.with_bt_guard(service_bt_guard);
     let service = Arc::new(service);

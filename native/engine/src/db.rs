@@ -432,11 +432,7 @@ CREATE TABLE IF NOT EXISTS dht_radar_torrents (
     last_seen BIGINT NOT NULL,
     -- 0 = 尚未写入自动归档副本；1 = 已归档或由导入写入（不参与自动归档）。
     -- 新插入由 upsert / import 显式指定；默认 1 让漏写路径不会触发归档。
-    archived INTEGER NOT NULL DEFAULT 1,
-    -- 中文标题（影视刮削产物）；NULL = 还没刮削过。
-    title_zh TEXT,
-    -- 影视刮削元数据 JSON；NULL = 还没刮削过。
-    media_json TEXT
+    archived INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_dht_radar_torrents_last_seen ON dht_radar_torrents(last_seen);
 ";
@@ -698,11 +694,7 @@ CREATE TABLE IF NOT EXISTS dht_radar_torrents (
     last_seen BIGINT NOT NULL,
     -- 0 = 尚未写入自动归档副本；1 = 已归档或由导入写入（不参与自动归档）。
     -- 新插入由 upsert / import 显式指定；默认 1 让漏写路径不会触发归档。
-    archived INTEGER NOT NULL DEFAULT 1,
-    -- 中文标题（影视刮削产物）；NULL = 还没刮削过。
-    title_zh TEXT,
-    -- 影视刮削元数据 JSON；NULL = 还没刮削过。
-    media_json TEXT
+    archived INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_dht_radar_torrents_last_seen ON dht_radar_torrents(last_seen);
 ";
@@ -1111,8 +1103,6 @@ fn saved_torrent_from_row(
         peers: u32::try_from(peers).unwrap_or(u32::MAX),
         first_seen: row.try_get("first_seen")?,
         last_seen: row.try_get("last_seen")?,
-        title_zh: row.try_get("title_zh")?,
-        media_json: row.try_get("media_json")?,
     }))
 }
 
@@ -1595,11 +1585,6 @@ impl Db {
             "INTEGER NOT NULL DEFAULT 1",
         )
         .await?;
-        // DHT 雷达：影视刮削的中文标题（旧库没有这一列）。
-        self.add_column_if_missing("dht_radar_torrents", "title_zh", "TEXT")
-            .await?;
-        self.add_column_if_missing("dht_radar_torrents", "media_json", "TEXT")
-            .await?;
         // 索引必须在补列之后创建：旧库的 `CREATE TABLE IF NOT EXISTS` 不会补列。
         sqlx::raw_sql(
             "CREATE INDEX IF NOT EXISTS idx_dht_radar_torrents_pending \
@@ -4014,14 +3999,12 @@ impl Db {
         for row in rows {
             sqlx::query(
                 "INSERT INTO dht_radar_torrents \
-                 (info_hash, name, total_size, file_count, peers, first_seen, last_seen, archived, title_zh, media_json) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $9) \
+                 (info_hash, name, total_size, file_count, peers, first_seen, last_seen, archived) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 0) \
                  ON CONFLICT (info_hash) DO UPDATE SET \
                  name = excluded.name, total_size = excluded.total_size, \
                  file_count = excluded.file_count, peers = excluded.peers, \
-                 last_seen = excluded.last_seen, \
-                 title_zh = COALESCE(excluded.title_zh, dht_radar_torrents.title_zh), \
-                 media_json = COALESCE(excluded.media_json, dht_radar_torrents.media_json)",
+                 last_seen = excluded.last_seen",
             )
             .bind(crate::dht_radar::store::hex(&row.infohash))
             .bind(&row.name)
@@ -4030,8 +4013,6 @@ impl Db {
             .bind(i64::from(row.peers))
             .bind(row.first_seen)
             .bind(row.last_seen)
-            .bind(&row.title_zh)
-            .bind(&row.media_json)
             .execute(&mut *transaction)
             .await?;
         }
@@ -4046,7 +4027,7 @@ impl Db {
     ) -> Result<Vec<crate::dht_radar::store::SavedTorrent>, DbError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = sqlx::query(
-            "SELECT info_hash, name, total_size, file_count, peers, first_seen, last_seen, title_zh, media_json \
+            "SELECT info_hash, name, total_size, file_count, peers, first_seen, last_seen \
              FROM dht_radar_torrents ORDER BY last_seen DESC LIMIT $1",
         )
         .bind(limit)
@@ -4093,7 +4074,7 @@ impl Db {
     ) -> Result<Vec<crate::dht_radar::store::SavedTorrent>, DbError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = sqlx::query(
-            "SELECT info_hash, name, total_size, file_count, peers, first_seen, last_seen, title_zh, media_json \
+            "SELECT info_hash, name, total_size, file_count, peers, first_seen, last_seen \
              FROM dht_radar_torrents WHERE archived = 0 \
              ORDER BY info_hash ASC LIMIT $1",
         )
@@ -4151,8 +4132,8 @@ impl Db {
         for row in rows {
             let result = sqlx::query(
                 "INSERT INTO dht_radar_torrents \
-                 (info_hash, name, total_size, file_count, peers, first_seen, last_seen, archived, title_zh, media_json) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9) \
+                 (info_hash, name, total_size, file_count, peers, first_seen, last_seen, archived) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 1) \
                  ON CONFLICT (info_hash) DO NOTHING",
             )
             .bind(crate::dht_radar::store::hex(&row.infohash))
@@ -4162,39 +4143,12 @@ impl Db {
             .bind(i64::from(row.peers))
             .bind(row.first_seen)
             .bind(row.last_seen)
-            .bind(&row.title_zh)
-            .bind(&row.media_json)
             .execute(&mut *transaction)
             .await?;
             inserted = inserted.saturating_add(result.rows_affected());
         }
         transaction.commit().await?;
         Ok(inserted)
-    }
-
-    /// 影视刮削写回：同时更新中文标题与元数据 JSON。
-    pub async fn update_dht_radar_media(
-        &self,
-        rows: &[(crate::dht_radar::store::InfoHash, String, String)],
-    ) -> Result<u64, DbError> {
-        if rows.is_empty() {
-            return Ok(0);
-        }
-        let mut transaction = self.pool.begin().await?;
-        let mut updated = 0u64;
-        for (infohash, title, media_json) in rows {
-            let result = sqlx::query(
-                "UPDATE dht_radar_torrents SET title_zh = $1, media_json = $2 WHERE info_hash = $3",
-            )
-            .bind(title)
-            .bind(media_json)
-            .bind(crate::dht_radar::store::hex(infohash))
-            .execute(&mut *transaction)
-            .await?;
-            updated = updated.saturating_add(result.rows_affected());
-        }
-        transaction.commit().await?;
-        Ok(updated)
     }
 
     /// 删除指定存档行（归档写盘成功后调用），返回删除条数。
@@ -10574,8 +10528,6 @@ mod tests {
             peers: 3,
             first_seen: 100,
             last_seen: 200,
-            title_zh: None,
-            media_json: None,
         };
         let second = SavedTorrent {
             infohash: parse_hex(&"cd".repeat(20)).expect("hash"),
@@ -10585,8 +10537,6 @@ mod tests {
             peers: 1,
             first_seen: 150,
             last_seen: 2_000,
-            title_zh: Some("乌班图".to_owned()),
-            media_json: None,
         };
         db.upsert_dht_radar_torrents(&[first.clone(), second.clone()])
             .await
@@ -10622,28 +10572,6 @@ mod tests {
         assert_eq!(updated.peers, 8);
         assert_eq!(updated.first_seen, 100, "首次观测时间不应被覆盖");
         assert_eq!(updated.last_seen, 1_200);
-        // 中文标题随行读回；重写同一行时没带译文也不会把它清掉（COALESCE）。
-        assert_eq!(rows[0].title_zh.as_deref(), Some("乌班图"));
-
-        // 影视刮削写回：`title_zh` + `media_json` 同时更新，导出 / 重启后仍可读。
-        let media_json = r#"{"titleZh":"冰雪奇缘","originalTitle":"Frozen","year":2013,"mediaType":"movie","overview":"","source":"tmdb","externalId":"13"}"#;
-        assert_eq!(
-            db.update_dht_radar_media(&[(
-                first.infohash,
-                "冰雪奇缘".to_owned(),
-                media_json.to_owned()
-            )])
-            .await
-            .expect("scrape"),
-            1
-        );
-        let scraped = db.load_dht_radar_torrents(10).await.expect("load");
-        let row = scraped
-            .iter()
-            .find(|row| row.infohash == first.infohash)
-            .expect("scraped row");
-        assert_eq!(row.title_zh.as_deref(), Some("冰雪奇缘"));
-        assert_eq!(row.media_json.as_deref(), Some(media_json));
 
         // 分页上限生效。
         assert_eq!(db.load_dht_radar_torrents(1).await.expect("load").len(), 1);
@@ -10704,8 +10632,6 @@ mod tests {
             peers: 2,
             first_seen: 10,
             last_seen,
-            title_zh: None,
-            media_json: None,
         };
         let existing = row(1, "existing.iso", 100);
         let middle = row(2, "middle.iso", 200);

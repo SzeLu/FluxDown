@@ -41,13 +41,5 @@ ed2k = ["fluxdown_engine/ed2k", "fluxdown_engine_protocol/ed2k"]
 tokio = { version = "1.52.3", features = ["test-util"] }
 zip = { version = "2", default-features = false }
 
-# 在线翻译（可选功能）走 OpenAI 兼容接口：TLS 后端与 agent / engine 保持一致，
-# Windows 用系统 Schannel，其余平台用 rustls，避免默认 native-tls 拉 openssl。
-[target."cfg(not(windows))".dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["json", "charset", "http2", "system-proxy", "macos-system-configuration", "rustls-tls-native-roots", "rustls-tls-webpki-roots", "socks"] }
-
-[target."cfg(windows)".dependencies]
-reqwest = { version = "0.12", features = ["json", "charset", "socks"] }
-
 [target."cfg(windows)".build-dependencies]
 winresource.workspace = true

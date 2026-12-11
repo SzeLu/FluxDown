@@ -44,8 +44,6 @@ import type {
   DhtRadarListParams,
   DhtRadarSetConfigParams,
   DhtRadarStatsDto,
-  DhtRadarScrapeDto,
-  DhtRadarScrapeParams,
   Ed2kServerSubRefreshResponse,
   FsDefaultFileExistsParams,
   FsListParams,
@@ -457,8 +455,6 @@ const dhtRadar = {
   stats: () => call<DhtRadarStatsDto>(METHOD.DAEMON_DHT_RADAR_STATS),
   config: () => call<DhtRadarConfigDto>(METHOD.DAEMON_DHT_RADAR_CONFIG),
   setConfig: (params: DhtRadarSetConfigParams) => call<DhtRadarConfigDto>(METHOD.DAEMON_DHT_RADAR_CONFIG_SET, params),
-  scrape: (params: DhtRadarScrapeParams) =>
-    call<DhtRadarScrapeDto>(METHOD.DAEMON_DHT_RADAR_SCRAPE, params, { timeoutMs: SLOW_MIRROR_TIMEOUT_MS }),
   clear: () => call<DhtRadarClearDto>(METHOD.DAEMON_DHT_RADAR_CLEAR),
   export: () => call<DhtRadarExportDto>(METHOD.DAEMON_DHT_RADAR_EXPORT, undefined, { timeoutMs: SLOW_MIRROR_TIMEOUT_MS }),
   import: (params: DhtRadarImportParams) =>

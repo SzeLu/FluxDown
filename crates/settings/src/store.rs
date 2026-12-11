@@ -44,6 +44,12 @@ const PAGE_VIEW_STATE: &[&str] = &[PROXY_MANUAL_EXPANDED];
 pub(crate) const BROWSER_EXTENSION_LOAD: &str = "browserExtensions";
 /// 浏览器扩展一键安装的在途动作名（按钮标签 = 浏览器线上取值）。
 pub(crate) const BROWSER_EXTENSION_INSTALL: &str = "browserExtensionInstall";
+/// DHT 雷达配置（`daemon.dht.radar.config`，非通用 daemon config）在 `transient` 里的键。
+pub(crate) const DHT_RADAR_CONFIG: &str = "dht_radar_config";
+/// DHT 雷达配置加载闸门 / 在途动作名。
+pub(crate) const DHT_RADAR_LOAD: &str = "dhtRadarConfig";
+/// DHT 雷达配置保存的在途动作名。
+pub(crate) const DHT_RADAR_SAVE: &str = "dhtRadarConfigSave";
 
 /// 设置写回失败的 UI 可展示分类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -923,6 +929,45 @@ impl SettingsStore {
 
     pub fn raw_call(&self, method: &'static str, params: Value) -> PortFuture<Value> {
         self.port.call(method, params)
+    }
+
+    // ───────────────────── DHT 种子雷达配置 ─────────────────────
+
+    /// 加载雷达配置到 `transient(DHT_RADAR_CONFIG)`；`DhtRadarConfigDto` 原样缓存（camelCase）。
+    pub fn load_dht_radar_config(&mut self, cx: &mut Context<Self>) {
+        self.call_with(
+            DHT_RADAR_LOAD,
+            method::DAEMON_DHT_RADAR_CONFIG,
+            json!({}),
+            cx,
+            |this, result, cx| {
+                if let Ok(value) = result {
+                    this.set_transient(DHT_RADAR_CONFIG, value, cx);
+                }
+            },
+        );
+    }
+
+    /// 提交雷达配置补丁；成功后 daemon 回带最新 `DhtRadarConfigDto`，刷新本地缓存。
+    pub fn set_dht_radar_config(
+        &mut self,
+        params: fluxdown_protocol::DhtRadarSetConfigParams,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(params) = serde_json::to_value(params) else {
+            return;
+        };
+        self.call_with(
+            DHT_RADAR_SAVE,
+            method::DAEMON_DHT_RADAR_CONFIG_SET,
+            params,
+            cx,
+            |this, result, cx| {
+                if let Ok(value) = result {
+                    this.set_transient(DHT_RADAR_CONFIG, value, cx);
+                }
+            },
+        );
     }
 
     pub fn load_integration(&mut self, cx: &mut Context<Self>) {

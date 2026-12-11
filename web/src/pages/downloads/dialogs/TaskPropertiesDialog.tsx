@@ -3,7 +3,7 @@ import { useT } from '../../../i18n'
 import { rpc, CUSTOM_CATEGORIES_PREF_KEY, useAgent, type EditTaskParams, type TaskEditSnapshot } from '../../../lib/rpc'
 import { rpcErrorText } from '../../../lib/rpcErrorText'
 import { copyText } from '../../../lib/copy'
-import { Button, ConfirmFooter, Dialog, FieldError, Form, FormField, Input, Textarea } from '../../../ui'
+import { Button, ConfirmFooter, Dialog, FieldError, Form, FormField, Input, Textarea, toast } from '../../../ui'
 import { closeTaskEdit } from './store'
 import { hasTaskEditChanges, taskEditPatch, taskEditValues, type TaskEditValues } from '../model/taskEditPatch'
 import { categoriesFromPreference } from '../model/categories'
@@ -44,7 +44,7 @@ export function TaskPropertiesDialog({ taskId }: { taskId: string }) {
   const field = (key: string, label: string, value: string, onChange: (value: string) => void, disabled = false, type: 'text' | 'datetime-local' = 'text') => <FormField key={key} label={label} htmlFor={key}><Input id={key} type={type} step={type === 'datetime-local' ? 1 : undefined} value={value} disabled={disabled || pending} onChange={(event) => onChange(event.target.value)} /></FormField>
   return <><Dialog open onOpenChange={(open) => !open && !pending && close()} size="lg" title={t('taskEditTitle')} footer={<ConfirmFooter okLabel={t('taskEditSave')} loading={pending} okDisabled={!snapshot || !values} onCancel={close} onOk={() => void save()} />}>
     {!snapshot || !values ? <div className="p-4">{error || t('loading')}</div> : <Form onSubmit={(event) => { event.preventDefault(); void save() }}>
-      <FormField label={t('taskEditUrl')} htmlFor="edit-url"><div className="flex gap-2"><Input id="edit-url" value={snapshot.url} disabled className="min-w-0 flex-1" /><Button type="button" onClick={() => void copyText(snapshot.url)}>{t('copyUrl')}</Button></div></FormField>
+      <FormField label={t('taskEditUrl')} htmlFor="edit-url"><div className="flex gap-2"><Input id="edit-url" value={snapshot.url} disabled className="min-w-0 flex-1" /><Button type="button" onClick={() => void copyText(snapshot.url).then((ok) => ok ? toast.success(t('urlCopied')) : toast.error(t('copyFileFailed')))}>{t('copyUrl')}</Button></div></FormField>
       {field('edit-save-dir', t('saveDir'), values.saveDir, (saveDir) => update({ saveDir }), !snapshot.capabilities.storage)}
       <Button disabled={!snapshot.capabilities.storage || pending} onClick={() => setPickerOpen(true)}>{t('taskEditSelectDirectory')}</Button>
       {field('edit-file-name', t('colFileName'), values.fileName, (fileName) => update({ fileName }), !snapshot.capabilities.rename)}

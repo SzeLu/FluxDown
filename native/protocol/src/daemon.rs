@@ -4608,12 +4608,6 @@ pub struct DhtRadarItemDto {
     /// 从名字离线识别出的语言 / 类型 / 季集等标签。
     #[serde(default)]
     pub tags: DhtRadarTagsDto,
-    /// 中文标题（影视刮削产物；没刮削过时为 `None`）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title_zh: Option<String>,
-    /// 影视刮削元数据；没刮削过时为 `None`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media: Option<DhtRadarMediaDto>,
 }
 
 /// 一条种子的离线识别结果（语言、类型与发布参数）。
@@ -4720,10 +4714,6 @@ pub struct DhtRadarConfigDto {
     /// 自动归档步长：每累计这么多条新落库的种子写一个归档副本，只保留最近三个文件；
     /// 0 = 关闭。归档不删除列表条目。
     pub archive_threshold: u32,
-    /// 是否已配置 TMDB API Key。Key 本身**永不回传**。
-    pub tmdb_key_set: bool,
-    /// TMDB 查不到时是否回退豆瓣页面解析。
-    pub douban_fallback: bool,
 }
 
 /// `daemon.dht.radar.config.set` 参数；只提交需要修改的字段。
@@ -4744,56 +4734,6 @@ pub struct DhtRadarSetConfigParams {
     /// 自动归档步长；0 = 关闭自动归档。归档不删除列表条目。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_threshold: Option<u32>,
-    /// 写-only：`Some("")` 表示清除已保存的 TMDB Key，`None` 表示不改动。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tmdb_api_key: Option<String>,
-    /// 是否开启豆瓣兜底。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub douban_fallback: Option<bool>,
-}
-
-/// `daemon.dht.radar.scrape` 参数：按 infohash 手动刮削一条种子。
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct DhtRadarScrapeParams {
-    /// 40 位十六进制 infohash（大小写均可）。
-    pub info_hash: String,
-}
-
-/// 一条影视刮削结果。
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct DhtRadarMediaDto {
-    /// 中文标题。
-    pub title_zh: String,
-    /// 原语言标题。
-    pub original_title: String,
-    /// 上映 / 首播年份。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub year: Option<u16>,
-    /// `movie` / `tv` / `anime`。
-    pub media_type: String,
-    /// 简介。
-    pub overview: String,
-    /// `tmdb` / `douban` / `unknown`。
-    pub source: String,
-    /// 来源条目 ID。
-    pub external_id: String,
-}
-
-/// `daemon.dht.radar.scrape` 结果。
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct DhtRadarScrapeDto {
-    /// 同一条 infohash。
-    pub info_hash: String,
-    /// 中文标题。
-    pub title_zh: String,
-    /// 完整影视信息。
-    pub media: DhtRadarMediaDto,
 }
 
 /// `daemon.dht.radar.clear` 结果。

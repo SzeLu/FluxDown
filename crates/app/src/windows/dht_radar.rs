@@ -1,4 +1,4 @@
-//! 活动栏「DHT 种子雷达」页：展示引擎被动采集到的种子，支持搜索、排序、刷新、加入下载与复制磁力。
+//! 活动栏「DHT 种子雷达」页：展示引擎被动采集到的种子，支持搜索、排序、刷新、加入下载，以及复制磁力链接 / 种子信息。
 //!
 //! 数据面是 `daemon.dht.radar.*`（见 `native/daemon/src/dht_radar_rpc.rs`）；采集本身跑在引擎线程里，
 //! 本页只做轮询与呈现——列表是纯内存查询，3 秒一次刷新对 daemon 无压力。
@@ -11,8 +11,7 @@ use std::time::Duration;
 use fluxdown_protocol::{
     ApplicationErrorCode, CreateTaskRequest, DaemonCreateTaskParams, DhtRadarClearDto,
     DhtRadarConfigDto, DhtRadarExportDto, DhtRadarImportDto, DhtRadarImportParams, DhtRadarItemDto,
-    DhtRadarListDto, DhtRadarListParams, DhtRadarScrapeDto, DhtRadarScrapeParams,
-    DhtRadarSetConfigParams, DhtRadarStatsDto, method,
+    DhtRadarListDto, DhtRadarListParams, DhtRadarStatsDto, method,
 };
 use fluxdown_ui_components::{ButtonVariant, ControlExt as _, FluxIcon, card, loading_button};
 use fluxdown_ui_i18n::Translator;
@@ -45,8 +44,8 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(200);
 /// 搜索框宽度。
 const SEARCH_WIDTH: f32 = 200.;
-/// 操作列宽度（下载 / 复制 / 刮削三个按钮）。
-const ACTIONS_WIDTH: f32 = 200.;
+/// 操作列宽度（下载 / 复制磁力 / 复制信息三个按钮）。
+const ACTIONS_WIDTH: f32 = 260.;
 /// 语言筛选项（短码，与引擎 `classify::Language` 一一对应）；`None` 表示全部。
 const LANGUAGE_FILTERS: [&str; 19] = [
     "zh", "ja", "ko", "ru", "uk", "en", "es", "fr", "de", "pt", "pl", "tr", "vi", "th", "ar", "he",
@@ -133,18 +132,10 @@ pub(crate) struct DhtRadarView {
     query: String,
     /// 防抖世代号：连续输入只让最后一次提交查询。
     search_generation: Rc<Cell<u64>>,
-    /// 当前正在手动刮削的 infohash（一次只跑一条）。
-    scraping: Option<String>,
     /// 语言筛选（`None` = 全部）。
     language: Option<&'static str>,
     /// 内容类型筛选（`None` = 全部）。
     kind: Option<&'static str>,
-    /// 「影视刮削」设置面板是否展开。
-    show_scrape: bool,
-    /// 豆瓣兜底开关的本地草稿。
-    douban_fallback: bool,
-    /// TMDB API Key：写-only，打开面板时不回填已保存的值。
-    tmdb_key: Entity<InputState>,
 }
 
 impl DhtRadarView {
@@ -159,12 +150,6 @@ impl DhtRadarView {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         cx.subscribe_in(&search, window, Self::handle_search_changed)
             .detach();
-        let key_placeholder = translator.text("dhtRadarTmdbKeyPlaceholder").to_owned();
-        let tmdb_key = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(key_placeholder)
-                .masked(true)
-        });
         let mut view = Self {
             translator,
             client,
@@ -183,12 +168,8 @@ impl DhtRadarView {
             search,
             query: String::new(),
             search_generation: Rc::new(Cell::new(0)),
-            scraping: None,
             language: None,
             kind: None,
-            show_scrape: false,
-            douban_fallback: false,
-            tmdb_key,
         };
         view.refresh(cx);
         view.start_polling(cx);
@@ -349,161 +330,32 @@ impl DhtRadarView {
         self.kind = kind;
         self.refresh(cx);
     }
-
-    /// 展开 / 收起「影视刮削」面板；展开时同步豆瓣兜底草稿（Key 不回填）。
-    fn toggle_scrape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_scrape = !self.show_scrape;
-        if self.show_scrape {
-            let (key_set, fallback) = self
-                .config
-                .as_ref()
-                .map(|config| (config.tmdb_key_set, config.douban_fallback))
-                .unwrap_or_default();
-            self.douban_fallback = fallback;
-            let key_placeholder = if key_set {
-                self.t("dhtRadarTmdbKeySet")
-            } else {
-                self.t("dhtRadarTmdbKeyPlaceholder")
-            };
-            self.tmdb_key.update(cx, |input, cx| {
-                input.set_placeholder(key_placeholder, window, cx);
-                input.set_value("", window, cx);
-            });
+    /// 复制一条种子的元信息（名称 / infohash / 大小 / 文件数 / peer 数 / 磁力链接）。
+    fn copy_info(&mut self, item: &DhtRadarItemDto, cx: &mut Context<Self>) {
+        let mut lines = Vec::new();
+        if let Some(name) = item.name.as_deref().filter(|name| !name.is_empty()) {
+            lines.push(format!("{}: {name}", self.t("dhtRadarColName")));
         }
-        cx.notify();
-    }
-
-    /// 保存刮削设置：Key 留空表示不改动已保存的值。
-    fn save_scrape(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
+        lines.push(format!(
+            "{}: {}",
+            self.t("dhtRadarInfoHash"),
+            item.info_hash
+        ));
+        if let Some(size) = item.total_size {
+            lines.push(format!(
+                "{}: {}",
+                self.t("dhtRadarColSize"),
+                format_bytes(size)
+            ));
         }
-        let api_key = self.tmdb_key.read(cx).value().trim().to_owned();
-        let fallback = self.douban_fallback;
-        self.busy = true;
-        self.notice = None;
-        cx.notify();
-        let client = Arc::clone(&self.client);
-        let params = DhtRadarSetConfigParams {
-            enabled: None,
-            port: None,
-            capacity: None,
-            metadata: None,
-            nodes: None,
-            archive_threshold: None,
-            tmdb_api_key: (!api_key.is_empty()).then_some(api_key),
-            douban_fallback: Some(fallback),
-        };
-        cx.spawn(async move |this, cx| {
-            let result = client
-                .call::<DhtRadarSetConfigParams, DhtRadarConfigDto>(
-                    method::DAEMON_DHT_RADAR_CONFIG_SET,
-                    Some(params),
-                )
-                .await;
-            drop(this.update(cx, |this, cx| {
-                this.busy = false;
-                match result {
-                    Ok(config) => {
-                        this.config = Some(config);
-                        this.notice = Some(this.t("dhtRadarScrapeSaved"));
-                    }
-                    Err(_) => this.notice = Some(this.t("dhtRadarActionFailed")),
-                }
-                cx.notify();
-            }));
-        })
-        .detach();
-    }
-
-    /// 手动刮削一条资源：只在该行的按钮上触发。
-    fn scrape_one(&mut self, item: &DhtRadarItemDto, cx: &mut Context<Self>) {
-        if self.busy || item.name.is_none() || item.media.is_some() {
-            return;
+        if let Some(files) = item.file_count {
+            lines.push(format!("{}: {files}", self.t("dhtRadarColFiles")));
         }
-        self.busy = true;
-        self.scraping = Some(item.info_hash.clone());
-        self.notice = None;
+        lines.push(format!("{}: {}", self.t("dhtRadarColPeers"), item.peers));
+        lines.push(format!("{}: {}", self.t("dhtRadarInfoMagnet"), item.magnet));
+        cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
+        self.notice = Some(self.t("dhtRadarInfoCopied"));
         cx.notify();
-        let client = Arc::clone(&self.client);
-        let params = DhtRadarScrapeParams {
-            info_hash: item.info_hash.clone(),
-        };
-        cx.spawn(async move |this, cx| {
-            let result = client
-                .call::<DhtRadarScrapeParams, DhtRadarScrapeDto>(
-                    method::DAEMON_DHT_RADAR_SCRAPE,
-                    Some(params),
-                )
-                .await;
-            drop(this.update(cx, |this, cx| {
-                this.busy = false;
-                this.scraping = None;
-                match result {
-                    Ok(_) => {
-                        this.notice = Some(this.t("dhtRadarScraped"));
-                        this.refresh(cx);
-                    }
-                    Err(_) => {
-                        this.notice = Some(this.t("dhtRadarScrapeFailed"));
-                        cx.notify();
-                    }
-                }
-            }));
-        })
-        .detach();
-    }
-
-    /// 开 / 关采集：写配置后立即重拉，配置项里包含新状态。
-    fn toggle_enabled(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let Some(config) = self.config.clone() else {
-            return;
-        };
-        self.busy = true;
-        self.notice = None;
-        cx.notify();
-        let client = Arc::clone(&self.client);
-        let params = DhtRadarSetConfigParams {
-            enabled: Some(!config.enabled),
-            port: None,
-            capacity: None,
-            metadata: None,
-            nodes: None,
-            archive_threshold: None,
-            tmdb_api_key: None,
-            douban_fallback: None,
-        };
-        cx.spawn(async move |this, cx| {
-            let result = client
-                .call::<DhtRadarSetConfigParams, DhtRadarConfigDto>(
-                    method::DAEMON_DHT_RADAR_CONFIG_SET,
-                    Some(params),
-                )
-                .await;
-            drop(this.update(cx, |this, cx| {
-                this.busy = false;
-                match result {
-                    Ok(config) => {
-                        let enabled = config.enabled;
-                        this.config = Some(config);
-                        this.notice = Some(this.t(if enabled {
-                            "dhtRadarStarted"
-                        } else {
-                            "dhtRadarStoppedNotice"
-                        }));
-                        this.refresh(cx);
-                    }
-                    Err(_) => {
-                        this.notice = Some(this.t("dhtRadarActionFailed"));
-                        cx.notify();
-                    }
-                }
-            }));
-        })
-        .detach();
     }
 
     /// 把磁力链接交给下载引擎。
@@ -869,30 +721,30 @@ impl DhtRadarView {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = active_theme(cx).tokens().clone();
-        let enabled = self.config.as_ref().is_some_and(|config| config.enabled);
-        let toggle_label = self.t(if enabled {
-            "dhtRadarDisable"
-        } else {
-            "dhtRadarEnable"
-        });
         let mut bar = h_flex()
             .w_full()
             .flex_wrap()
             .items_center()
             .gap(tokens.spacing.sm)
+            // 采集开关与采集参数已迁到「设置 → 种子雷达」；这里留一个直达入口。
             .child(
                 loading_button(
-                    "dht-radar-toggle",
-                    toggle_label,
-                    if enabled {
-                        ButtonVariant::Secondary
-                    } else {
-                        ButtonVariant::Primary
-                    },
-                    self.busy,
+                    "dht-radar-settings",
+                    self.t("dhtRadarSettings"),
+                    ButtonVariant::Secondary,
+                    false,
                     cx,
                 )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_enabled(cx))),
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                    crate::windows::settings::reveal(
+                        cx,
+                        fluxdown_ui_settings::SettingsTarget {
+                            page: "dht_radar",
+                            tab: "",
+                            row: None,
+                        },
+                    );
+                })),
             )
             .child(
                 loading_button(
@@ -1022,18 +874,7 @@ impl DhtRadarView {
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_only_named(cx))),
         );
-        bar.child(
-            filter_chip(
-                "dht-radar-scrape-panel",
-                self.t("dhtRadarScrape"),
-                self.show_scrape,
-                cx,
-            )
-            .on_click(
-                cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_scrape(window, cx)),
-            ),
-        )
-        .into_any_element()
+        bar.into_any_element()
     }
 
     fn search_box(&self, cx: &App) -> AnyElement {
@@ -1156,121 +997,6 @@ impl DhtRadarView {
             .child(label)
     }
 
-    /// 「影视刮削」面板：TMDB API Key + 豆瓣兜底开关。
-    fn scrape_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tokens = active_theme(cx).tokens().clone();
-        let extended = active_theme(cx).extended().clone();
-        let key_set = self
-            .config
-            .as_ref()
-            .is_some_and(|config| config.tmdb_key_set);
-        card(cx)
-            .flex()
-            .flex_col()
-            .w_full()
-            .gap(tokens.spacing.xs)
-            .p(tokens.spacing.sm)
-            .text_size(tokens.typography.sm.size)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(tokens.spacing.sm)
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(96.))
-                            .text_color(extended.colors.text_tertiary)
-                            .child(self.t("dhtRadarScrape")),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(extended.caption.size)
-                            .text_color(extended.colors.text_tertiary)
-                            .child(self.t("dhtRadarScrapeHint")),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(tokens.spacing.sm)
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(96.))
-                            .truncate()
-                            .text_color(extended.colors.text_tertiary)
-                            .child(self.t("dhtRadarTmdbApiKey")),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.tmdb_key).control(cx).w_full()),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(tokens.spacing.sm)
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(96.))
-                            .truncate()
-                            .text_color(extended.colors.text_tertiary)
-                            .child(self.t("dhtRadarDoubanFallback")),
-                    )
-                    .child(
-                        filter_chip(
-                            "dht-radar-douban-fallback",
-                            self.t(if self.douban_fallback {
-                                "dhtRadarEnabled"
-                            } else {
-                                "dhtRadarDisabled"
-                            }),
-                            self.douban_fallback,
-                            cx,
-                        )
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                this.douban_fallback = !this.douban_fallback;
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(tokens.spacing.sm)
-                    .child(
-                        div()
-                            .text_size(extended.caption.size)
-                            .text_color(extended.colors.text_tertiary)
-                            .child(if key_set {
-                                self.t("dhtRadarTmdbKeySet")
-                            } else {
-                                self.t("dhtRadarTmdbKeyPlaceholder")
-                            }),
-                    )
-                    .child(
-                        loading_button(
-                            "dht-radar-scrape-save",
-                            self.t("queueSaveAction"),
-                            ButtonVariant::Primary,
-                            self.busy,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_scrape(cx))),
-                    ),
-            )
-            .into_any_element()
-    }
-
     fn header_row(&self, cx: &App) -> Div {
         let theme = active_theme(cx);
         let tokens = theme.tokens();
@@ -1312,45 +1038,13 @@ impl DhtRadarView {
         let theme = active_theme(cx);
         let tokens = theme.tokens();
         let extended = theme.extended();
-        // 主标题：中文译文优先，其次原名，最后退回 infohash 前缀。
-        let name = item
-            .title_zh
-            .clone()
-            .or_else(|| item.name.clone())
-            .map_or_else(
-                || SharedString::from(format!("{}…", short_hash(&item.info_hash))),
-                SharedString::from,
-            );
-        let has_name = item.name.is_some() || item.title_zh.is_some();
-        // 有译文时第二行保留原名；没有译文就只留 infohash。
-        let subtitle = if item.title_zh.is_some() {
-            item.name.clone().map(SharedString::from)
-        } else {
-            None
-        };
+        // 主标题：种子名，没有元数据时退回 infohash 前缀。
+        let name = item.name.clone().map_or_else(
+            || SharedString::from(format!("{}…", short_hash(&item.info_hash))),
+            SharedString::from,
+        );
+        let has_name = item.name.is_some();
         let tags = self.tag_labels(item);
-        // 影视刮削结果：年份 / 类型 / 来源 / 原名，简介放在同一行末尾（过长的会被截断）。
-        let media_line = item.media.as_ref().map(|media| {
-            let mut parts = Vec::new();
-            if let Some(year) = media.year {
-                parts.push(year.to_string());
-            }
-            parts.push(
-                self.t(&format!("dhtRadarMedia{}", capitalize(&media.media_type)))
-                    .to_string(),
-            );
-            parts.push(
-                self.t(&format!("dhtRadarSource{}", capitalize(&media.source)))
-                    .to_string(),
-            );
-            if !media.original_title.is_empty() && media.original_title != media.title_zh {
-                parts.push(media.original_title.clone());
-            }
-            if !media.overview.is_empty() {
-                parts.push(media.overview.clone());
-            }
-            SharedString::from(parts.join(" · "))
-        });
         let size = item
             .total_size
             .map(format_bytes)
@@ -1413,23 +1107,12 @@ impl DhtRadarView {
                             .text_size(extended.caption.size)
                             .line_height(extended.caption.line_height)
                             .text_color(extended.colors.text_tertiary)
-                            .when(subtitle.is_some(), |cell| {
-                                cell.font_family(tokens.typography.mono.clone())
-                            })
-                            .child(subtitle.unwrap_or_else(|| {
-                                SharedString::from(format!("{}…", short_hash(&item.info_hash)))
-                            })),
-                    )
-                    .when_some(media_line, |cell, line| {
-                        cell.child(
-                            div()
-                                .truncate()
-                                .text_size(extended.caption.size)
-                                .line_height(extended.caption.line_height)
-                                .text_color(extended.colors.text_tertiary)
-                                .child(line),
-                        )
-                    }),
+                            .font_family(tokens.typography.mono.clone())
+                            .child(SharedString::from(format!(
+                                "{}…",
+                                short_hash(&item.info_hash)
+                            ))),
+                    ),
             )
             .child(cell(size, 96.))
             .child(cell(files, 56.))
@@ -1466,21 +1149,19 @@ impl DhtRadarView {
                             move |this, _: &ClickEvent, _, cx| this.copy_magnet(&item, cx)
                         })),
                     )
-                    .when(item.name.is_some() && item.media.is_none(), |actions| {
-                        actions.child(
-                            loading_button(
-                                ("dht-radar-scrape", index),
-                                self.t("dhtRadarScrapeAction"),
-                                ButtonVariant::Secondary,
-                                self.scraping.as_deref() == Some(item.info_hash.as_str()),
-                                cx,
-                            )
-                            .on_click(cx.listener({
-                                let item = item.clone();
-                                move |this, _: &ClickEvent, _, cx| this.scrape_one(&item, cx)
-                            })),
+                    .child(
+                        loading_button(
+                            ("dht-radar-copy-info", index),
+                            self.t("dhtRadarCopyInfo"),
+                            ButtonVariant::Secondary,
+                            false,
+                            cx,
                         )
-                    }),
+                        .on_click(cx.listener({
+                            let item = item.clone();
+                            move |this, _: &ClickEvent, _, cx| this.copy_info(&item, cx)
+                        })),
+                    ),
             )
             .into_any_element()
     }
@@ -1561,7 +1242,6 @@ impl Render for DhtRadarView {
                     .child(self.toolbar(cx)),
             )
             .child(self.filter_bar(cx))
-            .children(self.show_scrape.then(|| self.scrape_panel(cx)))
             .child(self.stats_line(cx))
             .child(self.body(cx))
     }

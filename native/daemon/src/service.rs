@@ -96,8 +96,6 @@ pub struct DaemonService {
     bt_guard: Option<Arc<fluxdown_engine::bt_guard::BtGuardHost>>,
     /// DHT 种子雷达（`daemon.dht.radar.*`）；未接线时这些方法答 `unavailable`。
     dht_radar: Option<Arc<fluxdown_engine::dht_radar::Radar>>,
-    /// 雷达的影视刮削设置；未接线时配置接口只报告「未启用」。
-    dht_scrape: Option<Arc<crate::dht_radar_scrape::ScrapeSettings>>,
 }
 
 impl DaemonService {
@@ -143,7 +141,6 @@ impl DaemonService {
             #[cfg(feature = "bt")]
             bt_guard: None,
             dht_radar: None,
-            dht_scrape: None,
         }
     }
 
@@ -166,16 +163,6 @@ impl DaemonService {
     #[must_use]
     pub fn with_dht_radar(mut self, dht_radar: Arc<fluxdown_engine::dht_radar::Radar>) -> Self {
         self.dht_radar = Some(dht_radar);
-        self
-    }
-
-    /// 接入雷达的影视刮削设置（与 `with_dht_radar` 一起接线）。
-    #[must_use]
-    pub fn with_dht_scrape(
-        mut self,
-        settings: Arc<crate::dht_radar_scrape::ScrapeSettings>,
-    ) -> Self {
-        self.dht_scrape = Some(settings);
         self
     }
 
@@ -1791,7 +1778,6 @@ impl DaemonService {
             | method::DAEMON_DHT_RADAR_STATS
             | method::DAEMON_DHT_RADAR_CONFIG
             | method::DAEMON_DHT_RADAR_CONFIG_SET
-            | method::DAEMON_DHT_RADAR_SCRAPE
             | method::DAEMON_DHT_RADAR_CLEAR
             | method::DAEMON_DHT_RADAR_EXPORT
             | method::DAEMON_DHT_RADAR_IMPORT => self.dht_radar_call(method_name, params).await,

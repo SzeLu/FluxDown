@@ -947,7 +947,7 @@ fn detect_kind(lower: &str, tags: &NameTags) -> Kind {
         for keyword in *keywords {
             // 含空格或非 ASCII 的关键词（中文、词组）按子串匹配，其余必须整 token 相等，
             // 否则 `cam` 会命中 `camera` 这类误报。
-            let hit = if keyword.chars().any(|ch| !ch.is_ascii()) || keyword.contains(' ') {
+            let hit = if !keyword.is_ascii() || keyword.contains(' ') {
                 lower.contains(keyword)
             } else {
                 token_list.iter().any(|token| token == keyword)

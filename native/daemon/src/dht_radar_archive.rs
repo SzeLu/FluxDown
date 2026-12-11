@@ -70,8 +70,6 @@ mod tests {
             peers: 1,
             first_seen: 1,
             last_seen,
-            title_zh: None,
-            media_json: None,
         }
     }
 

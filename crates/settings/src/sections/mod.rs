@@ -19,6 +19,7 @@ mod bt_guard_client_rules;
 mod bt_guard_events;
 pub(crate) mod categories;
 pub(crate) mod category_dialog;
+pub(crate) mod dht_radar;
 pub(crate) mod doctor;
 pub(crate) mod download;
 pub(crate) mod ed2k;

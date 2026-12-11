@@ -273,9 +273,6 @@ pub const DAEMON_DHT_RADAR_STATS: &str = "daemon.dht.radar.stats";
 pub const DAEMON_DHT_RADAR_CONFIG: &str = "daemon.dht.radar.config";
 /// DHT 种子雷达：修改配置 / 开关采集（`DhtRadarSetConfigParams` → `DhtRadarConfigDto`）。
 pub const DAEMON_DHT_RADAR_CONFIG_SET: &str = "daemon.dht.radar.config.set";
-/// DHT 种子雷达：手动刮削单条资源的影视信息（`DhtRadarScrapeParams` → `DhtRadarScrapeDto`）。
-/// 慢方法：会向 TMDB / 豆瓣发请求。
-pub const DAEMON_DHT_RADAR_SCRAPE: &str = "daemon.dht.radar.scrape";
 /// DHT 种子雷达：清空已保存的存档（无参 → `DhtRadarClearDto`）。
 pub const DAEMON_DHT_RADAR_CLEAR: &str = "daemon.dht.radar.clear";
 /// DHT 种子雷达：导出全部已保存存档（无参 → `DhtRadarExportDto`）。慢方法：可达数万条。
@@ -566,7 +563,6 @@ pub const ALL_METHODS: &[&str] = &[
     DAEMON_DHT_RADAR_STATS,
     DAEMON_DHT_RADAR_CONFIG,
     DAEMON_DHT_RADAR_CONFIG_SET,
-    DAEMON_DHT_RADAR_SCRAPE,
     DAEMON_DHT_RADAR_CLEAR,
     DAEMON_DHT_RADAR_EXPORT,
     DAEMON_DHT_RADAR_IMPORT,
@@ -666,7 +662,6 @@ pub const SLOW_DAEMON_METHODS: &[&str] = &[
     DAEMON_BT_GUARD_EXPORT,
     DAEMON_DHT_RADAR_EXPORT,
     DAEMON_DHT_RADAR_IMPORT,
-    DAEMON_DHT_RADAR_SCRAPE,
     DAEMON_BT_GUARD_FILTER_SOURCES_REFRESH,
     DAEMON_BT_GUARD_CLOUD_APPLY,
     DAEMON_FS_LIST,

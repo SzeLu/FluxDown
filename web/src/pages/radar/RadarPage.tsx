@@ -1,21 +1,23 @@
 // DHT 种子雷达页（对齐 GPUI crates/app/src/windows/dht_radar.rs 的功能面）。
 // 纯前端 + 既有 daemon.dht.radar.* RPC：采集开关 / 统计 / 发现列表 / 搜索筛选 / 清空 / 导出导入，
-// 以及「离线识别 + 影视刮削」（标签与影视信息都由 daemon 给出，这里只做呈现）。
+// 以及复制磁力链接与种子元信息。
 // 功能面与桌面 GPUI 页一致；样式沿用 Web 设计皮肤（--fx-* 语义 token）。
 //
 // stats / list 非快照字段，本页自行轮询（页面挂载且有连接时），与详情页一致。
 
-import { Clapperboard, Copy, Download, FileDown, FileUp, RefreshCw, Search, Trash2, Wifi } from 'lucide-react'
+import { useNavigate } from '@tanstack/react-router'
+import { ClipboardList, Copy, Download, FileDown, FileUp, RefreshCw, Search, Settings, Trash2, Wifi } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ChangeEvent, ReactNode } from 'react'
+import type { ChangeEvent } from 'react'
 import { useT } from '../../i18n'
 import type { TFunction } from '../../i18n'
+import { copyText } from '../../lib/copy'
 import { cn } from '../../lib/cn'
 import { RpcError, rpc } from '../../lib/rpc'
 import { toastRpcError } from '../../lib/rpcToast'
-import type { DhtRadarConfigDto, DhtRadarItemDto, DhtRadarSetConfigParams, DhtRadarStatsDto } from '../../lib/rpc'
+import type { DhtRadarItemDto, DhtRadarStatsDto } from '../../lib/rpc'
 import { TitleBarSlot } from '../../shell'
-import { Badge, Button, Checkbox, EmptyState, Icon, Input, SectionHeader, SegmentedTabs, Select, Spinner, Switch, Tooltip, confirmDialog, toast } from '../../ui'
+import { Badge, Button, Checkbox, EmptyState, Icon, Input, SegmentedTabs, Select, Spinner, Tooltip, confirmDialog, toast } from '../../ui'
 import type { BadgeTone } from '../../ui'
 import { formatBytes } from '../downloads/model/task'
 import { openNewDownload } from '../downloads/dialogs'
@@ -24,10 +26,6 @@ const EMPTY_STATS: DhtRadarStatsDto = {
   running: false, port: 0, packetsReceived: 0, packetsSent: 0, queries: 0, responses: 0,
   nodes: 0, instances: 0, infohashes: 0, peers: 0, metadataOk: 0, metadataFailed: 0,
   lastPacket: 0, saved: 0, torrents: 0, withMetadata: 0,
-}
-const EMPTY_CONFIG: DhtRadarConfigDto = {
-  enabled: false, port: 0, capacity: 0, metadata: false, nodes: 0, archiveThreshold: 0,
-  tmdbKeySet: false, doubanFallback: false,
 }
 const PAGE_SIZE = 100
 const POLL_MS = 4000
@@ -84,17 +82,9 @@ function Stat({ label, value, success }: { label: string; value: string | number
   )
 }
 
-function ConfigRow({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex min-h-control items-center justify-between gap-3 px-1 text-sm">
-      <span className="min-w-0 text-muted-foreground">{label}</span>
-      {children}
-    </div>
-  )
-}
-
 export function RadarPage() {
   const t = useT()
+  const navigate = useNavigate()
   // 旧版常驻 daemon 不认识导入导出方法时，给出可操作的提示而不是通用 RPC 失败。
   const toastActionError = (error: unknown) => {
     if (error instanceof RpcError && error.is('unsupported')) {
@@ -104,8 +94,6 @@ export function RadarPage() {
     }
   }
   const [stats, setStats] = useState<DhtRadarStatsDto>(EMPTY_STATS)
-  const [config, setConfig] = useState<DhtRadarConfigDto>(EMPTY_CONFIG)
-  const [draft, setDraft] = useState<DhtRadarConfigDto>(EMPTY_CONFIG)
   const [items, setItems] = useState<readonly DhtRadarItemDto[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -117,20 +105,17 @@ export function RadarPage() {
   const [namedOnly, setNamedOnly] = useState(false)
   const [language, setLanguage] = useState<string>(ALL)
   const [kind, setKind] = useState<string>(ALL)
-  // 写-only：TMDB Key 不回显，输入框只承载用户这一次要提交的值。
-  const [tmdbKey, setTmdbKey] = useState('')
-  // 手动刮削：一次只处理一条，避免误触重复请求。
-  const [scraping, setScraping] = useState<string | null>(null)
   const [offset, setOffset] = useState(0)
   const [busy, setBusy] = useState(false)
   const [clearArmed, setClearArmed] = useState(false)
-  const [showConfig, setShowConfig] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const mounted = useRef(true)
 
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+    }
   }, [])
 
   const refresh = useCallback(async () => {
@@ -159,16 +144,6 @@ export function RadarPage() {
     }
   }, [query, sort, offset, namedOnly, language, kind])
 
-  const loadConfig = useCallback(async () => {
-    try {
-      const cfg = await rpc.daemon.dhtRadar.config()
-      if (mounted.current) { setConfig(cfg); setDraft(cfg) }
-    } catch (error) {
-      toastRpcError(error)
-    }
-  }, [])
-
-  useEffect(() => { void loadConfig() }, [loadConfig])
   useEffect(() => { setLoading(true); void refresh() }, [refresh])
   useEffect(() => {
     const timer = window.setInterval(() => { void refresh() }, POLL_MS)
@@ -180,39 +155,6 @@ export function RadarPage() {
     setBusy(true)
     try { await action() } finally { if (mounted.current) setBusy(false) }
   }
-
-  const toggleCollection = () => void runBusy(async () => {
-    try {
-      const next = await rpc.daemon.dhtRadar.setConfig({ enabled: !config.enabled })
-      setConfig(next); setDraft(next)
-      toast.key(next.enabled ? 'dhtRadarStarted' : 'dhtRadarStoppedNotice', 'success')
-      await refresh()
-    } catch (error) { toastActionError(error) }
-  })
-
-  const saveConfig = () => void runBusy(async () => {
-    try {
-      const patch: DhtRadarSetConfigParams = {
-        port: draft.port, capacity: draft.capacity, metadata: draft.metadata,
-        nodes: draft.nodes, archiveThreshold: draft.archiveThreshold,
-        doubanFallback: draft.doubanFallback,
-      }
-      // 输入框留空 = 不改动已保存的 Key（清除要显式点「清除」）。
-      if (tmdbKey.trim() !== '') patch.tmdbApiKey = tmdbKey.trim()
-      const next = await rpc.daemon.dhtRadar.setConfig(patch)
-      setConfig(next); setDraft(next); setTmdbKey(''); setShowConfig(false)
-      toast.success(t('queueSaveAction'))
-      await refresh()
-    } catch (error) { toastActionError(error) }
-  })
-
-  const clearTmdbKey = () => void runBusy(async () => {
-    try {
-      const next = await rpc.daemon.dhtRadar.setConfig({ tmdbApiKey: '' })
-      setConfig(next); setDraft(next); setTmdbKey('')
-      toast.success(t('queueSaveAction'))
-    } catch (error) { toastActionError(error) }
-  })
 
   const clearSaved = () => void runBusy(async () => {
     if (!clearArmed) { setClearArmed(true); return }
@@ -261,28 +203,28 @@ export function RadarPage() {
   }
 
   const copyMagnet = (item: DhtRadarItemDto) => {
-    void navigator.clipboard.writeText(item.magnet).then(
-      () => toast.success(t('dhtRadarCopied')),
-      () => toast.error(t('dhtRadarActionFailed')),
+    void copyText(item.magnet).then(
+      (ok) => ok ? toast.success(t('dhtRadarCopied')) : toast.error(t('dhtRadarActionFailed')),
+    )
+  }
+
+  // 复制种子的元信息：名称 / infohash / 大小 / 文件数 / peer 数 / 磁力链接。
+  const copyInfo = (item: DhtRadarItemDto) => {
+    const lines: string[] = []
+    if (item.name) lines.push(`${t('dhtRadarColName')}: ${item.name}`)
+    lines.push(`${t('dhtRadarInfoHash')}: ${item.infoHash}`)
+    if (item.totalSize !== undefined) lines.push(`${t('dhtRadarColSize')}: ${formatBytes(item.totalSize)}`)
+    if (item.fileCount !== undefined) lines.push(`${t('dhtRadarColFiles')}: ${item.fileCount}`)
+    lines.push(`${t('dhtRadarColPeers')}: ${item.peers}`)
+    lines.push(`${t('dhtRadarInfoMagnet')}: ${item.magnet}`)
+    void copyText(lines.join('\n')).then(
+      (ok) => ok ? toast.success(t('dhtRadarInfoCopied')) : toast.error(t('dhtRadarActionFailed')),
     )
   }
 
   const download = (item: DhtRadarItemDto) => {
     openNewDownload({ urls: [item.magnet] })
     toast.success(t('dhtRadarDownloadStarted'))
-  }
-
-  const scrapeOne = (item: DhtRadarItemDto) => {
-    if (!item.name || item.media || scraping) return
-    setScraping(item.infoHash)
-    void rpc.daemon.dhtRadar
-      .scrape({ infoHash: item.infoHash })
-      .then(async () => {
-        toast.success(t('dhtRadarScraped'))
-        await refresh()
-      })
-      .catch(toastActionError)
-      .finally(() => { if (mounted.current) setScraping(null) })
   }
 
   const now = Math.floor(Date.now() / 1000)
@@ -309,14 +251,13 @@ export function RadarPage() {
           <Tooltip content={t('dhtRadarRefresh')}>
             <Button variant="ghost" iconOnly icon={RefreshCw} loading={loading} aria-label={t('dhtRadarRefresh')} onClick={() => void refresh()} />
           </Tooltip>
+          {/* 采集开关与采集参数已迁到「设置 → 种子雷达」。 */}
           <Button
-            variant={stats.running ? 'outline' : 'primary'}
-            className={stats.running ? undefined : 'fx-gradient-cta'}
-            icon={stats.running ? undefined : Download}
-            disabled={busy}
-            onClick={toggleCollection}
+            variant="outline"
+            icon={Settings}
+            onClick={() => void navigate({ to: '/settings/$category', params: { category: 'dht_radar' } })}
           >
-            {t(stats.running ? 'dhtRadarDisable' : 'dhtRadarEnable')}
+            {t('dhtRadarSettings')}
           </Button>
         </div>
       </TitleBarSlot>
@@ -337,68 +278,6 @@ export function RadarPage() {
             {t('dhtRadarLoadFailed')}
           </div>
         ) : null}
-
-        {/* 配置面板（折叠） */}
-        <section className="rounded-xl border border-hairline bg-chrome">
-          <SectionHeader
-            trailing={
-              <Button variant="ghost" onClick={() => { setShowConfig((value) => !value); void loadConfig() }}>
-                {t(showConfig ? 'collapseSidebar' : 'expandSidebar')}
-              </Button>
-            }
-          >
-            {t('settings')}
-          </SectionHeader>
-          {showConfig ? (
-            <div className="grid gap-2 px-3 pb-3 sm:grid-cols-2">
-              <ConfigRow label={t('dhtRadarEnable')}>
-                <Switch checked={draft.enabled} onCheckedChange={(value) => setDraft((prev) => ({ ...prev, enabled: value }))} />
-              </ConfigRow>
-              <ConfigRow label="UDP">
-                <Input className="w-24" type="number" min={0} value={draft.port} onChange={(e) => setDraft((prev) => ({ ...prev, port: Number(e.target.value) || 0 }))} />
-              </ConfigRow>
-              <ConfigRow label={t('dhtRadarNodes')}>
-                <Input className="w-24" type="number" min={1} value={draft.nodes} onChange={(e) => setDraft((prev) => ({ ...prev, nodes: Number(e.target.value) || 1 }))} />
-              </ConfigRow>
-              <ConfigRow label={t('dhtRadarShown')}>
-                <Input className="w-24" type="number" min={16} value={draft.capacity} onChange={(e) => setDraft((prev) => ({ ...prev, capacity: Number(e.target.value) || 16 }))} />
-              </ConfigRow>
-              <ConfigRow label={t('dhtRadarArchiveLimit', { n: draft.archiveThreshold })}>
-                <Input className="w-24" type="number" min={0} value={draft.archiveThreshold} onChange={(e) => setDraft((prev) => ({ ...prev, archiveThreshold: Number(e.target.value) || 0 }))} />
-              </ConfigRow>
-              <ConfigRow label={t('dhtRadarWithMetadata')}>
-                <Switch checked={draft.metadata} onCheckedChange={(value) => setDraft((prev) => ({ ...prev, metadata: value }))} />
-              </ConfigRow>
-              <div className="sm:col-span-2 mt-1 border-t border-hairline pt-2">
-                <div className="px-1 pb-1 text-sm font-medium">{t('dhtRadarScrape')}</div>
-                <p className="px-1 pb-2 text-caption text-text-tertiary">{t('dhtRadarScrapeHint')}</p>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <ConfigRow label={t('dhtRadarTmdbApiKey')}>
-                    <Input
-                      className="w-56"
-                      type="password"
-                      autoComplete="off"
-                      value={tmdbKey}
-                      placeholder={draft.tmdbKeySet ? t('dhtRadarTmdbKeySet') : t('dhtRadarTmdbKeyPlaceholder')}
-                      onChange={(e) => setTmdbKey(e.target.value)}
-                    />
-                  </ConfigRow>
-                  <ConfigRow label={t('dhtRadarDoubanFallback')}>
-                    <Switch checked={draft.doubanFallback} onCheckedChange={(value) => setDraft((prev) => ({ ...prev, doubanFallback: value }))} />
-                  </ConfigRow>
-                  {draft.tmdbKeySet ? (
-                    <div className="flex items-center justify-end sm:col-span-2">
-                      <Button variant="ghost" disabled={busy} onClick={clearTmdbKey}>{t('dhtRadarTmdbKeyClear')}</Button>
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-1 sm:col-span-2">
-                <Button variant="outline" onClick={saveConfig} disabled={busy}>{t('queueSaveAction')}</Button>
-              </div>
-            </div>
-          ) : null}
-        </section>
 
         {/* 工具栏 */}
         <div className="flex flex-wrap items-center gap-2">
@@ -493,28 +372,13 @@ export function RadarPage() {
                       <td className="max-w-[380px] px-3 py-2">
                         <div className="flex min-w-0 items-center gap-1.5">
                           <span className="truncate text-foreground" title={item.name ?? item.infoHash}>
-                            {item.titleZh ?? item.name ?? item.infoHash.slice(0, 12)}
+                            {item.name ?? item.infoHash.slice(0, 12)}
                           </span>
                           {tagChips(item, t).map((chip) => (
                             <Badge key={chip.key} tone={chip.tone} className="shrink-0">{chip.text}</Badge>
                           ))}
                         </div>
                         <div className="mt-0.5 flex min-w-0 flex-col gap-0.5 text-caption text-text-tertiary">
-                          <div className="flex min-w-0 items-center gap-2">
-                            {item.titleZh && item.name ? (
-                              <span className="min-w-0 truncate" title={item.name}>{item.name}</span>
-                            ) : null}
-                            {item.media?.year ? <span className="shrink-0 tabular">{item.media.year}</span> : null}
-                            {item.media?.mediaType ? (
-                              <Badge tone="accent" className="shrink-0">{t(`dhtRadarMedia${capitalize(item.media.mediaType)}`)}</Badge>
-                            ) : null}
-                            {item.media?.source ? (
-                              <span className="shrink-0">{t(`dhtRadarSource${capitalize(item.media.source)}`)}</span>
-                            ) : null}
-                          </div>
-                          {item.media?.overview ? (
-                            <span className="line-clamp-2 min-w-0" title={item.media.overview}>{item.media.overview}</span>
-                          ) : null}
                           <span className="truncate font-mono" title={item.infoHash}>{item.infoHash.slice(0, 16)}…</span>
                         </div>
                       </td>
@@ -530,19 +394,9 @@ export function RadarPage() {
                           <Tooltip content={t('dhtRadarCopy')}>
                             <Button variant="ghost" iconOnly icon={Copy} aria-label={t('dhtRadarCopy')} onClick={() => copyMagnet(item)} />
                           </Tooltip>
-                          {item.name && !item.media ? (
-                            <Tooltip content={t('dhtRadarScrapeAction')}>
-                              <Button
-                                variant="ghost"
-                                iconOnly
-                                icon={Clapperboard}
-                                aria-label={t('dhtRadarScrapeAction')}
-                                loading={scraping === item.infoHash}
-                                disabled={scraping !== null && scraping !== item.infoHash}
-                                onClick={() => scrapeOne(item)}
-                              />
-                            </Tooltip>
-                          ) : null}
+                          <Tooltip content={t('dhtRadarCopyInfo')}>
+                            <Button variant="ghost" iconOnly icon={ClipboardList} aria-label={t('dhtRadarCopyInfo')} onClick={() => copyInfo(item)} />
+                          </Tooltip>
                         </div>
                       </td>
                     </tr>

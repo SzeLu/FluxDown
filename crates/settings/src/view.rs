@@ -25,8 +25,8 @@ use gpui_component::{
 
 use crate::search::SettingsTarget;
 use crate::sections::{
-    self, SectionContext, about, api, appearance, bt, doctor, download, ed2k, general, notify,
-    proxy, shortcuts,
+    self, SectionContext, about, api, appearance, bt, dht_radar, doctor, download, ed2k, general,
+    notify, proxy, shortcuts,
 };
 use crate::store::{SettingsErrorKind, SettingsStore};
 use crate::ui::{
@@ -131,6 +131,7 @@ impl SettingsView {
             store.reset_load("siteAuth");
             store.reset_load("integration");
             store.reset_load(crate::store::BROWSER_EXTENSION_LOAD);
+            store.reset_load(crate::store::DHT_RADAR_LOAD);
         });
         let placeholder = translator.read(cx).text("settingsSearchHint").to_owned();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -420,6 +421,7 @@ pub(crate) fn build_pages(
         shortcuts::page(ctx, cx),
         download::page(ctx, cx),
         bt::page(ctx, cx),
+        dht_radar::page(ctx, cx),
         ed2k::page(ctx, cx),
         proxy::page(ctx, cx),
         api::page(ctx, cx),

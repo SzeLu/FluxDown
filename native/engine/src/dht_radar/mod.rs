@@ -14,7 +14,6 @@ pub mod bencode;
 pub mod classify;
 pub mod crawler;
 pub mod krpc;
-pub mod media;
 pub mod metadata;
 pub mod store;
 
@@ -413,16 +412,6 @@ impl Radar {
     /// 清空聚合结果与待写队列（`daemon.dht.radar.clear`）。
     pub fn clear_all(&self) {
         self.store.clear();
-    }
-
-    /// 按 infohash 取一条聚合结果。
-    pub fn entry(&self, infohash: InfoHash) -> Option<TorrentEntry> {
-        self.store.get(infohash)
-    }
-
-    /// 写入影视刮削结果（同时排进落库队列）。
-    pub fn set_media(&self, infohash: InfoHash, media: media::MediaInfo, now: i64) {
-        self.store.set_media(infohash, media, now);
     }
 
     /// 聚合仓库（测试与诊断用）。
