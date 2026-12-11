@@ -332,6 +332,10 @@ pub fn idle_tracker_rows(own_tiers: &[Vec<String>], session: &[String]) -> Vec<T
 pub struct BtStatusView {
     /// 设置里的 DHT 开关（旧客户端只认它）。
     pub dht_enabled: bool,
+    /// 磁力任务正处于元数据解析阶段（任务「准备中」、尚未进入会话）：
+    /// `trackers` 只是「取得元数据后会使用」的列表，此时没有任何真实汇报状态，
+    /// 界面不应把它们展示成「未联系」。
+    pub metadata_resolving: bool,
     /// 任务视角的 DHT 实况。
     pub dht: DhtStatus,
     pub counts: PeerCounts,
@@ -343,6 +347,16 @@ pub struct BtStatusView {
     pub info_hash: String,
     /// v2 info hash（SHA-256，小写十六进制）；v1 种子 / 尚不知道为空。
     pub info_hash_v2: String,
+}
+
+/// 磁力任务是否处于元数据解析阶段：正在「准备中」且还没有会话句柄。
+///
+/// 该阶段 librqbit 在 `add_torrent` 内部用临时 tracker 通道取元数据，句柄要等元数据
+/// 就绪才登记，`bt_status` 因此读不到逐 tracker 实况；界面据本标记显示「等待元数据」，
+/// 而不是把预备列表里的每一行都标成「尚未联系」。
+#[must_use]
+pub fn metadata_resolving(magnet: bool, handle_present: bool, preparing: bool) -> bool {
+    magnet && !handle_present && preparing
 }
 
 /// 展示用的一个 HTTP 源（webseed）。
@@ -539,6 +553,17 @@ mod tests {
             DhtStatus::resolve(true, false, Some(Some(nodes))),
             DhtStatus::Running(nodes)
         );
+    }
+
+    #[test]
+    fn metadata_resolving_only_applies_to_magnets_awaiting_a_handle() {
+        // 磁力 + 准备中 + 尚无句柄：元数据解析阶段。
+        assert!(metadata_resolving(true, false, true));
+        // 已进入会话（句柄就绪）或已不在准备中（暂停 / 失败）：不是解析阶段。
+        assert!(!metadata_resolving(true, true, true));
+        assert!(!metadata_resolving(true, false, false));
+        // .torrent 的 add 近乎瞬时，不按磁力阶段展示。
+        assert!(!metadata_resolving(false, false, true));
     }
 
     #[test]

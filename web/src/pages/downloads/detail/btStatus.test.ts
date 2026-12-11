@@ -18,6 +18,8 @@ import {
   trackerCounts,
   trackerLayout,
   trackerMessageColumn,
+  trackerRowStatus,
+  trackerRowStatusKey,
   trackerStatsItems,
   trackerView,
   webSeedStateKey,
@@ -51,6 +53,21 @@ interface DhtFixture {
 }
 
 const dhtFixture = (await Bun.file(new URL('../../../../../crates/downloads/tests/fixtures/bt_dht_row_cases.json', import.meta.url)).json()) as DhtFixture
+
+describe('元数据解析阶段的 tracker 行', () => {
+  test('预备列表的 notContacted 显示为等待元数据', () => {
+    expect(trackerRowStatusKey('notContacted', true)).toBe('btTrackerStatusWaitingMetadata')
+    // 配色沿用 updating（弱色调），不再是 tertiary。
+    expect(trackerRowStatus('notContacted', true)).toBe('updating')
+  })
+
+  test('真实状态与非解析阶段不被覆盖', () => {
+    expect(trackerRowStatusKey('working', true)).toBe('btTrackerStatusWorking')
+    expect(trackerRowStatus('working', true)).toBe('working')
+    expect(trackerRowStatusKey('notContacted', false)).toBe('btTrackerStatusNotContacted')
+    expect(trackerRowStatus('notContacted', false)).toBe('notContacted')
+  })
+})
 
 describe('DHT 伪行（shared fixtures）', () => {
   for (const item of dhtFixture.rows) {

@@ -4051,7 +4051,8 @@ fn move_completion_item(
     Ok(CompletionMoveOutcome::Moved)
 }
 
-const STATUS_PREPARING: i32 = 5;
+/// 任务状态码「准备中」：BT 任务已启动、元数据尚未就绪（磁力解析 / 种子加载阶段）。
+pub(crate) const STATUS_PREPARING: i32 = 5;
 
 /// Number of virtual segments for single-file BT progress visualization.
 const BT_VIRTUAL_SEGMENTS: i32 = 16;

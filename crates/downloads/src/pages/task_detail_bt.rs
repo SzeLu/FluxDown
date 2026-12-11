@@ -513,6 +513,19 @@ fn status_key(status: BtTrackerStatus) -> &'static str {
     }
 }
 
+/// tracker 行的（文案键, 配色语气）。元数据解析阶段的 `NotContacted` 只是预备列表，
+/// 显示「等待元数据」并沿用 `Updating` 的弱色调，避免被读成「所有 tracker 都不可用」。
+pub(super) fn tracker_status_display(
+    status: BtTrackerStatus,
+    metadata_resolving: bool,
+) -> (&'static str, BtTrackerStatus) {
+    if metadata_resolving && status == BtTrackerStatus::NotContacted {
+        ("btTrackerStatusWaitingMetadata", BtTrackerStatus::Updating)
+    } else {
+        (status_key(status), status)
+    }
+}
+
 /// 页签的轮询状态与最近一次成功数据（随任务切换整体重置）。
 pub(super) struct BtLive {
     status: Option<fluxdown_protocol::BtStatusDto>,
@@ -603,7 +616,13 @@ impl BtLive {
     /// 数据 / 筛选 / 排序变化后重算可见行；行数不变时只重量行高（保留滚动位置）。
     fn refresh_tracker_view(&mut self) {
         let view = self.status.as_ref().map_or_else(Vec::new, |status| {
-            tracker_view(&status.trackers, self.tracker_filter, self.tracker_sort)
+            // 元数据解析阶段不看用户筛选：此时所有行都是同一「等待元数据」占位。
+            let filter = if status.metadata_resolving {
+                TrackerFilter::All
+            } else {
+                self.tracker_filter
+            };
+            tracker_view(&status.trackers, filter, self.tracker_sort)
         });
         if view.len() == self.tracker_list.item_count() {
             self.tracker_list.remeasure();
@@ -754,6 +773,8 @@ struct TrackerItemText {
     layout: BtLayout,
     /// 宽布局且够宽：统计四项并排成列；否则在 URL 下方成行。
     stats_columns: bool,
+    /// 磁力正在解析元数据：tracker 行只是预备列表，状态显示「等待元数据」。
+    metadata_resolving: bool,
     now: i64,
 }
 
@@ -764,9 +785,12 @@ fn tracker_cells(
     translator: &Translator,
     now: i64,
     meta: &TrackerMeta,
+    metadata_resolving: bool,
 ) -> TrackerCells {
     let t = |key: &str| SharedString::from(translator.text(key).to_owned());
     let row = tracker_row(dto, now);
+    // 元数据解析阶段的 tracker 行还没有真实汇报状态：显示「等待元数据」而不是「尚未联系」。
+    let (status_label, tone) = tracker_status_display(row.status, metadata_resolving);
     let stats = TrackerStats {
         tier: SharedString::from(row.tier.to_string()),
         seeders: SharedString::from(count_text(row.seeders)),
@@ -782,9 +806,9 @@ fn tracker_cells(
         BtTrackerSource::Session => ("btTrackerSourceSession", "btTrackerSourceSessionHint"),
     };
     TrackerCells {
-        dot: look.status_color(row.status),
-        label_color: look.status_text_color(row.status),
-        status_label: t(status_key(row.status)),
+        dot: look.status_color(tone),
+        label_color: look.status_text_color(tone),
+        status_label: t(status_label),
         url: SharedString::from(row.url),
         is_dht: false,
         source_label: Some(t(source_label)),
@@ -907,6 +931,40 @@ fn warning_banner(look: &Look, text: SharedString) -> Div {
                     Icon::new(FluxIcon::TriangleAlert)
                         .size(look.icon_sm)
                         .text_color(look.warning),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(look.xs_size)
+                .line_height(look.xs_line)
+                .text_color(look.fg)
+                .child(text),
+        )
+}
+
+/// 中性提示条（信息色 + Info 图标）：用于「元数据解析中」这类暂时状态，避免看起来像告警。
+fn info_banner(look: &Look, text: SharedString) -> Div {
+    h_flex()
+        .items_start()
+        .gap(look.sm)
+        .px(look.sm)
+        .py(look.xs)
+        .rounded(look.radius)
+        .bg(look.info.opacity(0.08))
+        .border_1()
+        .border_color(look.info.opacity(0.32))
+        .child(
+            div()
+                .flex_none()
+                .h(look.xs_line)
+                .flex()
+                .items_center()
+                .child(
+                    Icon::new(FluxIcon::Info)
+                        .size(look.icon_sm)
+                        .text_color(look.info),
                 ),
         )
         .child(
@@ -2387,7 +2445,14 @@ impl TaskDetailView {
             return div().into_any_element();
         };
         let translator = self.translator.read(cx);
-        let cells = tracker_cells(dto, &item.look, translator, item.now, &item.meta);
+        let cells = tracker_cells(
+            dto,
+            &item.look,
+            translator,
+            item.now,
+            &item.meta,
+            item.metadata_resolving,
+        );
         // 下标 0 留给 DHT 伪行，元素 id 不冲突。
         tracker_row_el(
             position + 1,
@@ -2456,6 +2521,7 @@ impl TaskDetailView {
             meta: meta.clone(),
             layout,
             stats_columns,
+            metadata_resolving: status.metadata_resolving,
             now,
         });
         let dht_view = dht_row(status);
@@ -2479,12 +2545,18 @@ impl TaskDetailView {
             last: SharedString::from(DASH),
             meta,
         };
-        let banner = none_working(&status.trackers).then(|| t("btTrackersNoneWorking"));
+        // 元数据解析阶段：全部行都是预备列表，没有「未工作」可言，改提示阶段信息。
+        let banner = if status.metadata_resolving {
+            Some((true, t("btTrackersMetadataPending")))
+        } else {
+            none_working(&status.trackers).then(|| (false, t("btTrackersNoneWorking")))
+        };
         let empty = status.trackers.is_empty().then(|| t("btTrackersEmpty"));
         let filtered_out = (!status.trackers.is_empty() && self.bt.tracker_view.is_empty())
             .then(|| t("btTrackersFilterEmpty"));
         let counts = TrackerCounts::of(&status.trackers);
-        let filter_bar = (!status.trackers.is_empty())
+        // 解析阶段所有行都是同一占位状态，筛选只会制造「未联系 102」的误导，直接隐藏。
+        let filter_bar = (!status.trackers.is_empty() && !status.metadata_resolving)
             .then(|| self.tracker_filter_bar(&look, &counts, translator, cx));
         let reannounce = Button::new("bt-tracker-reannounce")
             .outline()
@@ -2545,7 +2617,13 @@ impl TaskDetailView {
             .flex_1()
             .min_h_0()
             .gap(look.sm)
-            .when_some(banner, |this, text| this.child(warning_banner(&look, text)))
+            .when_some(banner, |this, (info, text)| {
+                this.child(if info {
+                    info_banner(&look, text)
+                } else {
+                    warning_banner(&look, text)
+                })
+            })
             .child(toolbar)
             .child(table.child(rows))
             .when_some(filtered_out, |this, text| {
@@ -2683,7 +2761,8 @@ mod tests {
     use super::{
         BtLayout, DASH, RelativeTime, Span, SpanUnit, TRACKER_STATS_MIN_WIDTH, info_hash_v2,
         last_success, next_announce, none_working, peer_sub_line, span_of, tracker_row,
-        tracker_stats_fit, tracker_stats_items, transport_label, web_seed_state_key,
+        tracker_stats_fit, tracker_stats_items, tracker_status_display, transport_label,
+        web_seed_state_key,
     };
 
     fn tracker(status: BtTrackerStatus) -> BtTrackerDto {
@@ -2764,6 +2843,26 @@ mod tests {
         assert_eq!(BtLayout::for_width(520.), BtLayout::Medium);
         assert_eq!(BtLayout::for_width(519.), BtLayout::Narrow);
         assert_eq!(BtLayout::for_width(300.), BtLayout::Narrow);
+    }
+
+    #[test]
+    fn metadata_resolving_marks_placeholder_rows_as_waiting() {
+        use BtTrackerStatus::{NotContacted, Updating, Working};
+        // 预备列表里的「尚未联系」在解析阶段显示「等待元数据」，配色沿用 updating。
+        assert_eq!(
+            tracker_status_display(NotContacted, true),
+            ("btTrackerStatusWaitingMetadata", Updating)
+        );
+        // 已有真实状态的行不被覆盖。
+        assert_eq!(
+            tracker_status_display(Working, true),
+            ("btTrackerStatusWorking", Working)
+        );
+        // 非解析阶段保持「尚未联系」。
+        assert_eq!(
+            tracker_status_display(NotContacted, false),
+            ("btTrackerStatusNotContacted", NotContacted)
+        );
     }
 
     #[test]

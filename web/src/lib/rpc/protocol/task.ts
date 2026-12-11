@@ -495,6 +495,8 @@ export interface BtDhtDto {
 export interface BtStatusDto {
   /** 设置里的 DHT 开关（旧客户端只认它）。 */
   dhtEnabled: boolean;
+  /** 磁力正在解析元数据：`trackers` 只是预备列表，尚无真实汇报状态（旧 daemon 缺省）。 */
+  metadataResolving?: boolean;
   /** DHT 实况；旧 daemon 缺省（退回只看 `dhtEnabled`）。 */
   dht?: BtDhtDto;
   peerCounts: BtPeerCountsDto;

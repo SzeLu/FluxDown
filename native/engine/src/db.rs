@@ -2819,17 +2819,19 @@ impl Db {
     pub(crate) async fn load_bt_status_inputs(
         &self,
         task_id: &str,
-    ) -> Result<Option<(String, Option<Vec<u8>>, Vec<String>)>, DbError> {
-        let row: Option<(String, Option<Vec<u8>>, String)> = sqlx::query_as(
-            "SELECT tasks.url, torrent_files.file_bytes, tasks.bt_web_seeds
+    ) -> Result<Option<(String, Option<Vec<u8>>, Vec<String>, i32)>, DbError> {
+        let row: Option<(String, Option<Vec<u8>>, String, i32)> = sqlx::query_as(
+            "SELECT tasks.url, torrent_files.file_bytes, tasks.bt_web_seeds, tasks.status
              FROM tasks LEFT JOIN torrent_files ON torrent_files.task_id = tasks.id
              WHERE tasks.id = $1",
         )
         .bind(task_id)
         .fetch_optional(&self.pool)
         .await?;
-        row.map(|(url, bytes, json)| Ok((url, bytes, Self::decode_web_seeds(&json)?)))
-            .transpose()
+        row.map(|(url, bytes, json, status)| {
+            Ok((url, bytes, Self::decode_web_seeds(&json)?, status))
+        })
+        .transpose()
     }
 
     /// Persists the task's user-added sources without rewriting torrent metadata.

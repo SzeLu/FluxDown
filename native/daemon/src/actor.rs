@@ -3010,6 +3010,7 @@ fn bt_status_to_dto(
     };
     fluxdown_protocol::BtStatusDto {
         dht_enabled: view.dht_enabled,
+        metadata_resolving: view.metadata_resolving,
         dht: Some(dht),
         peer_counts: fluxdown_protocol::BtPeerCountsDto {
             live: view.counts.live,

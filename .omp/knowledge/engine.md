@@ -211,7 +211,9 @@
   `.torrent` base64（库里无字节的纯磁力任务不返回）；右键「复制磁力链接 / 导出 .torrent」用它。`daemon.task.btStatus` 返回逐 peer
   （地址 / 客户端 / 传输 / 累计 / 速度）、逐 tracker 状态与 HTTP 源（webseed）实况，详情页「Tracker / 连接」页签每 2 秒轮询。tracker 行取 librqbit
   `ManagedTorrent::trackers()`（BEP 12 层级、做种 / 下载 / 完成数来自 BEP 48 scrape 与 announce 应答）；任务不在会话里时按种子自带层级 + 会话追加 tracker 列出
-  「未联系」行（私有种子不追加，BEP 27）。`daemon.task.reannounce` 立即重新汇报（不在运行为 `taskStateConflict`）。peer 速度 = 相邻两次采样的字节差
+  「未联系」行（私有种子不追加，BEP 27）。其中磁力正在解析元数据（任务状态 5「准备中」且尚无句柄，librqbit 在 `add_torrent` 内用临时 tracker 通道取元数据，
+  句柄要等元数据就绪才登记）时 `BtStatusDto.metadataResolving = true`：这些行只是预备列表，没有真实汇报状态，GPUI / Web 显示「等待元数据」并隐藏状态筛选，
+  不得当成「所有 tracker 都未联系」。`daemon.task.reannounce` 立即重新汇报（不在运行为 `taskStateConflict`）。peer 速度 = 相邻两次采样的字节差
   （`apply_speeds`，同任务多客户端轮询共享采样，间隔 <400ms 沿用上次值）。`BtPeerDto` 另带防吸血研判
   （`ipGroup` / `groupDeliveredBytes` / `suspicion` / `rules` / `action` / `observeOnly`，来自 `BtGuard::peer_insight`）。
   `BtStatusDto.dht`（`bt_status::DhtStatus::resolve`）给任务视角的 DHT 实况：`disabled`（设置关）> `private`（私有种子，磁力取元数据后经句柄得知）>

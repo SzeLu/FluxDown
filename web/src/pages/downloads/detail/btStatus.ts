@@ -62,6 +62,19 @@ const STATUS_KEY: Record<BtTrackerStatus, string> = {
 
 export const trackerStatusKey = (status: BtTrackerStatus): string => STATUS_KEY[status]
 
+/**
+ * 元数据解析阶段的行状态：此时 tracker 行只是「取得元数据后会使用」的预备列表，
+ * 引擎没有真实汇报状态，`notContacted` 显示成「等待元数据」，配色沿用 `updating`。
+ */
+export function trackerRowStatus(status: BtTrackerStatus, metadataResolving: boolean): BtTrackerStatus {
+  return metadataResolving && status === 'notContacted' ? 'updating' : status
+}
+
+/** 行状态文案键（解析阶段覆盖为「等待元数据」）。 */
+export function trackerRowStatusKey(status: BtTrackerStatus, metadataResolving: boolean): string {
+  return metadataResolving && status === 'notContacted' ? 'btTrackerStatusWaitingMetadata' : trackerStatusKey(status)
+}
+
 /** 状态点底色 / 文字色（均为主题令牌）。 */
 export const TRACKER_DOT: Record<BtTrackerStatus, string> = {
   working: 'bg-success',

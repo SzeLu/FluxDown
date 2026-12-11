@@ -1005,6 +1005,10 @@ pub struct BtDhtDto {
 pub struct BtStatusDto {
     /// 设置里的 DHT 开关（旧客户端只认它）。
     pub dht_enabled: bool,
+    /// 磁力任务正在解析元数据：`trackers` 只是「取得元数据后会使用」的列表，尚无真实
+    /// 汇报状态，客户端不应把它显示成「未联系」（旧宿主缺省 false）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub metadata_resolving: bool,
     /// 任务视角的 DHT 实况；旧 daemon 缺省（客户端退回只看 `dht_enabled`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dht: Option<BtDhtDto>,

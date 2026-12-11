@@ -16746,7 +16746,7 @@ impl DownloadManager {
         use crate::bt_local_seed::LocalSeedError;
         use crate::bt_status::{BtStatusView, PeerCounts, PeerRow};
         let db_error = |error: crate::db::DbError| LocalSeedError::Operation(format!("{error:#}"));
-        let (url, bytes, saved_web_seeds) = self
+        let (url, bytes, saved_web_seeds, task_status) = self
             .db
             .load_bt_status_inputs(task_id)
             .await
@@ -16807,6 +16807,12 @@ impl DownloadManager {
             Some(bt) => bt.cached_handle(task_id).await,
             None => None,
         };
+        // 磁力任务在「准备中」且尚无句柄时正解析元数据：tracker 行只是预备列表。
+        let metadata_resolving = crate::bt_status::metadata_resolving(
+            is_magnet(&url),
+            handle.is_some(),
+            task_status == crate::bt_downloader::STATUS_PREPARING,
+        );
         let trackers = match &handle {
             Some(handle) => {
                 let own: Vec<String> = own_tiers.iter().flatten().cloned().collect();
@@ -16911,6 +16917,7 @@ impl DownloadManager {
         );
         Ok(BtStatusView {
             dht_enabled: self.bt_config.enable_dht,
+            metadata_resolving,
             dht,
             counts,
             trackers,

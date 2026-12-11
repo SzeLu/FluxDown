@@ -1,6 +1,6 @@
 import { useByteFormatter } from '../../../lib/fileSizeUnits'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDown, ArrowUp, Radio, RotateCw } from 'lucide-react'
+import { ArrowDown, ArrowUp, Info, Radio, RotateCw } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { useT } from '../../../i18n'
@@ -26,6 +26,8 @@ import {
   trackerCounts,
   trackerLayout,
   trackerMessageColumn,
+  trackerRowStatus,
+  trackerRowStatusKey,
   trackerStatsItems,
   trackerStatusKey,
   webSeedStateKey,
@@ -86,8 +88,21 @@ function SourceChip({ t, source, hint }: { t: Translate; source: TrackerRow['sou
   )
 }
 
-function Row({ row, layout, t, now }: { row: TrackerRow; layout: TrackerLayout; t: Translate; now: number }) {
-  const status = t(trackerStatusKey(row.status))
+function Row({
+  row,
+  layout,
+  t,
+  now,
+  metadataResolving,
+}: {
+  row: TrackerRow
+  layout: TrackerLayout
+  t: Translate
+  now: number
+  metadataResolving: boolean
+}) {
+  const status = t(trackerRowStatusKey(row.status, metadataResolving))
+  const tone = trackerRowStatus(row.status, metadataResolving)
   const peers = row.peers === null ? DASH : String(row.peers)
   const next = nextAnnounceText(t, row.nextAnnounceAt, now) ?? DASH
   const last = lastOkText(t, row.lastOkAt, now)
@@ -117,7 +132,7 @@ function Row({ row, layout, t, now }: { row: TrackerRow; layout: TrackerLayout; 
     return (
       <ContextMenuArea entries={menu} title={row.url} className="group/row border-b border-hairline px-1 py-2 hover:bg-row-hover">
         <div className="flex items-center gap-2">
-          <StatusCell status={row.status} label={status} />
+          <StatusCell status={tone} label={status} />
           <SourceChip t={t} source={row.source} hint={hint} />
           <span className="tabular ml-auto shrink-0 text-xs text-muted-foreground">{peers}</span>
           <RowCopyButton label={t('btCopyTrackerUrl')} value={row.url} doneKey="btTrackerUrlCopied" />
@@ -144,7 +159,7 @@ function Row({ row, layout, t, now }: { row: TrackerRow; layout: TrackerLayout; 
   return (
     <ContextMenuArea entries={menu} title={row.url} className="group/row border-b border-hairline hover:bg-row-hover">
       <div className={cn('grid items-center gap-x-3 px-1 py-1.5', GRID[layout])}>
-        <StatusCell status={row.status} label={status} />
+        <StatusCell status={tone} label={status} />
         <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-1.5">
             <UrlText url={row.url} title={urlTitle} />
@@ -296,7 +311,21 @@ const ROW_OVERSCAN = 8
 const ROW_ESTIMATE: Record<TrackerLayout, number> = { card: 96, table: 44, wide: 44, wideStats: 36 }
 
 /** 虚拟化行列表：滚动容器是祖先面板，`scrollMargin` = 列表顶部相对滚动内容顶部的偏移。 */
-function VirtualRows({ rows, layout, t, now, rootRef }: { rows: TrackerRow[]; layout: TrackerLayout; t: Translate; now: number; rootRef: RefObject<HTMLDivElement | null> }) {
+function VirtualRows({
+  rows,
+  layout,
+  t,
+  now,
+  rootRef,
+  metadataResolving,
+}: {
+  rows: TrackerRow[]
+  layout: TrackerLayout
+  t: Translate
+  now: number
+  rootRef: RefObject<HTMLDivElement | null>
+  metadataResolving: boolean
+}) {
   const listRef = useRef<HTMLDivElement | null>(null)
   const { scrollEl, scrollMargin } = useAncestorScroller(listRef, rootRef)
 
@@ -322,7 +351,7 @@ function VirtualRows({ rows, layout, t, now, rootRef }: { rows: TrackerRow[]; la
             className="absolute left-0 top-0 w-full"
             style={{ transform: `translateY(${item.start - scrollMargin}px)` }}
           >
-            <Row row={row} layout={layout} t={t} now={now} />
+            <Row row={row} layout={layout} t={t} now={now} metadataResolving={metadataResolving} />
           </div>
         )
       })}
@@ -372,7 +401,10 @@ export function BtTrackersTab({ taskId, running }: { taskId: string; running: bo
   const [sort, setSort] = useState<TrackerSort>(null)
   const rows = useMemo(() => (data ? mapTrackerRows(data.trackers) : []), [data])
   const counts = useMemo(() => trackerCounts(rows), [rows])
-  const view = useMemo(() => trackerView(rows, filter, sort).flatMap((index) => rows[index] ?? []), [rows, filter, sort])
+  const metadataResolving = data?.metadataResolving === true
+  // 解析阶段不看用户筛选：此时所有行都是同一「等待元数据」占位。
+  const activeFilter = metadataResolving ? 'all' : filter
+  const view = useMemo(() => trackerView(rows, activeFilter, sort).flatMap((index) => rows[index] ?? []), [rows, activeFilter, sort])
   const warn = data !== null && showNoneWorking(data.trackers)
   const onSort = (key: TrackerSortKey) => setSort((current) => nextTrackerSort(current, key))
   const [reannouncing, setReannouncing] = useState(false)
@@ -385,13 +417,21 @@ export function BtTrackersTab({ taskId, running }: { taskId: string; running: bo
   return (
     <div ref={ref} className="flex flex-col gap-2">
       <RevealCallout visible={warn} tone="warning" title={t('btTabTrackers')} body={t('btTrackersNoneWorking')} contentClassName="" />
+      {metadataResolving ? (
+        <div className="flex items-start gap-2 rounded-sm border border-info/30 bg-info/8 px-2 py-1.5 text-xs text-foreground">
+          <Info aria-hidden className="mt-0.5 size-3.5 shrink-0 text-info" />
+          <span>{t('btTrackersMetadataPending')}</span>
+        </div>
+      ) : null}
       <PollError message={error} />
       {data === null ? (
         error === null ? <SkeletonRows /> : null
       ) : (
         <>
           <div className="flex items-center gap-2">
-            <div className="min-w-0 flex-1">{rows.length === 0 ? null : <FilterTabs t={t} counts={counts} filter={filter} onFilter={setFilter} />}</div>
+            <div className="min-w-0 flex-1">
+              {rows.length === 0 || metadataResolving ? null : <FilterTabs t={t} counts={counts} filter={filter} onFilter={setFilter} />}
+            </div>
             <Button variant="ghost" icon={RotateCw} loading={reannouncing} disabled={!running || reannouncing} onClick={onReannounce}>
               {t('btReannounce')}
             </Button>
@@ -404,7 +444,7 @@ export function BtTrackersTab({ taskId, running }: { taskId: string; running: bo
             ) : view.length === 0 ? (
               <EmptyState icon={Radio} title={t('btTrackersFilterEmpty')} className="py-6" />
             ) : (
-              <VirtualRows key={layout} rows={view} layout={layout} t={t} now={now} rootRef={ref} />
+              <VirtualRows key={layout} rows={view} layout={layout} t={t} now={now} rootRef={ref} metadataResolving={metadataResolving} />
             )}
           </div>
           {webSeeds.length === 0 ? null : <WebSeedsSection seeds={webSeeds} t={t} />}
