@@ -893,11 +893,11 @@ mod tests {
             ),
             // 删除后同 id 以完成态重新出现：视为新任务，不通知。
             (
-                daemon_frame(DaemonEvent::TaskChanged(task("a", 3)?)),
+                daemon_frame(DaemonEvent::TaskChanged(Box::new(task("a", 3)?))),
                 vec![],
             ),
             (
-                daemon_frame(DaemonEvent::TaskChanged(task("a", 1)?)),
+                daemon_frame(DaemonEvent::TaskChanged(Box::new(task("a", 1)?))),
                 vec![],
             ),
             (progress_frame("a", 3, ""), vec!["a.bin"]),

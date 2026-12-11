@@ -5795,6 +5795,291 @@
           }
         }
       },
+<<<<<<< HEAD:native/api/openapi.json
+=======
+      "RssItemActionRequest": {
+        "type": "object",
+        "description": "对条目执行手动操作（`POST /api/v1/rss/{id}/items/action`）。\n\nguid 走请求体而不是路径段：真实 feed 的 guid 常常就是一整条 URL，\n塞进路径要双重编码，且被反向代理规范化后会静默改写。",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`download`（绕过规则强制下载）/ `ignore` / `readAll`（全部标记已读）。"
+          },
+          "guid": {
+            "type": "string",
+            "description": "`action = \"readAll\"` 时忽略。"
+          }
+        }
+      },
+      "RssItemDto": {
+        "type": "object",
+        "description": "订阅流中的一个条目（`GET /api/v1/rss/{id}/items`）。",
+        "required": [
+          "sourceId",
+          "guid",
+          "title",
+          "link",
+          "enclosureUrl",
+          "enclosureLength",
+          "pubDate",
+          "fetchedAt",
+          "status",
+          "taskId",
+          "episodeKey",
+          "reason"
+        ],
+        "properties": {
+          "enclosureLength": {
+            "type": "integer",
+            "format": "int64",
+            "description": "enclosure 声明大小（字节，0 = 未知）。"
+          },
+          "enclosureUrl": {
+            "type": "string",
+            "description": "enclosure 直链（空 = 回退 `link`）。"
+          },
+          "episodeKey": {
+            "type": "string",
+            "description": "智能剧集归一键（空 = 未识别）。"
+          },
+          "fetchedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "guid": {
+            "type": "string",
+            "description": "去重主键。"
+          },
+          "imageCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of available description image thumbnails.",
+            "default": 0,
+            "minimum": 0
+          },
+          "link": {
+            "type": "string"
+          },
+          "pubDate": {
+            "type": "integer",
+            "format": "int64",
+            "description": "发布时间（Unix 秒，0 = 未知）。"
+          },
+          "reason": {
+            "type": "string",
+            "description": "稳定原因码（`excluded`/`too_large`/`dup_episode`/`seed_skipped`/…；\n空 = 无）。**客户端负责本地化**。"
+          },
+          "sourceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0=新 1=已下载 2=已忽略 3=规则未命中 4=重复剧集 5=首轮历史条目。"
+          },
+          "taskId": {
+            "type": "string",
+            "description": "`status == 1` 时回链的任务 ID。"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "RssSourceDto": {
+        "type": "object",
+        "description": "一个 RSS 订阅（`GET/POST /api/v1/rss`、`PUT /api/v1/rss/{id}`）。\n\n写请求复用同一结构：全字段 `#[serde(default)]`，客户端只需给关心的字段；\n运行态字段（`lastFetchAt`/`lastError`/`failCount`/`seeded`/`unreadCount`）\n只读，写入时被引擎忽略。\n\n# Examples\n",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "autoDownload": {
+            "type": "boolean",
+            "description": "false = 收集模式（只收集条目供手动挑选）。"
+          },
+          "cookies": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "excludePattern": {
+            "type": "string"
+          },
+          "failCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "只读：连续失败次数（驱动指数退避）。"
+          },
+          "includePattern": {
+            "type": "string",
+            "description": "包含关键词（`|` = 或，空格 = 且；空 = 不过滤）。"
+          },
+          "intervalMinutes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "抓取间隔（分钟）；0 = 引擎默认 30。"
+          },
+          "lastError": {
+            "type": "string",
+            "description": "只读：上次失败原因（空 = 健康）。"
+          },
+          "lastFetchAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "只读：上次发起抓取的 Unix 秒（0 = 从未）。"
+          },
+          "lastSuccessAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "只读：上次成功抓取的 Unix 秒（0 = 从未）。"
+          },
+          "maxPerFetch": {
+            "type": "integer",
+            "format": "int32",
+            "description": "每轮最多新建任务数（1..=100）；0 = 引擎默认 20。"
+          },
+          "name": {
+            "type": "string",
+            "description": "空 = 用 feed 标题回填。"
+          },
+          "notifyOnDownload": {
+            "type": "boolean"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "providerConfig": {
+            "type": "string",
+            "description": "provider 专属配置 JSON；缺省为空。"
+          },
+          "providerId": {
+            "type": "string",
+            "description": "来源 provider 的稳定 ID；缺省为内置 RSS provider。"
+          },
+          "proxyUrl": {
+            "type": "string"
+          },
+          "queueId": {
+            "type": "string",
+            "description": "空 = 内置主队列。"
+          },
+          "saveDir": {
+            "type": "string",
+            "description": "空 = 队列目录 → 全局目录。"
+          },
+          "seeded": {
+            "type": "boolean",
+            "description": "只读：首轮抓取是否已完成。"
+          },
+          "sendReferer": {
+            "type": "boolean"
+          },
+          "sizeMaxBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "体积上限（字节，0 = 不限）。"
+          },
+          "sizeMinBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "体积下限（字节，0 = 不限）。"
+          },
+          "smartEpisode": {
+            "type": "boolean"
+          },
+          "sourceId": {
+            "type": "string"
+          },
+          "startPaused": {
+            "type": "boolean",
+            "description": "自动创建的任务以 paused 落库。"
+          },
+          "unreadCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "只读：未处理条目数（侧边栏 badge）。"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "只读：上次修改配置的 Unix 秒（0 = 未记录；抓取与排序不刷新）。"
+          },
+          "url": {
+            "type": "string"
+          },
+          "useRegex": {
+            "type": "boolean"
+          },
+          "userAgent": {
+            "type": "string"
+          }
+        }
+      },
+      "RssValidateRequest": {
+        "type": "object",
+        "description": "验证一个订阅地址（`POST /api/v1/rss/validate`，只读、不落库）。",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "cookies": {
+            "type": "string"
+          },
+          "providerConfig": {
+            "type": "string",
+            "description": "provider 专属配置 JSON；缺省为空。"
+          },
+          "providerId": {
+            "type": "string",
+            "description": "订阅来源 provider；缺省/空为内置 RSS provider。"
+          },
+          "proxyUrl": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "userAgent": {
+            "type": "string"
+          }
+        }
+      },
+      "RssValidateResponse": {
+        "type": "object",
+        "description": "feed 验证结果。`error` 非空即验证失败（HTTP 状态仍是 200——这是一次\n**诊断**调用，失败原因本身就是有效载荷）。",
+        "required": [
+          "url",
+          "feedTitle",
+          "items",
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "无错误时为空。"
+          },
+          "feedTitle": {
+            "type": "string",
+            "description": "feed 标题（供回填订阅名）。"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RssItemDto"
+            },
+            "description": "最近条目预览。"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+>>>>>>> upstream/main:website-v2/public/openapi.json
       "SetPluginEnabledRequest": {
         "type": "object",
         "description": "设置插件启用状态请求体。",

@@ -190,6 +190,7 @@ fn touch(frame: &EventFrame) -> Touch<'_> {
             | AgentEvent::PendingCapturesChanged(_)
             | AgentEvent::ShellChanged(_)
             | AgentEvent::PowerChanged(_)
+            | AgentEvent::GameModeChanged(_)
             | AgentEvent::UpdateChanged(_)
             | AgentEvent::CaptureTasksStarted(_)
             | AgentEvent::CaptureTasksResumed(_) => Touch::None,
@@ -535,7 +536,7 @@ mod tests {
             DaemonEvent::TaskActivityAdded(Default::default()),
             runtime("a", 2, 3),
             progress("b", 1, 5, ""),
-            DaemonEvent::TaskChanged(task("b")),
+            DaemonEvent::TaskChanged(Box::new(task("b"))),
             progress("b", 1, 7, ""),
             progress("a", 3, 100, ""),
             order(&["c"], &[("d", 40)]),
@@ -597,7 +598,7 @@ mod tests {
         let mut queue = FrameQueue::new();
         queue.push(frame(1, progress("a", 1, 10, "")));
         queue.push(frame(2, progress("a", 2, 10, "")));
-        queue.push(frame(3, DaemonEvent::TaskChanged(task("a"))));
+        queue.push(frame(3, DaemonEvent::TaskChanged(Box::new(task("a")))));
         queue.push(frame(4, progress("a", 2, 10, "")));
         assert_eq!(drain(&mut queue).len(), 4);
     }

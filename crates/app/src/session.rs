@@ -542,7 +542,7 @@ mod tests {
             epoch: "a".into(),
             sequence: 8,
             previous: None,
-            event: ServiceEvent::Agent(AgentEvent::Daemon(DaemonEvent::TaskChanged(complete))),
+            event: ServiceEvent::Agent(AgentEvent::Daemon(DaemonEvent::TaskChanged(Box::new(complete)))),
         };
         assert_eq!(apply_frame(&mut snapshot, &mut terminal), Ok(true));
         let mut late = runtime_frame("a", 9, 4);
@@ -622,7 +622,7 @@ mod tests {
             epoch: "a".into(),
             sequence: 7,
             previous: None,
-            event: ServiceEvent::Agent(AgentEvent::Daemon(DaemonEvent::TaskChanged(complete))),
+            event: ServiceEvent::Agent(AgentEvent::Daemon(DaemonEvent::TaskChanged(Box::new(complete)))),
         };
         assert_eq!(apply_frame(&mut snapshot, &mut terminal), Ok(true));
         let SnapshotBody::Agent(body) = &snapshot.body else {

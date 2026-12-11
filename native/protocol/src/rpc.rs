@@ -31,8 +31,12 @@ pub const JSONRPC_VERSION: &str = "2.0";
 /// `daemon.task.ed2kStatus`、`daemon.ed2k.idCheck`、`daemon.ed2k.kadBootstrap`、
 /// `daemon.ed2k.nodesSubscription.refresh` 与只读配置键 `ed2k_nodes_dat_count` /
 /// `ed2k_nodes_dat_updated_at`（纯增量），v29 增加 `PowerAction::Quit`（旧版不能解码），
-/// v30 起曾在 v30–v32 增加的云账号 / 配置同步 / AI 助手 / 云端主题市场接口已整体移除。
-pub const PROTOCOL_VERSION: u32 = 32;
+/// v30 起曾在 v30–v36 增加的云账号 / 配置同步 / AI 助手 / 云端主题市场 / 云端离线下载接口
+/// 已整体移除，本 fork 不递增对应版本号；v33 = 高负载自动限速游戏模式
+/// （`daemon.throttle.set`、`agent.gameMode.setManual`、`AgentSnapshot.gameMode`、
+/// `AgentEvent::GameModeChanged`）与浏览器代管 POST 下载（`TaskDto.requestMethod`、
+/// `daemon.task.browser*`）的并集（纯增量）。
+pub const PROTOCOL_VERSION: u32 = 33;
 /// 旧客户端不能解析 v19 起的协议语义，必须在握手时拒绝混用。
 pub const MIN_PROTOCOL_VERSION: u32 = 19;
 /// 服务收到 `system.shutdown` 而退出时的 WebSocket 关闭原因：客户端据此停止重连与重拉。

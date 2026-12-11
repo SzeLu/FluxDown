@@ -269,6 +269,7 @@ export const METHOD = {
   /** 定时关机 / 睡眠 `{delaySecs, action}` → `{armed}`；没有任务时立即倒计时，`delaySecs = 0` 仅有任务时受理。 */
   AGENT_POWER_ARM: 'agent.power.arm',
   AGENT_POWER_DISARM: 'agent.power.disarm',
+  AGENT_GAME_MODE_SET_MANUAL: 'agent.gameMode.setManual',
 
 
   /** 服务端推送通知，params 为 EventFrame。 */

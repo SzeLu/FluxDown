@@ -385,6 +385,7 @@ mod tests {
             bt_first_last_pieces_first: false,
             bt_download_limit_bps: 0,
             bt_super_seeding: false,
+            request_method: String::new(),
         }
     }
 
@@ -505,12 +506,12 @@ mod tests {
                 task_ids: vec!["t000".to_owned(), "t005".to_owned()],
             })],
             // 排在游标之前的新任务：页里不会再出现，只能靠 TaskChanged 补齐。
-            1 => vec![server.publish(DaemonEvent::TaskChanged(task("a-before", 0)))],
+            1 => vec![server.publish(DaemonEvent::TaskChanged(Box::new(task("a-before", 0))))],
             // 游标之后的新任务：页和事件各来一次，不得重复。
-            2 => vec![server.publish(DaemonEvent::TaskChanged(task("z-after", 0)))],
+            2 => vec![server.publish(DaemonEvent::TaskChanged(Box::new(task("z-after", 0))))],
             // 未翻到的任务被改 / 被删。
             3 => vec![
-                server.publish(DaemonEvent::TaskChanged(task("t090", 3))),
+                server.publish(DaemonEvent::TaskChanged(Box::new(task("t090", 3)))),
                 server.publish(DaemonEvent::Engine(WsServerMsg::TaskProgress {
                     task_id: "t095".to_owned(),
                     status: 4,
@@ -529,7 +530,7 @@ mod tests {
                 })),
             ],
             // 已翻过的任务状态变化。
-            4 => vec![server.publish(DaemonEvent::TaskChanged(task("t012", 1)))],
+            4 => vec![server.publish(DaemonEvent::TaskChanged(Box::new(task("t012", 1))))],
             _ => Vec::new(),
         });
         assert_eq!(sorted_ids(&snapshot), sorted_ids(&server.snapshot));

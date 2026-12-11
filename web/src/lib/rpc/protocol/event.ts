@@ -2,6 +2,7 @@
 
 import type {
   AgentPreferencesDto,
+  GameModeStatusDto,
   GatewayStatusDto,
   LinkDeviceInfo,
   LinkDiscoveredPeer,
@@ -60,6 +61,7 @@ export interface AgentSnapshot {
   linkDiscovered?: LinkDiscoveredPeer[];
   shell: ShellStatusDto;
   power: PowerStatusDto;
+  gameMode?: GameModeStatusDto;
 }
 
 /** `system.snapshot` 主体（`role` 相邻标记，`snapshot` 为内容）。 */
@@ -132,6 +134,7 @@ export type AgentEvent =
   | { type: 'pendingCapturesChanged'; data: PendingCaptureDto[] }
   | { type: 'shellChanged'; data: ShellStatusDto }
   | { type: 'powerChanged'; data: PowerStatusDto }
+  | { type: 'gameModeChanged'; data: GameModeStatusDto }
   /** 外部来源未经确认直接建成的任务 ID（含插件页面脚本新建；一次性通知，不进快照）。 */
   | { type: 'captureTasksStarted'; data: string[] }
   /** 外部来源恢复的已有任务 ID（插件页面脚本恢复；一次性通知，不进快照）。 */
