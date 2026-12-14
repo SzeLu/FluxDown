@@ -59,7 +59,7 @@ async fn desktop_image_get_uses_gateway_route_bearer_and_bounded_png_body() {
             assert!(!request.contains("?token="));
             if index == 2 {
                 stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 524289\r\n\r\n")
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4194305\r\n\r\n")
                     .await
                     .expect("write oversized image response headers");
                 break;
