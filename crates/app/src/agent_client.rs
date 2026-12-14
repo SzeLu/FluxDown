@@ -9,11 +9,14 @@ use std::time::{Duration, Instant};
 
 use fluxdown_protocol::method;
 use fluxdown_protocol::{
-    AgentEvent, ApplicationErrorCode, CLOSE_REASON_SERVICE_QUIT, DaemonEvent, EventFrame,
-    FrameVerdict, QueueOrderEntryDto, RequestId, RpcErrorData, RpcNotification, RpcRequest,
-    RpcResponse, ServiceEvent, ServiceHello, ServiceRole, Snapshot, SnapshotBody, TablePage,
-    TableSync, TaskDto, judge_frame,
+    AgentEvent, ApplicationErrorCode, CLOSE_REASON_CAPABILITIES_CHANGED, CLOSE_REASON_SERVICE_QUIT,
+    CompletedTaskWindowResume, ErrorReason, EventFrame, FrameVerdict, QueueOrderEntryDto,
+    RequestId, RpcErrorData, RpcNotification, RpcRequest, RpcResponse, ServiceEvent, ServiceHello,
+    ServiceRole, Snapshot, SnapshotBody, TablePage, TableSync, TaskDto, TaskWindowLaunch,
+    capture_link::{batch_urls, system_open_batch_outcome_unknown},
+    judge_frame,
 };
+use fluxdown_ui_downloads::CaptureSendBoundary;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -43,14 +46,24 @@ const HANDSHAKE_EVENT_BUFFER_LIMIT: usize = 65_536;
 /// （23 万任务约 115 页，不会被握手的 15s 总时限误杀），只有「一页迟迟不来」才判定失败并
 /// 整体重连重新载入。
 const TABLE_PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+const UI_READY_ID: i64 = 3;
 
 type Socket = WebSocketStream<AgentStream>;
 
 pub enum AgentClientEvent {
     /// 连接 / 重连后的全量快照（带 `epoch`/`sequence` 游标）。
-    Snapshot(Box<Snapshot>),
+    Snapshot {
+        snapshot: Box<Snapshot>,
+        pending_capture_reoffers: Vec<String>,
+    },
     Event(Box<EventFrame>),
     Stale,
+    /// 当前连接的 agent 在 `system.hello` 里通告的能力；尚未连上过为空。
+    Capabilities(Vec<String>),
+    /// Live task-window launches recovered while the projection was reloading.
+    CaptureLaunches(Vec<TaskWindowLaunch>),
+    /// Bootstrap owns task-window launches after readiness, even when the claim is empty.
+    UiReady(Vec<TaskWindowLaunch>),
     /// 本进程刚拉起了 agent（后台服务冷启动）：首个快照要等 agent 装配完成。
     ServiceStarting,
     Fatal(RpcErrorData),
@@ -70,6 +83,8 @@ pub struct TablesLoaded {
     pub epoch: String,
     /// 基准帧序号（载入触发时的投影游标）。
     pub sequence: u64,
+    /// Newest server cursor sampled by the installed task pages.
+    pub tasks_sampled_through: u64,
     /// `Some` = 任务表已载入（按 id 升序）。
     pub tasks: Option<Vec<TaskDto>>,
     /// `Some` = 队列位置表已载入（按 `order` 升序）。
@@ -79,6 +94,7 @@ pub struct TablesLoaded {
 /// 一轮在途的表分页载入（握手后，或连接中收到 `reloads_tables()` 帧）。
 struct TableLoad {
     sync: TableSync,
+    tasks_sampled_through: u64,
     /// 在途页请求的 id；`None` = 尚未发出。
     request: Option<i64>,
     /// 在途页请求的超时时刻。
@@ -88,6 +104,7 @@ struct TableLoad {
 impl TableLoad {
     fn new(sync: TableSync) -> Self {
         Self {
+            tasks_sampled_through: sync.base_sequence(),
             sync,
             request: None,
             deadline: tokio::time::Instant::now() + TABLE_PAGE_TIMEOUT,
@@ -101,29 +118,118 @@ pub struct AgentClientConfig {
     pub bearer_path: PathBuf,
 }
 
+#[derive(Debug)]
+pub(crate) enum CaptureReply {
+    Rpc(Result<Value, RpcErrorData>),
+    /// The sending connection did not advertise batches. No item reached the wire.
+    Legacy(Vec<Value>),
+}
+
+impl CaptureReply {
+    pub(crate) fn into_rpc_result(self) -> Result<Value, RpcErrorData> {
+        match self {
+            Self::Rpc(result) => result,
+            Self::Legacy(_) => Err(RpcErrorData::new(ApplicationErrorCode::Unsupported, false)),
+        }
+    }
+}
+
+pub(crate) fn capture_rpc_outcome_unknown(error: &RpcErrorData, unreceipted_wrapper: bool) -> bool {
+    // A single-request wrapper may have already created earlier URLs when a
+    // later one fails; this RPC has no receipt for the URLs preceding the error.
+    match error.reason {
+        Some(ErrorReason::RpcReplyLost) => true,
+        Some(ErrorReason::RpcRequestNotSubmitted | ErrorReason::RpcCapabilitiesRefreshing) => false,
+        _ => unreceipted_wrapper,
+    }
+}
+
 struct ClientCommand {
+    // Classified before enqueueing; on a capable agent a mixed batch is indivisible.
+    submission: SubmissionKind,
     method: String,
     params: Option<Value>,
-    ack: oneshot::Sender<Result<Value, RpcErrorData>>,
+    ack: oneshot::Sender<CaptureReply>,
+    capture_boundary: Option<CaptureSendBoundary>,
 }
 
 impl ClientCommand {
-    fn is_submission(&self) -> bool {
-        match self.method.as_str() {
+    fn new(method: String, params: Option<Value>, ack: oneshot::Sender<CaptureReply>) -> Self {
+        Self {
+            submission: SubmissionKind::classify(&method, params.as_ref()),
+            method,
+            params,
+            ack,
+            capture_boundary: None,
+        }
+    }
+
+    fn for_connection(mut self, capture_batch: bool) -> Option<Self> {
+        if !capture_batch
+            && self.method == method::AGENT_CAPTURE_SUBMIT
+            && let Some(Value::Array(items)) = self
+                .params
+                .as_mut()
+                .and_then(|params| params.get_mut("items"))
+        {
+            if self
+                .ack
+                .send(CaptureReply::Legacy(std::mem::take(items)))
+                .is_err()
+            {
+                log::trace!("capture batch receiver already released");
+            }
+            None
+        } else {
+            Some(self)
+        }
+    }
+
+    fn capture_confirmation(&self) -> Option<&Value> {
+        self.params.as_ref().filter(|params| {
+            self.method == method::AGENT_CAPTURE_RESOLVE
+                && params.get("accepted").and_then(Value::as_bool) == Some(true)
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubmissionKind {
+    Ungated,
+    Gated,
+    InterruptOnUnknown,
+}
+
+impl SubmissionKind {
+    fn classify(method_name: &str, params: Option<&Value>) -> Self {
+        match method_name {
             method::DAEMON_TASK_CREATE
             | method::DAEMON_TASK_CREATE_MANY
             | method::DAEMON_TASK_SEED_LOCAL
             | method::DAEMON_GROUP_CREATE
             | method::AGENT_CAPTURE_CREATE_GROUP
-            | method::AGENT_CAPTURE_SUBMIT_TORRENT_FILE => true,
-            method::AGENT_CAPTURE_RESOLVE => {
-                self.params
-                    .as_ref()
-                    .and_then(|params| params.get("accepted"))
-                    .and_then(Value::as_bool)
-                    == Some(true)
+            | method::DAEMON_TASK_CREATE_FROM_TORRENT => Self::Gated,
+            method::AGENT_CAPTURE_SUBMIT_TORRENT_FILE => Self::InterruptOnUnknown,
+            method::AGENT_CAPTURE_SUBMIT
+                if params
+                    .and_then(|params| params.get("items"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|item| item.get("path").is_some_and(Value::is_string))
+                    }) =>
+            {
+                Self::InterruptOnUnknown
             }
-            _ => false,
+            method::AGENT_CAPTURE_RESOLVE
+                if params.is_some_and(|params| {
+                    params["accepted"].as_bool() == Some(true) && params["routeTarget"].is_null()
+                }) =>
+            {
+                Self::InterruptOnUnknown
+            }
+            _ => Self::Ungated,
         }
     }
 }
@@ -132,6 +238,7 @@ impl ClientCommand {
 struct SubmissionTransport {
     gate: Arc<crate::downloads_port::SubmissionGate>,
     unsent: VecDeque<ClientCommand>,
+    capture_receipts_to_reconcile: Vec<String>,
 }
 
 impl SubmissionTransport {
@@ -139,13 +246,118 @@ impl SubmissionTransport {
         Self {
             gate,
             unsent: VecDeque::new(),
+            capture_receipts_to_reconcile: Vec::new(),
         }
+    }
+
+    /// The new handshake snapshot determines which confirmations interrupted by
+    /// reconnect are still pending. Only the UI may reoffer them.
+    fn reconcile_capture_receipts(
+        &mut self,
+        snapshot: &fluxdown_protocol::AgentSnapshot,
+    ) -> Vec<String> {
+        let mut captures = std::mem::take(&mut self.capture_receipts_to_reconcile);
+        captures.retain(|id| {
+            snapshot
+                .pending_captures
+                .iter()
+                .any(|row| &row.transaction_id == id)
+        });
+        captures
     }
 }
 
 struct PendingCommand {
-    ack: oneshot::Sender<Result<Value, RpcErrorData>>,
-    _admission: Option<tokio::sync::OwnedMutexGuard<()>>,
+    ack: oneshot::Sender<CaptureReply>,
+    capture_id: Option<String>,
+    dispatch: bool,
+    torrent_import: bool,
+    legacy_capture_receipt: bool,
+    unreceipted_wrapper: bool,
+    admission: Option<SubmissionAdmission>,
+}
+
+impl PendingCommand {
+    fn finish(mut self, mut result: Result<Value, RpcErrorData>) {
+        // Older agents used the same untagged error for an unavailable daemon
+        // and a lost daemon reply after submitting a URL or torrent.
+        if self.legacy_capture_receipt
+            && let Err(error) = &mut result
+            && error.code == ApplicationErrorCode::Unavailable
+            && error.retryable
+            && error.reason.is_none()
+            && !error.dispatch_not_delivered
+        {
+            error.reason = Some(ErrorReason::RpcReplyLost);
+        }
+        if let Some(admission) = &mut self.admission
+            && admission.interrupt_on_drop.is_some()
+        {
+            let unknown = match &result {
+                Ok(response) => {
+                    system_open_batch_outcome_unknown(response)
+                        || response["deliveryStatus"] == "uncertain"
+                }
+                Err(error) => match error.reason {
+                    Some(
+                        ErrorReason::RpcRequestNotSubmitted
+                        | ErrorReason::RpcCapabilitiesRefreshing,
+                    ) => false,
+                    _ => {
+                        capture_rpc_outcome_unknown(error, self.unreceipted_wrapper)
+                            || (self.capture_id.is_some()
+                                && !error.dispatch_not_delivered
+                                && matches!(
+                                    error.code,
+                                    ApplicationErrorCode::Unavailable
+                                        | ApplicationErrorCode::Timeout
+                                ))
+                    }
+                },
+            };
+            if unknown {
+                drop(self.admission.take());
+            } else {
+                admission.interrupt_on_drop = None;
+            }
+        }
+        if self.ack.send(CaptureReply::Rpc(result)).is_err() {
+            log::trace!("agent request response receiver already released");
+        }
+    }
+
+    fn disconnected(self) {
+        let error = if self.dispatch {
+            RpcErrorData::dispatch_delivery_uncertain()
+        } else {
+            let mut error = reply_lost_error();
+            if self.torrent_import {
+                error.retryable = false;
+            }
+            error
+        };
+        self.finish(Err(error));
+    }
+}
+
+struct SubmissionAdmission {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    interrupt_on_drop: Option<SubmissionInterruption>,
+}
+
+struct SubmissionInterruption {
+    gate: Arc<crate::downloads_port::SubmissionGate>,
+    source: Option<String>,
+}
+
+impl Drop for SubmissionAdmission {
+    fn drop(&mut self) {
+        if let Some(SubmissionInterruption { gate, source }) = self.interrupt_on_drop.take() {
+            // Pause before releasing admission, even if the caller was cancelled
+            // or the connection exited without an RPC response.
+            gate.interrupt(source);
+        }
+    }
 }
 
 pub struct AgentClient {
@@ -237,25 +449,53 @@ impl AgentClient {
         P: Serialize + Send + 'static,
         R: DeserializeOwned + Send + 'static,
     {
+        self.call_with_capture_boundary(method_name, params, None)
+    }
+
+    pub(crate) fn call_with_capture_boundary<P, R>(
+        &self,
+        method_name: &str,
+        params: Option<P>,
+        capture_boundary: Option<CaptureSendBoundary>,
+    ) -> AgentFuture<R>
+    where
+        P: Serialize + Send + 'static,
+        R: DeserializeOwned + Send + 'static,
+    {
         let commands = self.commands.clone();
         let method_name = method_name.to_owned();
         Box::pin(async move {
-            let params = params
-                .map(serde_json::to_value)
-                .transpose()
-                .map_err(|_| internal_error())?;
-            let (ack, response) = oneshot::channel();
-            commands
-                .send(ClientCommand {
-                    method: method_name,
-                    params,
-                    ack,
-                })
-                .await
-                .map_err(|_| unavailable_error())?;
-            let value = response.await.map_err(|_| unavailable_error())??;
-            serde_json::from_value(value).map_err(|_| internal_error())
+            let receipt = method::dispatch_task_id_pointer(&method_name);
+            let params = params.map(serde_json::to_value).transpose().map_err(|_| {
+                let error = internal_error().with_reason(ErrorReason::RpcRequestNotSubmitted);
+                if receipt.is_some() {
+                    error.confirm_dispatch_rejection()
+                } else if error.code == ApplicationErrorCode::Unavailable {
+                    RpcErrorData::not_dispatched()
+                } else {
+                    error
+                }
+            })?;
+            let reply =
+                enqueue_command(commands, method_name, params, false, capture_boundary).await;
+            decode_reply(reply, receipt)
         })
+    }
+
+    pub(crate) async fn call_system_open(
+        &self,
+        method_name: &'static str,
+        params: Value,
+        gated: bool,
+    ) -> CaptureReply {
+        enqueue_command(
+            self.commands.clone(),
+            method_name.to_owned(),
+            Some(params),
+            gated,
+            None,
+        )
+        .await
     }
 
     /// 在客户端自有 tokio 运行时上运行后台任务（单实例激活监听等）。
@@ -292,6 +532,60 @@ impl AgentClient {
         });
         Box::pin(async move { receive.await.map_err(|_| unavailable_error())? })
     }
+}
+
+async fn enqueue_command(
+    commands: mpsc::Sender<ClientCommand>,
+    method_name: String,
+    params: Option<Value>,
+    gated: bool,
+    capture_boundary: Option<CaptureSendBoundary>,
+) -> CaptureReply {
+    let (ack, response) = oneshot::channel();
+    let mut command = ClientCommand::new(method_name, params, ack);
+    command.capture_boundary = capture_boundary;
+    if gated {
+        // All chunks and legacy fallbacks of a mixed open share the same gate.
+        command.submission = SubmissionKind::InterruptOnUnknown;
+    }
+    if let Err(closed) = commands.send(command).await {
+        let mut error = unavailable_error().with_reason(ErrorReason::RpcRequestNotSubmitted);
+        if method::dispatch_task_id_pointer(&closed.0.method).is_some() {
+            error = error.confirm_dispatch_rejection();
+        }
+        return CaptureReply::Rpc(Err(error));
+    }
+    response
+        .await
+        .unwrap_or_else(|_| CaptureReply::Rpc(Err(unavailable_error())))
+}
+
+fn decode_reply<R: DeserializeOwned>(
+    reply: CaptureReply,
+    receipt: Option<&str>,
+) -> Result<R, RpcErrorData> {
+    let value = reply.into_rpc_result().map_err(|error| {
+        if receipt.is_some() && error.is_dispatch_delivery_uncertain() {
+            RpcErrorData::dispatch_delivery_uncertain()
+        } else {
+            error
+        }
+    })?;
+    if let Some(pointer) = receipt
+        && !value
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.trim().is_empty())
+    {
+        return Err(RpcErrorData::dispatch_delivery_uncertain());
+    }
+    serde_json::from_value(value).map_err(|_| {
+        if receipt.is_some() {
+            RpcErrorData::dispatch_delivery_uncertain()
+        } else {
+            internal_error()
+        }
+    })
 }
 
 async fn fetch_plugin_image(
@@ -461,14 +755,15 @@ async fn run_client(
             no_bearer.reset();
         }
         match result {
-            Ok((socket, snapshot, buffered)) => {
+            Ok((socket, snapshot, buffered, capabilities)) => {
                 attempt = 0;
                 failure_reported = false;
                 next_http_upgrade_launch = Instant::now();
                 link_log.connected();
                 bootstrap.note_connected().await;
                 let cursor = (snapshot.epoch.clone(), snapshot.sequence);
-                let (preferences_revision, tables) = match &snapshot.body {
+                let (preferences_revision, tables, pending_capture_reoffers) = match &snapshot.body
+                {
                     SnapshotBody::Agent(body) => (
                         body.preferences.revision,
                         TableSync::for_snapshot(
@@ -476,11 +771,31 @@ async fn run_client(
                             snapshot.sequence,
                             &body.daemon,
                         ),
+                        submission_transport.reconcile_capture_receipts(body),
                     ),
-                    SnapshotBody::Daemon(_) => (0, None),
+                    SnapshotBody::Daemon(_) => (0, None, Vec::new()),
                 };
+                let create_from_torrent = capabilities
+                    .iter()
+                    .any(|capability| capability == method::CAPABILITY_DAEMON_CREATE_FROM_TORRENT);
+                let acknowledge_ui_ready = capabilities
+                    .iter()
+                    .any(|capability| capability == method::CAPABILITY_CLIENT_UI_READY);
+                let capture_batch = capabilities
+                    .iter()
+                    .any(|capability| capability == method::CAPABILITY_AGENT_SYSTEM_OPEN_BATCH);
                 if events
-                    .send(AgentClientEvent::Snapshot(Box::new(snapshot)))
+                    .send(AgentClientEvent::Capabilities(capabilities))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                if events
+                    .send(AgentClientEvent::Snapshot {
+                        snapshot: Box::new(snapshot),
+                        pending_capture_reoffers,
+                    })
                     .await
                     .is_err()
                 {
@@ -494,6 +809,9 @@ async fn run_client(
                         cursor,
                         buffered,
                         tables,
+                        create_from_torrent,
+                        acknowledge_ui_ready,
+                        capture_batch,
                     },
                     PreferenceWrites::new(preferences_revision),
                     &mut submission_transport,
@@ -916,7 +1234,7 @@ async fn connect(
     connect_timeout: Duration,
     handshake_timeout: Duration,
     reject_outdated: bool,
-) -> Result<(Socket, Snapshot, Vec<EventFrame>), ConnectError> {
+) -> Result<(Socket, Snapshot, Vec<EventFrame>, Vec<String>), ConnectError> {
     // IPC 端点上的 401 说明对端不是本数据目录的 agent（名字被占或推导不一致）：改走 TCP。
     // 其余结果（含版本不兼容、握手超时）都是本机 agent 的真实应答，原样返回。
     if let Some((request, stream)) = dial_ipc(config).await {
@@ -956,7 +1274,7 @@ async fn handshake(
     request: Request,
     stream: AgentStream,
     reject_outdated: bool,
-) -> Result<(Socket, Snapshot, Vec<EventFrame>), ConnectError> {
+) -> Result<(Socket, Snapshot, Vec<EventFrame>, Vec<String>), ConnectError> {
     let transport = stream.transport();
     let mut socket = upgrade(request, stream).await?;
     let mut buffered = Vec::new();
@@ -966,7 +1284,7 @@ async fn handshake(
         "minProtocolVersion": fluxdown_protocol::MIN_PROTOCOL_VERSION,
         "maxProtocolVersion": fluxdown_protocol::PROTOCOL_VERSION,
         "requestedRole": "agent",
-        "capabilities": [method::CAPABILITY_CLIENT_SELECTIONS]
+        "capabilities": [method::CAPABILITY_CLIENT_SELECTIONS, method::CAPABILITY_CLIENT_UI_READY]
     });
     let hello_value = call_on_socket(
         &mut socket,
@@ -1006,7 +1324,7 @@ async fn handshake(
         return Err(ConnectError::Fatal(protocol_error()));
     }
     log::info!("agent session established over {transport}");
-    Ok((socket, snapshot, buffered))
+    Ok((socket, snapshot, buffered, service.capabilities))
 }
 
 /// 连接正常结束的原因；`Err(())` 表示断线（需重连）。
@@ -1025,6 +1343,9 @@ struct Bootstrap {
     buffered: Vec<EventFrame>,
     /// 快照头带待载入标记时的分页载入；`None` = 表已完整。
     tables: Option<TableSync>,
+    create_from_torrent: bool,
+    acknowledge_ui_ready: bool,
+    capture_batch: bool,
 }
 
 impl Bootstrap {
@@ -1035,6 +1356,9 @@ impl Bootstrap {
             cursor: (epoch.to_owned(), sequence),
             buffered: Vec::new(),
             tables: None,
+            create_from_torrent: false,
+            acknowledge_ui_ready: false,
+            capture_batch: false,
         }
     }
 }
@@ -1051,6 +1375,9 @@ async fn run_connected(
         cursor: snapshot_cursor,
         buffered,
         tables,
+        create_from_torrent,
+        mut acknowledge_ui_ready,
+        capture_batch,
     } = bootstrap;
     let mut next_id = 10_i64;
     let mut pending = HashMap::<i64, PendingCommand>::new();
@@ -1083,38 +1410,72 @@ async fn run_connected(
         &mut preference_writes,
     )
     .await?;
+    let mut end = Err(());
+    let mut ui_ready_deadline = None;
+    let mut owns_capture_launches = !acknowledge_ui_ready;
+    let mut refreshing_capabilities = false;
     loop {
+        if !refreshing_capabilities && acknowledge_ui_ready && load.is_none() {
+            acknowledge_ui_ready = false;
+            let request = RpcRequest::new(
+                RequestId::Integer(UI_READY_ID),
+                method::SYSTEM_PING,
+                Some(serde_json::json!({ "uiReady": true })),
+            );
+            let Ok(text) = serde_json::to_string(&request) else {
+                break;
+            };
+            if socket.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
+            ui_ready_deadline = Some(tokio::time::Instant::now() + TABLE_PAGE_TIMEOUT);
+        }
         tokio::select! {
-            admission = submissions.gate.admit(), if !submissions.unsent.is_empty() => {
-                let admission = admission.map_err(|error| {
-                    log::error!("submission transport admission failed: {:?}", error.code);
-                })?;
+            admission = submissions.gate.admit(), if !refreshing_capabilities && !submissions.unsent.is_empty() => {
+                let Ok(admission) = admission else { break; };
                 let Some(command) = submissions.unsent.pop_front() else { continue; };
                 if command.ack.is_closed() {
-                    // 调用方已取消（future 被丢弃）：未发出的提交不再发送，释放准入。
-                    log::debug!("skipping cancelled unsent submission {}", command.method);
                     continue;
                 }
+                if command.method == method::DAEMON_TASK_CREATE_FROM_TORRENT && !create_from_torrent {
+                    let error = RpcErrorData::new(ApplicationErrorCode::Unsupported, false);
+                    if command.ack.send(CaptureReply::Rpc(Err(error))).is_err() {
+                        log::trace!("torrent import response receiver already released");
+                    }
+                    continue;
+                }
+                let Some(command) = command.for_connection(capture_batch) else { continue; };
                 let id = next_id;
                 next_id = next_id.saturating_add(1);
-                if send_command(&mut socket, &mut pending, &mut preference_writes, id, command, Some(admission)).await.is_err() {
+                if send_command(&mut socket, &mut pending, &mut preference_writes, id, command, Some(admission), (&submissions.gate, capture_batch)).await.is_err() {
                     break;
                 }
             }
-            command = commands.recv() => {
-                let Some(command) = command else { return Ok(SessionEnd::ClientDropped); };
-                if command.is_submission() {
+            command = commands.recv(), if !refreshing_capabilities => {
+                let Some(command) = command else {
+                    end = Ok(SessionEnd::ClientDropped);
+                    break;
+                };
+                if command.ack.is_closed() {
+                    continue;
+                }
+                if command.submission != SubmissionKind::Ungated {
                     submissions.unsent.push_back(command);
                     continue;
                 }
+                let Some(command) = command.for_connection(capture_batch) else { continue; };
                 let id = next_id;
                 next_id = next_id.saturating_add(1);
-                if send_command(&mut socket, &mut pending, &mut preference_writes, id, command, None).await.is_err() {
+                if send_command(&mut socket, &mut pending, &mut preference_writes, id, command, None, (&submissions.gate, capture_batch)).await.is_err() {
                     break;
                 }
             }
-            () = table_load_timeout(load.as_ref().map(|active| active.deadline)) => {
+            () = table_load_timeout(load.as_ref().map(|active| active.deadline)), if !refreshing_capabilities => {
                 log::warn!("table page request timed out after {TABLE_PAGE_TIMEOUT:?}; resyncing");
+                break;
+            }
+            () = table_load_timeout(ui_ready_deadline), if !refreshing_capabilities => {
+                log::warn!("UI readiness acknowledgement timed out; reconnecting");
                 break;
             }
             incoming = socket.next() => {
@@ -1123,12 +1484,14 @@ async fn run_connected(
                     Some(Ok(Message::Close(Some(frame))))
                         if frame.reason.as_str() == CLOSE_REASON_SERVICE_QUIT =>
                     {
-                        for (_, command) in pending.drain() {
-                            if command.ack.send(Err(unavailable_error())).is_err() {
-                                log::trace!("agent request receiver released before service shutdown");
-                            }
-                        }
-                        return Ok(SessionEnd::ServiceQuit);
+                        end = Ok(SessionEnd::ServiceQuit);
+                        break;
+                    }
+                    Some(Ok(Message::Close(Some(frame))))
+                        if frame.reason.as_str() == CLOSE_REASON_CAPABILITIES_CHANGED =>
+                    {
+                        refreshing_capabilities = true;
+                        break;
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => continue,
                     _ => break,
@@ -1138,6 +1501,14 @@ async fn run_connected(
                 {
                     let Some(params) = notification.params else { break; };
                     let Ok(mut frame) = serde_json::from_value::<EventFrame>(params) else { break; };
+                    if refreshing_capabilities {
+                        // The projection will be replaced after close; do not start another
+                        // table load or let its backlog prevent draining admitted RPC replies.
+                        if owns_capture_launches {
+                            recover_capture_frame(frame, &mut cursor, events).await;
+                        }
+                        continue;
+                    }
                     // 载入期间：只缓冲、不应用（载入完成后按序回放）。
                     if let Some(active) = load.as_mut() {
                         if let Err(error) = active.sync.push_frame(frame) {
@@ -1147,8 +1518,8 @@ async fn run_connected(
                         continue;
                     }
                     preference_writes.overlay_frame(&mut frame);
-                    let reload = reload_totals(&frame.event);
-                    let accepted = forward_event(frame, &mut cursor, events).await?;
+                    let reload = frame.event.table_reload_totals();
+                    let Ok(accepted) = forward_event(frame, &mut cursor, events).await else { break; };
                     if accepted
                         && let Some((tasks, queue)) = reload
                     {
@@ -1161,10 +1532,36 @@ async fn run_connected(
                     }
                     continue;
                 }
-                let response = serde_json::from_str::<RpcResponse>(&text).map_err(|_| ())?;
+                let Ok(response) = serde_json::from_str::<RpcResponse>(&text) else { break; };
                 match response {
                     RpcResponse::Success(success) => {
                         if let RequestId::Integer(id) = success.id {
+                            if id == UI_READY_ID && ui_ready_deadline.take().is_some() {
+                                #[derive(serde::Deserialize)]
+                                #[serde(rename_all = "camelCase")]
+                                struct UiReadyReply {
+                                    task_window_ids: Vec<String>,
+                                    task_window_launches: Option<Vec<TaskWindowLaunch>>,
+                                    #[serde(default)]
+                                    completed_task_window_resumes: Vec<CompletedTaskWindowResume>,
+                                }
+                                let Ok(reply) = serde_json::from_value::<UiReadyReply>(success.result)
+                                else { break; };
+                                owns_capture_launches = true;
+                                let mut launches = reply.task_window_launches.unwrap_or_else(|| {
+                                    reply.task_window_ids.into_iter().map(TaskWindowLaunch::Started).collect()
+                                });
+                                // A confirmed later run owns the completed row, not an older
+                                // start that happened to be queued for the same task ID.
+                                for completed in reply.completed_task_window_resumes {
+                                    launches.retain(|launch| launch.task_id() != completed.task_id);
+                                    launches.push(TaskWindowLaunch::CompletedResume(completed));
+                                }
+                                if events.send(AgentClientEvent::UiReady(launches)).await.is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
                             if let Some(active) = load.as_mut().filter(|active| active.request == Some(id)) {
                                 active.request = None;
                                 let accepted = serde_json::from_value::<TablePage>(success.result)
@@ -1172,6 +1569,10 @@ async fn run_connected(
                                         log::warn!("malformed table page: {error}");
                                     })
                                     .and_then(|page| {
+                                        if page.section == fluxdown_protocol::TableSection::Tasks {
+                                            active.tasks_sampled_through =
+                                                active.tasks_sampled_through.max(page.sequence);
+                                        }
                                         active.sync.accept(page).map_err(|error| {
                                             log::warn!("table page rejected: {error:?}");
                                         })
@@ -1184,24 +1585,49 @@ async fn run_connected(
                                 continue;
                             }
                             preference_writes.settle(id, Some(&success.result));
-                            if let Some(command) = pending.remove(&id)
-                                && command.ack.send(Ok(success.result)).is_err()
-                            {
-                                log::trace!("agent request receiver released before success reply");
+                            if let Some(command) = pending.remove(&id) {
+                                command.finish(Ok(success.result));
                             }
                         }
                     }
                     RpcResponse::Failure(failure) => {
+                        if failure.id.is_none() {
+                            // No request can own this response. Resolve in-flight writes as interrupted.
+                            break;
+                        }
+                        let refresh_rejection = failure.error.data.as_ref().is_some_and(|data| {
+                            data.reason == Some(ErrorReason::RpcCapabilitiesRefreshing)
+                        });
+                        if refresh_rejection && !refreshing_capabilities {
+                            refreshing_capabilities = true;
+                            if let Some(active) = load.take()
+                                && owns_capture_launches
+                            {
+                                recover_capture_launches(active.sync, &mut cursor, events).await;
+                            }
+                        }
                         if let Some(RequestId::Integer(id)) = failure.id {
+                            if id == UI_READY_ID && ui_ready_deadline.take().is_some() {
+                                if refreshing_capabilities { continue; }
+                                break;
+                            }
                             if load.as_ref().is_some_and(|active| active.request == Some(id)) {
                                 log::warn!("table page request failed: {:?}", failure.error.data.as_ref().map(|data| data.code));
                                 break;
                             }
                             preference_writes.settle(id, None);
-                            if let Some(command) = pending.remove(&id)
-                                && command.ack.send(Err(failure.error.data.unwrap_or_else(internal_error))).is_err()
-                            {
-                                log::trace!("agent request receiver released before failure reply");
+                            if let Some(mut command) = pending.remove(&id) {
+                                if refresh_rejection {
+                                    submissions
+                                        .capture_receipts_to_reconcile
+                                        .extend(command.capture_id.take());
+                                }
+                                let error = if command.dispatch {
+                                    dispatch_rpc_error(failure.error)
+                                } else {
+                                    failure.error.data.unwrap_or_else(internal_error)
+                                };
+                                command.finish(Err(error));
                             }
                         }
                     }
@@ -1209,12 +1635,59 @@ async fn run_connected(
             }
         }
     }
-    for (_, command) in pending {
-        if command.ack.send(Err(unavailable_error())).is_err() {
-            log::trace!("agent request response receiver already released");
+    // A ready connection may already be reloading tables when it is asked to
+    // reconnect. Its flushed launch events are not part of the next snapshot.
+    if refreshing_capabilities
+        && owns_capture_launches
+        && let Some(active) = load
+    {
+        recover_capture_launches(active.sync, &mut cursor, events).await;
+    }
+    for (_, mut command) in pending {
+        submissions
+            .capture_receipts_to_reconcile
+            .extend(command.capture_id.take());
+        command.disconnected();
+    }
+    end
+}
+
+async fn recover_capture_launches(
+    sync: TableSync,
+    cursor: &mut (String, u64),
+    events: &mpsc::Sender<AgentClientEvent>,
+) {
+    for frame in sync.into_parts().backlog {
+        if !recover_capture_frame(frame, cursor, events).await {
+            break;
         }
     }
-    Err(())
+}
+
+async fn recover_capture_frame(
+    frame: EventFrame,
+    cursor: &mut (String, u64),
+    events: &mpsc::Sender<AgentClientEvent>,
+) -> bool {
+    match judge_frame(&cursor.0, cursor.1, &frame) {
+        FrameVerdict::Skip => return true,
+        FrameVerdict::Resync => return false,
+        FrameVerdict::Accept => cursor.1 = frame.sequence,
+    }
+    let event = match frame.event {
+        ServiceEvent::Agent(AgentEvent::CaptureTasksStarted(ids)) if ids.len() == 1 => {
+            AgentClientEvent::CaptureLaunches(
+                ids.into_iter().map(TaskWindowLaunch::Started).collect(),
+            )
+        }
+        ServiceEvent::Agent(AgentEvent::CaptureTasksResumed(ids)) if ids.len() == 1 => {
+            AgentClientEvent::CaptureLaunches(
+                ids.into_iter().map(TaskWindowLaunch::Resumed).collect(),
+            )
+        }
+        _ => return true,
+    };
+    events.send(event).await.is_ok()
 }
 
 async fn send_command(
@@ -1224,17 +1697,90 @@ async fn send_command(
     id: i64,
     command: ClientCommand,
     admission: Option<tokio::sync::OwnedMutexGuard<()>>,
+    submissions: (&Arc<crate::downloads_port::SubmissionGate>, bool),
 ) -> Result<(), ()> {
-    preference_writes.stage(id, &command.method, command.params.as_ref());
+    if command.ack.is_closed() {
+        // Dropped callers must not send an unsent command, gated or otherwise.
+        log::debug!("skipping cancelled unsent command {}", command.method);
+        return Ok(());
+    }
+    let (gate, capture_batch) = submissions;
+    let confirmation = command.capture_confirmation();
+    let capture_id = confirmation
+        .and_then(|params| params.get("transactionId")?.as_str())
+        .map(str::to_owned);
+    let interrupt = admission.is_some() && command.submission == SubmissionKind::InterruptOnUnknown;
+    let source = if !interrupt {
+        None
+    } else if let Some(params) = confirmation {
+        params["request"]["url"].as_str().map(str::to_owned)
+    } else if command.method == method::AGENT_CAPTURE_SUBMIT_TORRENT_FILE {
+        command
+            .params
+            .as_ref()
+            .and_then(|params| params["path"].as_str())
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    let silent_link_submit = command.method == method::AGENT_CAPTURE_SUBMIT
+        && command
+            .params
+            .as_ref()
+            .and_then(|params| params["silent"].as_bool())
+            == Some(true);
+    let legacy_capture_receipt = !capture_batch
+        && (command.method == method::AGENT_CAPTURE_SUBMIT_TORRENT_FILE || silent_link_submit);
+    let unreceipted_wrapper = silent_link_submit
+        && interrupt
+        && command.params.as_ref().is_some_and(|params| {
+            params.get("items").is_none()
+                && params["request"]["url"]
+                    .as_str()
+                    .is_some_and(|url| batch_urls(url).nth(1).is_some())
+        });
+    let dispatch = method::dispatch_task_id_pointer(&command.method).is_some();
+    let torrent_import = command.method == method::DAEMON_TASK_CREATE_FROM_TORRENT;
     let request = RpcRequest::new(RequestId::Integer(id), command.method, command.params);
-    let text = serde_json::to_string(&request).map_err(|error| {
-        log::error!("could not encode agent command: {error}");
-    })?;
+    let text = match serde_json::to_string(&request) {
+        Ok(text) => text,
+        Err(error) => {
+            log::error!("could not encode agent command: {error}");
+            let mut data = internal_error().with_reason(ErrorReason::RpcRequestNotSubmitted);
+            if dispatch {
+                data = data.confirm_dispatch_rejection();
+            }
+            if command.ack.send(CaptureReply::Rpc(Err(data))).is_err() {
+                log::trace!("agent request response receiver already released");
+            }
+            return Ok(());
+        }
+    };
+    if let Some(boundary) = command.capture_boundary
+        && !boundary.try_claim()
+    {
+        // Cancellation won before transmission, even if this command had
+        // already left the admission queue. No acceptance frame may follow.
+        return Ok(());
+    }
+    preference_writes.stage(id, &request.method, request.params.as_ref());
+    let admission = admission.map(|guard| SubmissionAdmission {
+        _guard: guard,
+        interrupt_on_drop: interrupt.then(|| SubmissionInterruption {
+            gate: Arc::clone(gate),
+            source,
+        }),
+    });
     pending.insert(
         id,
         PendingCommand {
             ack: command.ack,
-            _admission: admission,
+            capture_id,
+            dispatch,
+            torrent_import,
+            legacy_capture_receipt,
+            unreceipted_wrapper,
+            admission,
         },
     );
     socket
@@ -1243,25 +1789,6 @@ async fn send_command(
         .map_err(|error| {
             log::debug!("agent command send failed: {error}");
         })
-}
-
-/// 本事件要求分页重载表时的 `(任务总数, 队列位置总数)`（见 [`ServiceEvent::reloads_tables`]）。
-fn reload_totals(event: &ServiceEvent) -> Option<(Option<u64>, Option<u64>)> {
-    if !event.reloads_tables() {
-        return None;
-    }
-    match event {
-        ServiceEvent::Daemon(DaemonEvent::SnapshotReplaced(header))
-        | ServiceEvent::Agent(AgentEvent::DaemonSnapshotReplaced(header))
-        | ServiceEvent::Agent(AgentEvent::Daemon(DaemonEvent::SnapshotReplaced(header))) => {
-            Some((header.task_total, header.queue_total))
-        }
-        ServiceEvent::Daemon(DaemonEvent::TablesReloading { tasks, queue })
-        | ServiceEvent::Agent(AgentEvent::Daemon(DaemonEvent::TablesReloading { tasks, queue })) => {
-            Some((*tasks, *queue))
-        }
-        _ => None,
-    }
 }
 
 async fn table_load_timeout(deadline: Option<tokio::time::Instant>) {
@@ -1282,7 +1809,7 @@ async fn replay(
     let mut frames = frames.into_iter();
     while let Some(mut frame) = frames.next() {
         preference_writes.overlay_frame(&mut frame);
-        let reload = reload_totals(&frame.event);
+        let reload = frame.event.table_reload_totals();
         let accepted = forward_event(frame, cursor, events).await?;
         let Some((tasks, queue)) = reload.filter(|_| accepted) else {
             continue;
@@ -1343,6 +1870,7 @@ async fn advance_load(
             .send(AgentClientEvent::TablesLoaded(Box::new(TablesLoaded {
                 epoch,
                 sequence,
+                tasks_sampled_through: current.tasks_sampled_through,
                 tasks: loaded.tasks,
                 queue: loaded.queue,
             })))
@@ -1504,8 +2032,23 @@ fn unavailable_error() -> RpcErrorData {
     RpcErrorData::new(ApplicationErrorCode::Unavailable, true)
 }
 
+fn reply_lost_error() -> RpcErrorData {
+    unavailable_error().with_reason(ErrorReason::RpcReplyLost)
+}
+
 fn internal_error() -> RpcErrorData {
     RpcErrorData::new(ApplicationErrorCode::Internal, false)
+}
+
+fn dispatch_rpc_error(error: fluxdown_protocol::RpcErrorObject) -> RpcErrorData {
+    if error.is_dispatch_delivery_uncertain() {
+        RpcErrorData::dispatch_delivery_uncertain()
+    } else {
+        error.data.unwrap_or_else(|| {
+            RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
+                .confirm_dispatch_rejection()
+        })
+    }
 }
 
 fn protocol_error() -> RpcErrorData {
@@ -1521,8 +2064,40 @@ pub enum AgentClientError {
 }
 
 #[cfg(test)]
+mod delivery_tests {
+    use serde_json::{Value, json};
+
+    use super::{CaptureReply, decode_reply, method, reply_lost_error};
+
+    #[test]
+    fn dispatch_requires_a_usable_task_receipt() {
+        let receipt = method::dispatch_task_id_pointer(method::AGENT_LINK_DISPATCH);
+        for value in [json!({"task": {}}), json!({"task": {"id": " "}})] {
+            let error = decode_reply::<Value>(CaptureReply::Rpc(Ok(value)), receipt)
+                .expect_err("missing or empty task ID");
+            assert!(error.is_dispatch_delivery_uncertain());
+        }
+        let value = json!({"task": {"id": "r1"}});
+        let error = decode_reply::<String>(CaptureReply::Rpc(Ok(value)), receipt)
+            .expect_err("invalid reply shape");
+        assert!(error.is_dispatch_delivery_uncertain());
+        let error = decode_reply::<Value>(CaptureReply::Rpc(Err(reply_lost_error())), receipt)
+            .expect_err("lost dispatch reply");
+        assert_eq!(
+            error.reason,
+            Some(fluxdown_protocol::ErrorReason::DispatchDeliveryUncertain)
+        );
+    }
+}
+
+#[cfg(test)]
 #[path = "agent_client_submission_tests.rs"]
 mod submission_tests;
+
+#[cfg(test)]
+pub(crate) fn detached_test_client(runtime: &Arc<tokio::runtime::Runtime>) -> Arc<AgentClient> {
+    submission_tests::test_client(runtime).0
+}
 
 #[cfg(test)]
 #[path = "agent_client_connect_tests.rs"]

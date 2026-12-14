@@ -2,27 +2,35 @@
  * UI / 右键菜单触发的下载：候选（含清晰度）、资源行、任意 URL 列表、整页转交桌面端解析。
  */
 import { browser } from "wxt/browser";
-import type { Browser } from "wxt/browser";
 import { sendBatchDownloadRequest, warmupNativeHost } from "@/utils/download-dispatch";
 import type { DispatchTarget } from "@/utils/download-dispatch";
 import { extractCleanFilename } from "@/utils/filename";
+import { isHlsMime } from "@/utils/hls-playlist";
 import { t } from "@/utils/i18n";
 import { candidateFilename, defaultCandidateVariant } from "@/utils/media-candidates";
+import { captureAcceptedCount, hasQuietCaptureReceipt } from "@/utils/capture-receipts";
 import type { BatchDownloadItem } from "@/utils/native-messaging";
+import type { DetectedResource } from "@/utils/resource-types";
+import { trackCaptureResponse } from "./capture-tracker";
 import { getCachedSettings } from "./settings-cache";
 import { notify, sleep } from "./notify";
 import { CANCELLED_SELECTION, createManualBatches } from "./manual-batches";
 import { chooseManualTarget } from "./manual-target";
 import type { SendResult } from "./protocol";
-import { extractAuthFromCache, requestHeaderCache, withBrowserUserAgent } from "./request-cache";
 import {
+  browserCookieContext,
+  canUseLegacyProtocol,
+  captureDeliveryWarning,
+  captureOutcomeDetails,
   describeSendError,
+  downloadHints,
+  manualReplayContext,
   openProtocolUrl,
   resolveSaveDir,
   sendToFluxDown,
   shouldNotifyChannel,
-  withRuleHeaders,
 } from "./sender";
+import type { SendInput, SendOutcome } from "./sender";
 import { incrementStat } from "./stats";
 import { maybeArmTaskPollForChannel } from "./tasks";
 import {
@@ -32,8 +40,23 @@ import {
   mergeStoredHeaders,
   sameOrigin,
 } from "./tab-state";
-import { buildTabView } from "./tab-view";
+import { buildTabView, downloadResourcesForTab } from "./tab-view";
 import { allRows } from "./view-model";
+
+function manualSendResult({
+  success, message, channel, warning, deliveryUncertain, failedCount, uncertainCount, pendingCount, acceptedBatchItems,
+}: SendOutcome): SendResult {
+  return {
+    success, message, channel, warning, deliveryUncertain, failedCount, uncertainCount, pendingCount, acceptedBatchItems,
+  };
+}
+
+function batchProgress(accepted: number, skipped: number): string {
+  return [
+    accepted ? t("notify.batchSentDetail", { count: String(accepted) }) : undefined,
+    skipped ? t("notify.batchNotSubmitted", { count: String(skipped) }) : undefined,
+  ].filter(Boolean).join(" ");
+}
 
 /** 候选下载（可指定清晰度）。 */
 export async function downloadCandidate(
@@ -57,14 +80,10 @@ export async function downloadCandidate(
 
   // 从嗅探到的资源取回当时的 cookies / headers（requestHeaderCache 可能已过期）。
   const stored = getResources(tabId);
-  // 播放器没请求过的档（其它清晰度 / 主清单）没有自己的记录：退回同一候选里同域名的资源，
-  // 同一 CDN 上的鉴权头（Referer / Origin / 自定义签名头）通常一致。Cookie 不跨域名借用。
-  const sibling = (url: string) => {
-    const host = hostOf(url);
-    const ids = new Set(candidate.rawResourceIds);
-    return stored.find((r) => ids.has(r.id) && hostOf(r.url) === host && (r.headers || r.cookies));
-  };
-  const video = findStoredResource(stored, variant.videoUrl) ?? sibling(variant.videoUrl);
+  // 未请求的画质只借用同源候选的请求头。Cookie 由当前标签页的存储按目标地址查找。
+  const observedVideo = findStoredResource(stored, variant.videoUrl);
+  const video = observedVideo ?? stored.find((r) =>
+    r.headers && sameOrigin(r.url, variant.videoUrl) && candidate.rawResourceIds.includes(r.id));
   const audio =
     variant.audioUrl && sameOrigin(variant.videoUrl, variant.audioUrl)
       ? findStoredResource(stored, variant.audioUrl)
@@ -75,17 +94,20 @@ export async function downloadCandidate(
     filename: candidateFilename(candidate, variant),
     fileSize: variant.fileSize && variant.fileSize > 0 ? variant.fileSize : -1,
     mimeType: variant.mimeType,
+    hlsHint: candidate.source === "hls",
     referrer: view.pageUrl,
-    storedCookies: video?.cookies || audio?.cookies,
+    pageReferrer: true,
+    tabId,
+    storedCookies: observedVideo?.url === variant.videoUrl ? observedVideo.cookies : undefined,
     storedHeaders: mergeStoredHeaders(video?.headers, audio?.headers),
+    contextUnknown: video?.contextUnknown || audio?.contextUnknown ||
+      (observedVideo !== undefined && observedVideo.url !== variant.videoUrl),
     channel,
     pageHost: view.site.host,
   });
-  return {
-    success: result.success,
-    message: result.success ? undefined : result.message ?? t("notify.sendFailed"),
-    channel: result.channel,
-  };
+  const outcome = manualSendResult(result);
+  if (!outcome.success) outcome.message ??= t("notify.sendFailed");
+  return outcome;
 }
 
 /**
@@ -109,17 +131,15 @@ export async function downloadPlayingMedia(): Promise<void> {
     return;
   }
   const result = await downloadCandidate(tab.id, row.candidate.id, row.playingVariantId ?? undefined, channel);
-  if (!result.success) notify(t("shortcut.downloadTitle"), result.message ?? t("notify.sendFailed"));
+  if (!result.success && !result.deliveryUncertain && !result.warning) {
+    notify(t("shortcut.downloadTitle"), result.message ?? t("notify.sendFailed"));
+  }
 }
 
-interface BatchInput {
-  url: string;
-  audioUrl?: string;
-  referrer?: string;
-  filename?: string;
-  fileSize?: number;
-  mimeType?: string;
-}
+type BatchInput = Pick<SendInput,
+  "url" | "audioUrl" | "referrer" | "filename" | "fileSize" | "mimeType" | "hlsHint" |
+  "storedCookies" | "storedHeaders" | "contextUnknown"
+>;
 
 /**
  * 批量发送。本地通道单条 batch_download 携带全部条目（超大批量由 native-messaging 分块），
@@ -130,6 +150,8 @@ async function sendBatch(
   tabId: number | undefined,
   channel: DispatchTarget | undefined,
   pageHost: string | undefined,
+  remaining = 0,
+  acceptedBefore = 0,
 ): Promise<SendResult> {
   // 相同视频轨 + 音频轨只允许创建一个任务；不同清晰度/编码的 URL 保留。
   const seen = new Set<string>();
@@ -147,83 +169,112 @@ async function sendBatch(
     }));
   if (items.length === 0) return { success: false, message: "No valid items" };
 
-  // === fluxdown:// 协议模式：逐条唤起（认证信息无法携带；带音频轨的必须走 NMH/远程） ===
   const settings = await getCachedSettings();
-  if (settings.enableFluxdownProtocol && !channel && !items.some((item) => item.audioUrl)) {
+  const useProtocol = settings.enableFluxdownProtocol && !channel &&
+    !items.some((item) => item.audioUrl);
+  // 预热 NMH：App 冷启动与下方逐项 cookie 收集（各 500ms 上限）并行。
+  if (!useProtocol && (!channel || channel === "local")) warmupNativeHost();
+  const cookiesOf = browserCookieContext(tabId);
+  const batchItems: BatchDownloadItem[] = await Promise.all(items.map(async (item) => {
+    const { cookies, contextUnknown } = await cookiesOf(item.url, item.storedCookies, item.contextUnknown);
+    return {
+      url: item.url,
+      audioUrl: item.audioUrl,
+      filename: item.filename,
+      cookies,
+      ...manualReplayContext(item.url, item.referrer, item.storedHeaders ?? {}, true, contextUnknown),
+      ...downloadHints(item),
+      saveDir: await resolveSaveDir({ url: item.url, referrer: item.referrer, pageHost }),
+    };
+  }));
+  if (useProtocol && batchItems.every(canUseLegacyProtocol)) {
     let sent = 0;
     for (const item of items) {
       if (await openProtocolUrl(item.url, item.filename)) sent++;
       await sleep(800);
     }
     await incrementStat(sent > 0 ? "sent" : "failed");
-    if (sent > 0 && (await shouldNotifyChannel("local"))) {
+    const failedCount = items.length - sent;
+    const warning = sent > 0 ? captureDeliveryWarning({ failedCount }) : undefined;
+    if (warning) notify(t("notify.deliveryIssue"), warning);
+    else if (sent > 0 && (await shouldNotifyChannel("local"))) {
       notify(t("notify.downloadSent"), t("notify.batchSentDetail", { count: String(sent) }));
     }
-    return { success: sent > 0, channel: "local" };
-  }
-
-  // 预热 NMH：App 冷启动与下方逐项 cookie 收集（各 500ms 上限）并行
-  if (!channel || channel === "local") warmupNativeHost();
-  const tabResources = tabId !== undefined && tabId >= 0 ? getResources(tabId) : [];
-
-  const batchItems: BatchDownloadItem[] = await Promise.all(
-    items.map(async (item) => {
-      const itemAuth = extractAuthFromCache(item.url);
-      let cookieString = itemAuth.cookies || "";
-      let extraHeaders: Record<string, string> = itemAuth.headers || {};
-      if (itemAuth.cookies || itemAuth.headers) requestHeaderCache.delete(item.url);
-      if (!cookieString) {
-        try {
-          const cookies = await Promise.race([
-            browser.cookies.getAll({ url: item.url }),
-            new Promise<Browser.cookies.Cookie[]>((_, reject) =>
-              setTimeout(() => reject(new Error("cookies timeout")), 500),
-            ),
-          ]);
-          cookieString = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
-        } catch {
-          /* timeout 或权限不足，跳过 */
-        }
-      }
-      // 兜底：从 tab 资源恢复认证信息
-      if (!cookieString || Object.keys(extraHeaders).length === 0) {
-        const matched = findStoredResource(tabResources, item.url);
-        const audioMatched =
-          item.audioUrl && sameOrigin(item.url, item.audioUrl)
-            ? findStoredResource(tabResources, item.audioUrl)
-            : undefined;
-        if (!cookieString) cookieString = matched?.cookies || audioMatched?.cookies || "";
-        if (Object.keys(extraHeaders).length === 0) {
-          extraHeaders = mergeStoredHeaders(matched?.headers, audioMatched?.headers) || {};
-        }
-      }
-      return {
-        url: item.url,
-        audioUrl: item.audioUrl,
-        referrer: item.referrer || "",
-        filename: item.filename,
-        cookies: cookieString,
-        headers: withBrowserUserAgent(withRuleHeaders(item.url, item.referrer || "", extraHeaders)),
-        fileSize: item.fileSize,
-        mimeType: item.mimeType,
-        saveDir: await resolveSaveDir({ url: item.url, referrer: item.referrer, pageHost }),
-      };
-    }),
-  );
-
-  const response = await sendBatchDownloadRequest(batchItems, channel);
-  const notifyOk = await shouldNotifyChannel(response.channel);
-  if (response.success) {
-    await incrementStat("sent");
-    maybeArmTaskPollForChannel(response.channel);
-    if (notifyOk) {
-      notify(t("notify.downloadSent"), t("notify.batchSentDetail", { count: String(items.length) }));
+    if (sent === 0) {
+      const message = batchProgress(acceptedBefore, remaining) || undefined;
+      if (message) notify(t("notify.sendFailed"), message);
+      return { success: false, message, channel: "local", failedCount };
     }
-    return { success: true, channel: response.channel };
+    return { success: true, channel: "local", acceptedBatchItems: sent, failedCount, ...(warning ? { warning } : {}) };
   }
-  await incrementStat("failed");
-  if (notifyOk) notify(t("notify.sendFailed"), describeSendError(response.message));
-  return { success: false, message: response.message, channel: response.channel };
+
+  if (useProtocol) warmupNativeHost();
+  const response = await sendBatchDownloadRequest(batchItems, useProtocol ? "local" : channel);
+  trackCaptureResponse(response, items, "manual");
+  const { success, channel: deliveredChannel, deliveryUncertain } = response;
+  const { dispatchedCount, warning, ...counts } = captureOutcomeDetails(response);
+  const { failedCount = 0, uncertainCount = 0 } = counts;
+  const accepted = captureAcceptedCount(response, items.length, { dispatchedCount, ...counts });
+  const receiptSkipped = response.captureReceipt?.unattempted ?? 0;
+  const skippedBatchItems = response.skippedBatchItems ?? receiptSkipped;
+  const skipped = skippedBatchItems + (success ? 0 : remaining);
+  const quietReceipt = hasQuietCaptureReceipt(response.data);
+  const notifyOk = !quietReceipt && await shouldNotifyChannel(deliveredChannel);
+  const details = batchProgress(acceptedBefore + accepted, skipped);
+  const uncertain = deliveryUncertain || (uncertainCount ? true : undefined);
+  let message = success ? undefined : response.message;
+  let feedback = success || accepted > 0 || counts.pendingCount || uncertain ? warning : undefined;
+
+  if (success && accepted > 0) {
+    await incrementStat("sent");
+    if (dispatchedCount || !warning) maybeArmTaskPollForChannel(deliveredChannel);
+  } else {
+    await incrementStat("failed");
+  }
+
+  if (deliveryUncertain) {
+    message = [details, t("notify.deliveryUncertainDetail")].filter(Boolean).join(" ");
+    feedback = warning && uncertainCount ? `${message} ${warning}` : message;
+    notify(t("notify.deliveryUncertain"), message);
+  } else if (!success && details) {
+    const reason = message ? t("notify.batchSubmitFailed", { message }) : t("notify.sendFailed");
+    message = `${details} ${reason}`;
+    if (feedback && skipped && !remaining) feedback = `${feedback} ${message}`;
+    if (quietReceipt) {
+      const unreportedSkipped = skipped - receiptSkipped;
+      if (unreportedSkipped > 0) notify(t("notify.sendFailed"), batchProgress(0, unreportedSkipped));
+    } else if (skipped || notifyOk) {
+      notify(t("notify.sendFailed"), message);
+    }
+  } else if (feedback) {
+    if (!quietReceipt && (notifyOk || failedCount || uncertainCount)) notify(t("notify.deliveryIssue"), feedback);
+  } else if (notifyOk) {
+    if (success) notify(t("notify.downloadSent"), batchProgress(accepted, 0));
+    else notify(t("notify.sendFailed"), describeSendError(response.message));
+  }
+  return {
+    success, channel: deliveredChannel, deliveryUncertain: uncertain,
+    ...counts,
+    ...(message ? { message } : {}),
+    ...(feedback ? { warning: feedback } : {}),
+    acceptedBatchItems: accepted,
+    ...(skippedBatchItems ? { skippedBatchItems } : {}),
+  };
+}
+
+/** 附件在面板投影时已按播放证据区分为普通文件或媒体。 */
+function resourceDownload(resource: DetectedResource, pageUrl: string): BatchInput {
+  return {
+    url: resource.url,
+    referrer: resource.pageUrl || pageUrl,
+    filename: resource.filename,
+    fileSize: resource.size > 0 ? resource.size : -1,
+    mimeType: resource.mimeType,
+    hlsHint: resource.type === "stream" && isHlsMime(resource.mimeType),
+    storedCookies: resource.cookies,
+    storedHeaders: resource.headers,
+    contextUnknown: resource.contextUnknown,
+  };
 }
 
 /** 资源行下载：只有一条走 sendToFluxDown（可携带完整认证与请求事务），多条走批量。 */
@@ -233,7 +284,7 @@ export async function downloadResources(
   channel: DispatchTarget | undefined,
 ): Promise<SendResult> {
   const wanted = new Set(resourceIds);
-  const resources = getResources(tabId).filter((r) => wanted.has(r.id));
+  const resources = downloadResourcesForTab(tabId).filter((r) => wanted.has(r.id));
   if (resources.length === 0) return { success: false, message: "No items" };
   const pageUrl = getTabPageUrl(tabId);
   const pageHost = hostOf(pageUrl);
@@ -241,27 +292,17 @@ export async function downloadResources(
   if (resources.length === 1) {
     const r = resources[0];
     const result = await sendToFluxDown({
-      url: r.url,
-      referrer: r.pageUrl || pageUrl,
+      ...resourceDownload(r, pageUrl),
       filename: extractCleanFilename(r.filename, r.url, r.mimeType),
-      // IDM/NDM 策略：嗅探来源跳过 probe（一次性 token URL 会被 probe 消耗）。
-      fileSize: r.size > 0 ? r.size : -1,
-      mimeType: r.mimeType,
-      storedCookies: r.cookies,
-      storedHeaders: r.headers,
+      pageReferrer: true,
+      tabId,
       channel,
       pageHost,
     });
-    return { success: result.success, message: result.message, channel: result.channel };
+    return manualSendResult(result);
   }
   return sendBatch(
-    resources.map((r) => ({
-      url: r.url,
-      referrer: r.pageUrl || pageUrl,
-      filename: r.filename,
-      fileSize: r.size > 0 ? r.size : -1,
-      mimeType: r.mimeType,
-    })),
+    resources.map((r) => resourceDownload(r, pageUrl)),
     tabId,
     channel,
     pageHost,
@@ -289,32 +330,39 @@ function magnetName(url: string): string | undefined {
 /** 分块后的 URL 投递：单条仍走完整的单条发送，多条走批量。 */
 async function sendUrlChunk(
   urls: string[],
-  referrer: string | undefined,
+  pageUrl: string | undefined,
   tabId: number | undefined,
   channel: DispatchTarget | undefined,
+  remaining = 0,
+  acceptedBefore = 0,
+  origin?: "magnet",
 ): Promise<SendResult> {
-  const pageUrl = tabId !== undefined && tabId >= 0 ? getTabPageUrl(tabId) : "";
-  const effectiveReferrer = referrer || pageUrl || undefined;
-  const pageHost = hostOf(effectiveReferrer ?? "");
-
+  const scoped = tabId !== undefined && tabId >= 0;
+  const referrer = pageUrl || (scoped ? getTabPageUrl(tabId) : undefined);
+  const pageHost = hostOf(referrer ?? "");
+  const stored = scoped ? getResources(tabId) : undefined;
+  const itemOf = (url: string): BatchInput => {
+    const resource = stored?.find((entry) => entry.url === url);
+    return { url, referrer, filename: magnetName(url), fileSize: 0,
+      storedCookies: resource?.cookies, storedHeaders: resource?.headers, contextUnknown: resource?.contextUnknown };
+  };
   if (urls.length === 1) {
-    const url = urls[0];
-    const result = await sendToFluxDown({
-      url,
-      referrer: effectiveReferrer,
-      filename: magnetName(url),
-      fileSize: 0,
-      channel,
-      pageHost,
-    });
-    return { success: result.success, message: result.message, channel: result.channel };
+    const result = manualSendResult(await sendToFluxDown({
+      ...itemOf(urls[0]), pageReferrer: true, tabId, channel, pageHost, origin,
+    }));
+    if (!result.success && acceptedBefore) {
+      result.message = [batchProgress(acceptedBefore, 0), result.message].filter(Boolean).join(" ");
+    }
+    return result;
   }
 
   return sendBatch(
-    urls.map((url) => ({ url, referrer: effectiveReferrer, filename: magnetName(url), fileSize: 0 })),
+    urls.map(itemOf),
     tabId,
     channel,
     pageHost,
+    remaining,
+    acceptedBefore,
   );
 }
 
@@ -323,6 +371,7 @@ export const { downloadSelection, downloadManualUrls } = createManualBatches({
   sendCandidate: downloadCandidate,
   sendResources: downloadResources,
   sendUrlChunk,
+  formatWarning: captureDeliveryWarning,
 });
 
 /** 磁力点击自动接管：直接走默认路由，不询问目标。 */
@@ -331,7 +380,7 @@ export function downloadInterceptedMagnet(
   referrer: string,
   tabId: number | undefined,
 ): Promise<SendResult> {
-  return sendUrlChunk([url.trim()], referrer, tabId, undefined);
+  return sendUrlChunk([url.trim()], referrer, tabId, undefined, 0, 0, "magnet");
 }
 
 /** 把页面 URL 交给桌面端；命中解析插件时由桌面端选择清晰度。 */
@@ -347,18 +396,21 @@ export async function handoffPage(tabId: number): Promise<SendResult> {
   if (!pageUrl) return { success: false, message: "No page url" };
   const channel = await chooseManualTarget();
   if (channel === null) return CANCELLED_SELECTION;
-  const result = await sendToFluxDown({ url: pageUrl, referrer: pageUrl, fileSize: 0, channel });
+  const result = await sendToFluxDown({ url: pageUrl, referrer: pageUrl, pageReferrer: true, tabId, fileSize: 0, channel });
   return {
     success: result.success,
     message: result.message,
+    warning: result.warning,
     channel: result.channel,
-    taskId: result.channel === "local" ? createdTaskId(result.data) : undefined,
+    deliveryUncertain: result.deliveryUncertain,
+    taskId: result.channel === "local" ? createdTaskId(result.data) ?? result.taskId : undefined,
   };
 }
 
-/** 本机 `download` 应答的 `data`：直接建任务时为 `{ taskId }`，进确认框时为 `{ transactionIds }`。 */
+/** Current agents return positional taskIds; old agents return taskId. */
 function createdTaskId(data: unknown): string | undefined {
-  if (typeof data !== "object" || data === null || !("taskId" in data)) return undefined;
-  const taskId = data.taskId;
+  if (typeof data !== "object" || data === null) return undefined;
+  const taskId = "taskIds" in data && Array.isArray(data.taskIds) ? data.taskIds[0]
+    : "taskId" in data ? data.taskId : undefined;
   return typeof taskId === "string" && taskId ? taskId : undefined;
 }

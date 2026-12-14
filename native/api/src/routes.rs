@@ -19,6 +19,8 @@ pub const PING: &str = "/ping";
 pub const DOWNLOAD: &str = "/download";
 /// 油猴脚本接管：批量。
 pub const DOWNLOAD_BATCH: &str = "/download/batch";
+/// 查询接管事务状态。
+pub const DOWNLOAD_STATUS: &str = "/download/status";
 /// aria2 JSON-RPC 兼容端点。
 pub const JSONRPC: &str = "/jsonrpc";
 /// MCP（Model Context Protocol）兼容端点。
@@ -40,6 +42,8 @@ pub const API_TASK_CONTINUE: &str = "/api/v1/tasks/{id}/continue";
 pub const API_TASK_RENAME: &str = "/api/v1/tasks/{id}/rename";
 /// 更换任务下载源地址（PUT，body `{"url"}`）。
 pub const API_TASK_URL: &str = "/api/v1/tasks/{id}/url";
+/// 核对下载完成后的文件哈希（POST，body `{"algorithm", "expectedHex"}`）。
+pub const API_TASK_VERIFY: &str = "/api/v1/tasks/{id}/verify";
 /// 暂停全部（PUT）。
 pub const API_TASKS_PAUSE: &str = "/api/v1/tasks/pause";
 /// 恢复全部（PUT）。
@@ -171,6 +175,12 @@ pub fn task_rename_path(task_id: &str) -> String {
 #[must_use]
 pub fn task_url_path(task_id: &str) -> String {
     format!("{API_TASKS}/{task_id}/url")
+}
+
+/// 生成下载完成后的文件哈希核对路径（客户端用）。
+#[must_use]
+pub fn task_verify_path(task_id: &str) -> String {
+    format!("{API_TASKS}/{task_id}/verify")
 }
 
 /// 生成单任务组路径（客户端用）。

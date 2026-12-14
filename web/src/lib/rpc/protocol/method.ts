@@ -21,6 +21,8 @@ export const METHOD = {
   /** eD2K 任务实况（`TaskIdParams` → `Ed2kStatusDto`）：详情页来源 / 网络标签轮询；非 eD2K 任务 `invalidArgument`。 */
   DAEMON_TASK_ED2K_STATUS: 'daemon.task.ed2kStatus',
   DAEMON_TASK_CREATE: 'daemon.task.create',
+  DAEMON_TASK_CREATE_FROM_TORRENT: 'daemon.task.createFromTorrent',
+  DAEMON_TASK_PREFLIGHT_CREATE: 'daemon.task.preflightCreate',
   /** 批量建任务（`DaemonCreateTasksParams`）：整块一个事务、一次 `tasksChanged` 事件，按 `batchId` 幂等。 */
   DAEMON_TASK_CREATE_MANY: 'daemon.task.createMany',
   DAEMON_TASK_SAVE_HTML: 'daemon.task.saveHtml',
@@ -28,6 +30,9 @@ export const METHOD = {
   DAEMON_TASK_RESUME: 'daemon.task.resume',
   DAEMON_TASK_RENAME: 'daemon.task.rename',
   DAEMON_TASK_CHANGE_URL: 'daemon.task.changeUrl',
+  // Local agent only; the gateway never forwards these methods.
+  DAEMON_TASK_RENEW_OFFLINE: 'daemon.task.renewOffline',
+  DAEMON_TASK_OFFLINE_RENEWAL_TARGET: 'daemon.task.offlineRenewalTarget',
   /** 修改任务线程数（`{taskId, segments}`，≤0 = 自动），已下进度保留；完成或不存在的任务返回 not-found。 */
   DAEMON_TASK_SET_SEGMENTS: 'daemon.task.setSegments',
   /** 更新未完成 HTTP/FTP 任务的代理（`{taskId, proxyUrl}`）。 */
@@ -285,6 +290,7 @@ export const CAPABILITY_DAEMON_COMPONENTS = 'daemon.components';
 export const CAPABILITY_DAEMON_WEBHOOKS = 'daemon.webhooks';
 export const CAPABILITY_DAEMON_SELECTIONS = 'daemon.selections';
 export const CAPABILITY_DAEMON_FILES = 'daemon.files';
+export const CAPABILITY_DAEMON_CREATE_FROM_TORRENT = 'daemon.createFromTorrent';
 export const CAPABILITY_AGENT_GATEWAY = 'agent.gateway';
 /** 宿主支持 `agent.remote.commandMany`（批量远程指令）与 `remoteTaskGone` 原因；旧宿主逐条回退 `agent.remote.command`。 */
 export const CAPABILITY_AGENT_DEVICE_LINK = 'agent.deviceLink';

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use tokio::sync::broadcast;
 
 use async_trait::async_trait;
+use serde_json::{Map, Value};
 
 use fluxdown_protocol::daemon::{
     BtGuardEntriesAddParams, BtGuardEntriesListDto, BtGuardEntriesListParams, BtGuardEntryDto,
@@ -16,8 +17,9 @@ use fluxdown_protocol::daemon::{
     LinkDiscoveredPeer, LinkPairBeginResponse, LinkPairConfirmOutcome, LinkPairConfirmRequest,
     LinkPairHelloRequest, LinkPairHelloResponse, LinkPairRevealRequest, LinkPairRevealResponse,
     LinkPingInfo, MarketEntryDto, PluginAuthRequest, PluginAuthResponse, PluginDto, QueueDto,
-    ResolvePreviewRequest, ResolvePreviewResponse, SiteAuthCredentialDto, SiteAuthEntryDto,
-    SiteAuthSaveRequest, TaskDto,
+    ResolvePreviewRequest, ResolvePreviewResponse, SelectionRequestDto, SelectionResolutionDto,
+    SiteAuthCredentialDto, SiteAuthEntryDto, SiteAuthSaveRequest, TaskDto, VerifyTaskHashRequest,
+    VerifyTaskHashResponse,
 };
 
 /// 404 fallback 响应的 message —— 请求命中了未注册的路由（例如管理 API 分组
@@ -50,6 +52,34 @@ impl LinkAuthReason {
     }
 }
 
+/// Results of a silent external capture, including any pending confirmations
+/// and the untouched tail when the daemon stopped accepting requests.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureReceipt {
+    /// One slot per input in input order. An item without a task ID has a null slot.
+    pub task_ids: Vec<Option<String>>,
+    /// Pending confirmations in input order. An item without a transaction ID has a null slot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transaction_ids: Option<Vec<Option<String>>>,
+    pub dispatched_count: usize,
+    pub failed_count: usize,
+    pub uncertain_count: usize,
+    pub pending_count: usize,
+    pub accepted: usize,
+    pub created_count: usize,
+    /// Accepted by an older daemon that did not report whether it inserted a task.
+    pub creation_unknown: usize,
+    pub rejected: usize,
+    pub unknown: usize,
+    pub unattempted: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub outcome_unknown: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unsafe_to_replay: bool,
+}
+
 /// API 操作错误。由 HTTP 层映射为响应状态码。
 ///
 /// # Examples
@@ -69,9 +99,24 @@ pub enum ApiError {
     /// 请求参数非法 → 400。
     #[error("{0}")]
     BadRequest(String),
+    /// 接管请求在受理前被拒绝 → 400（`capture_rejected`）。
+    #[error("{0}")]
+    CaptureRejected(String),
     /// 宿主正在关闭（命令通道已断）→ 503。
     #[error("app shutting down")]
     Unavailable,
+    /// 接管服务在受理前停止或未能投递 → 503（`capture_not_admitted`）。
+    #[error("app shutting down")]
+    CaptureNotAdmitted,
+    /// 整批请求未受理：接管确认队列容量不足 → 503（`queue_full`）。
+    #[error("capture confirmation queue is full")]
+    CaptureQueueFull,
+    /// 静默接管未全部完成 → 503，附带逐项回执。
+    #[error("{message}")]
+    CaptureFailed {
+        message: String,
+        receipt: Box<CaptureReceipt>,
+    },
     /// 业务状态冲突（如重命名活跃任务）→ 409。消息为稳定错误码字符串，
     /// 原样透传给客户端做 i18n 映射。
     #[error("{0}")]
@@ -87,8 +132,7 @@ pub enum ApiError {
     Internal(String),
 }
 
-/// API 宿主能力契约。所有方法与 `/api/v1` 端点一一对应，
-/// 外加 [`submit_external`](ApiHost::submit_external)（接管/aria2 兼容入口）。
+/// API 宿主能力契约：管理下载、提交外部下载并查询接管结果。
 #[async_trait]
 pub trait ApiHost: Send + Sync {
     /// 列出全部任务。
@@ -99,6 +143,55 @@ pub trait ApiHost: Send + Sync {
 
     /// 直接创建下载任务（不弹确认框），返回新任务 ID。
     async fn create_task(&self, req: CreateTaskRequest) -> Result<String, ApiError>;
+
+    /// 创建任务，`unattended` 为真时由引擎自动选择文件与画质。
+    ///
+    /// ```
+    /// # use fluxdown_api::service::{ApiError, ApiHost};
+    /// # use fluxdown_protocol::CreateTaskRequest;
+    /// # async fn create(host: &dyn ApiHost, request: CreateTaskRequest) -> Result<String, ApiError> {
+    /// host.create_task_unattended(request, true).await
+    /// # }
+    /// ```
+    async fn create_task_unattended(
+        &self,
+        _req: CreateTaskRequest,
+        _unattended: bool,
+    ) -> Result<String, ApiError> {
+        Err(ApiError::Internal(
+            "unattended task creation not supported by this host".to_owned(),
+        ))
+    }
+
+    /// 当前仍在等待答复的选择请求快照。
+    ///
+    /// ```
+    /// # use fluxdown_api::service::ApiHost;
+    /// # fn waiting(host: &dyn ApiHost, task_id: &str) -> bool {
+    /// host.pending_selections().iter().any(|s| s.task_id == task_id)
+    /// # }
+    /// ```
+    fn pending_selections(&self) -> Vec<SelectionRequestDto> {
+        Vec::new()
+    }
+
+    /// 按请求 ID 提交一次选择，过期或已答复的请求由宿主拒绝。
+    ///
+    /// ```
+    /// # use fluxdown_api::service::{ApiError, ApiHost};
+    /// # use fluxdown_protocol::{SelectionRequestDto, SelectionResolutionDto};
+    /// # async fn accept_default(host: &dyn ApiHost, request: SelectionRequestDto) -> Result<(), ApiError> {
+    /// host.resolve_selection(SelectionResolutionDto {
+    ///     request_id: request.request_id,
+    ///     outcome: request.default_choice,
+    /// }).await
+    /// # }
+    /// ```
+    async fn resolve_selection(&self, _resolution: SelectionResolutionDto) -> Result<(), ApiError> {
+        Err(ApiError::Internal(
+            "selection resolution not supported by this host".to_owned(),
+        ))
+    }
 
     /// 删除任务。`delete_files = true` 时同时删除磁盘文件。
     async fn delete_task(&self, task_id: &str, delete_files: bool) -> Result<(), ApiError>;
@@ -123,12 +216,12 @@ pub trait ApiHost: Send + Sync {
         ))
     }
 
-    /// 更换任务下载源地址（旧链接失效但内容不变，保留已下载进度续传）。
+    /// 更换任务下载源地址。HTTP 仅在验证新链接仍指向同一版本后复用已下载的部分。
     ///
     /// 错误消息为稳定错误码字符串（`invalid-url` / `task-active` /
     /// `task-completed` / `bt-unsupported` / `not-found` /
-    /// `protocol-unsupported` / `protocol-mismatch`，或 thunder 链接解码
-    /// 失败的原文），宿主实现须按状态映射：`not-found` →
+    /// `protocol-unsupported` / `protocol-mismatch` / `credential-origin-mismatch` /
+    /// `checkpoint-unsupported`，或 thunder 解码错误原文），宿主须按状态映射：`not-found` →
     /// [`ApiError::NotFound`]、`invalid-url` → [`ApiError::BadRequest`]、
     /// 其余业务拒绝 → [`ApiError::Conflict`]，且除 `not-found` 外错误码
     /// 字符串原样保留。默认实现返回不支持错误。
@@ -136,6 +229,19 @@ pub trait ApiHost: Send + Sync {
         let _ = (task_id, url);
         Err(ApiError::Internal(
             "task url change not supported by this host".to_string(),
+        ))
+    }
+
+    /// 重新读取已完成任务的单个落盘文件，仅保存实际摘要。
+    ///
+    /// 仅当实际完成了比较才返回成功；不匹配返回 `matches: false`，不是操作错误。
+    async fn verify_task_hash(
+        &self,
+        _task_id: &str,
+        _request: VerifyTaskHashRequest,
+    ) -> Result<VerifyTaskHashResponse, ApiError> {
+        Err(ApiError::Internal(
+            "task hash verification not supported by this host".to_string(),
         ))
     }
 
@@ -148,11 +254,16 @@ pub trait ApiHost: Send + Sync {
     /// 列出全部命名队列。
     async fn list_queues(&self) -> Result<Vec<QueueDto>, ApiError>;
 
-    /// 提交一个外部下载请求（浏览器脚本接管 / aria2 兼容层）。
-    ///
-    /// 语义与浏览器扩展 NMH 一致：进入宿主的「外部下载」流程
-    /// （桌面端会弹出快速下载确认框），**不**直接创建任务。
-    async fn submit_external(&self, req: DownloadRequest) -> Result<(), ApiError>;
+    /// 将一批外部下载请求交给与 NMH 相同的接管流程，返回按输入顺序排列的确认或静默回执。
+    /// 部分失败时仍保留回执，只有明确拒绝受理时才允许重试整批。
+    async fn submit_external(&self, requests: Vec<DownloadRequest>) -> Result<Value, ApiError>;
+
+    /// 按事务 ID 查询接管状态，结局不明为 `uncertain`，未知 ID 为 `unknown`。
+    async fn capture_statuses(&self, _ids: &[String]) -> Result<Map<String, Value>, ApiError> {
+        Err(ApiError::Internal(
+            "capture status not supported by this host".to_owned(),
+        ))
+    }
 
     /// 读取全局配置表快照（config key → value，FluxDown 原生键名）。
     ///
@@ -557,8 +668,9 @@ pub trait ApiHost: Send + Sync {
         url: &str,
         save_dir: Option<&str>,
         file_name: Option<&str>,
+        name_is_hint: bool,
     ) -> Result<String, ApiError> {
-        let _ = (fingerprint, url, save_dir, file_name);
+        let _ = (fingerprint, url, save_dir, file_name, name_is_hint);
         Err(link_unsupported())
     }
 }

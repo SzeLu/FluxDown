@@ -193,6 +193,7 @@ fn touch(frame: &EventFrame) -> Touch<'_> {
             | AgentEvent::GameModeChanged(_)
             | AgentEvent::UpdateChanged(_)
             | AgentEvent::CaptureTasksStarted(_)
+            | AgentEvent::CaptureBatchTasksStarted(_)
             | AgentEvent::CaptureTasksResumed(_) => Touch::None,
         },
     }

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test'
 import { call, retryConnection, startConnection, stopConnection, subscribeServiceEvents } from './client'
+import { rpc } from './methods'
+import { METHOD } from './protocol/method'
 import { rpcStore } from './store'
 
 type Request = { id: number; method: string }
@@ -205,6 +207,27 @@ describe('RPC connection lifecycle', () => {
     expect(MockWebSocket.instances).toHaveLength(1)
   })
 
+  test('disconnect loses receipts for pending requests but cannot send a subsequent request', async () => {
+    const ws = start()
+    await ready(ws)
+    const pending = call('test.write').catch((error: unknown) => error)
+    ws.closed()
+    const disconnected = call('test.later').catch((error: unknown) => error)
+    expect(await pending).toMatchObject({ data: { code: 'unavailable' }, requestDelivery: 'receiptLost' })
+    expect(await disconnected).toMatchObject({ data: { code: 'unavailable' }, requestDelivery: 'notSent' })
+    expect(ws.sent.slice(-1).map((request) => request.method)).toEqual(['test.write'])
+  })
+
+  test('a synchronous socket send failure leaves the request unsent', async () => {
+    const ws = start()
+    await ready(ws)
+    ws.send = () => { throw new Error('send failed') }
+    expect(await call('test.write').catch((error: unknown) => error)).toMatchObject({
+      data: { code: 'unavailable' }, method: 'test.write', requestDelivery: 'notSent',
+    })
+    expect(ws.sent.some((request) => request.method === 'test.write')).toBe(false)
+  })
+
   test('service quit rejects pending RPCs, stays stopped, and permits manual retry', async () => {
     const ws = start()
     await ready(ws)
@@ -223,12 +246,22 @@ describe('RPC connection lifecycle', () => {
     await ready(ws)
     const pending = call('test.slow', undefined, { timeoutMs: 100 }).catch((error: unknown) => error)
     jest.advanceTimersByTime(100)
-    expect(await pending).toMatchObject({ data: { code: 'timeout' }, method: 'test.slow' })
+    expect(await pending).toMatchObject({ data: { code: 'timeout' }, method: 'test.slow', requestDelivery: 'receiptLost' })
     ws.reply('test.slow', 'late')
     const next = call('test.read')
     ws.reply('test.read', 'ok')
     expect(await next).toBe('ok')
     expect(rpcStore.peek().connection.phase).toBe('ready')
+  })
+
+  test('re-download still accepts a recreation receipt after the normal RPC deadline', async () => {
+    const ws = start()
+    await ready(ws)
+    const pending = rpc.daemon.task.restartFile({ taskId: 'completed', recreateIfPresent: true })
+      .catch((error: unknown) => error)
+    jest.advanceTimersByTime(31_000)
+    ws.reply(METHOD.DAEMON_TASK_RESTART_FILE, true)
+    expect(await pending).toBe(true)
   })
 
   test('a queued snapshot continuation cannot publish ready after socket close', async () => {

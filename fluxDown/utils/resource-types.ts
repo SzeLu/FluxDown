@@ -5,6 +5,8 @@
  * 大小阈值与可信度在 `background/resource-policy.ts`。本文件只保留跨模块共享的类型。
  */
 
+import { hasHlsExtension, isHlsMime } from "./hls-playlist";
+
 // ===== 数据模型 =====
 
 /** 资源分类 */
@@ -60,12 +62,16 @@ export interface DetectedResource {
   isAttachment?: boolean;
   /** 资源请求的 Cookie（webRequest 嗅探时捕获，下载时传递给 FluxDown） */
   cookies?: string;
+  /** The browser did not expose the complete observed request context. */
+  contextUnknown?: boolean;
   /** 资源请求的自定义头（Authorization 等，webRequest 嗅探时捕获） */
   headers?: Record<string, string>;
   /** 命中的嗅探规则 id（入库时由规则引擎记录，诊断面板展示）。 */
   ruleIds?: string[];
   /** 来源帧（sensor 上报时为 sender.frameId；webRequest 为请求的 frameId）。 */
   frameId?: number;
+  /** 浏览器提供时用于区分导航前后复用同一帧的请求。 */
+  documentId?: string;
   /** 产出该资源的媒体元素 key（<track> / currentSrc 等）。 */
   elementKey?: string;
   /** 字幕语言（<track srclang>）。 */
@@ -107,11 +113,20 @@ export function extractFilenameFromUrl(url: string): string {
   }
 }
 
+/** 页面钩子和 sensor 各去重一次。响应头确认 HLS 后可补报一次，清单正文单独走 hlsObserved。 */
+export function acceptResourceReport(seen: Map<string, boolean>, key: string, mimeType?: string): boolean {
+  const wasHls = seen.get(key);
+  const hls = isHlsMime(mimeType);
+  if (wasHls !== undefined && (wasHls || !hls)) return false;
+  seen.set(key, hls);
+  return true;
+}
+
 /** URL 是否像流媒体清单（.m3u8 / .mpd / manifest / playlist）。 */
 export function isStreamingUrl(url: string): boolean {
   const lower = url.toLowerCase();
   return (
-    lower.includes(".m3u8") ||
+    hasHlsExtension(url) ||
     lower.includes(".mpd") ||
     lower.includes("/manifest") ||
     lower.includes("/playlist")

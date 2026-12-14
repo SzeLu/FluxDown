@@ -312,10 +312,19 @@ impl DaemonService {
                 )
             }
             method::DAEMON_TASK_GET => {
-                let params = parse_params::<IdParams>(params)?;
+                let params = parse_params::<GetTaskParams>(params)?;
+                if params.persisted {
+                    let task = self
+                        .db
+                        .load_task_by_id(&params.task.id)
+                        .await
+                        .map_err(|_| internal_error("could not read saved task".to_owned()))?
+                        .ok_or_else(not_found)?;
+                    return to_value(fluxdown_engine_protocol::task_info_to_dto(task));
+                }
                 let task = self
                     .events
-                    .inspect(|snapshot| snapshot.task(&params.id).cloned())
+                    .inspect(|snapshot| snapshot.task(&params.task.id).cloned())
                     .ok_or_else(not_found)?;
                 to_value(task)
             }
@@ -363,6 +372,19 @@ impl DaemonService {
                 }))
             }
             method::DAEMON_TASK_CREATE => self.create_task(params).await,
+            method::DAEMON_TASK_CREATE_FROM_TORRENT => {
+                #[cfg(feature = "bt")]
+                {
+                    self.create_from_torrent(params).await
+                }
+                #[cfg(not(feature = "bt"))]
+                {
+                    Err(unsupported_error(
+                        "torrent import requires BitTorrent support",
+                    ))
+                }
+            }
+            method::DAEMON_TASK_PREFLIGHT_CREATE => self.preflight_create(params).await,
             method::DAEMON_TASK_BROWSER_START => {
                 let params =
                     parse_params::<fluxdown_protocol::DaemonBrowserDownloadStartParams>(params)?;
@@ -589,6 +611,38 @@ impl DaemonService {
                 })
                 .await
             }
+            method::DAEMON_TASK_OFFLINE_RENEWAL_TARGET => {
+                require_local_agent(is_local_agent)?;
+                let params = parse_params::<IdParams>(params)?;
+                let target = self
+                    .db
+                    .offline_renewal_target(&params.id)
+                    .await
+                    .map_err(|error| internal_error(error.to_string()))?
+                    .ok_or_else(not_found)?;
+                Ok(json!(fluxdown_protocol::daemon::OfflineRenewalTarget {
+                    audio_only: target.audio_only,
+                    failed_audio: Some(target.failed_audio),
+                    failure_revision: target.failure_revision,
+                    error_message: target.error_message,
+                    domain: target.domain.map(|domain| {
+                        fluxdown_protocol::daemon::OfflineDeliveryDomain { id: domain.id }
+                    }),
+                }))
+            }
+            method::DAEMON_TASK_RENEW_OFFLINE => {
+                require_local_agent(is_local_agent)?;
+                let params =
+                    parse_params::<Box<fluxdown_protocol::daemon::RenewOfflineTaskParams>>(params)?;
+                if let Some(primary) = &params.primary {
+                    self.demo_guard(&primary.url)?;
+                }
+                if let Some(audio) = &params.audio {
+                    self.demo_guard(&audio.url)?;
+                }
+                self.execute_unit(ActorOperation::RenewOfflineTask(params))
+                    .await
+            }
             method::DAEMON_TASK_SET_SEGMENTS => {
                 let params = parse_params::<fluxdown_protocol::SetTaskSegmentsParams>(params)?;
                 if params.segments > fluxdown_protocol::MAX_TASK_SEGMENTS {
@@ -615,8 +669,31 @@ impl DaemonService {
                 .await
             }
             method::DAEMON_TASK_EDIT_INFO => {
-                let params = parse_params::<IdParams>(params)?;
-                let snapshot = fluxdown_engine::task_edit::snapshot(&self.db, &params.id)
+                let params = parse_params::<TaskEditInfoParams>(params)?;
+                if params.browser_source_only {
+                    let task = self
+                        .db
+                        .load_task_by_id(&params.task.id)
+                        .await
+                        .map_err(|_| {
+                            internal_error("could not read task recreation metadata".to_owned())
+                        })?
+                        .ok_or_else(not_found)?;
+                    let name_explicit = task.properties.name_explicit();
+                    let browser_source = task.properties.browser_source.map(|source| {
+                        fluxdown_protocol::daemon::BrowserSource {
+                            page_url: source.page_url,
+                            first_url: source.first_url,
+                        }
+                    });
+                    return Ok(json!({
+                        "browserSource": browser_source,
+                        "nameExplicit": name_explicit,
+                        "hlsHint": task.hls_hint && (task.origin_url.is_empty() || task.origin_url == task.url),
+                        "currentHlsUrl": task.hls_hint.then_some(task.url.as_str()),
+                    }));
+                }
+                let snapshot = fluxdown_engine::task_edit::snapshot(&self.db, &params.task.id)
                     .await
                     .map_err(internal_error)?;
                 serde_json::to_value(fluxdown_engine_protocol::task_edit_snapshot_to_dto(
@@ -735,6 +812,7 @@ impl DaemonService {
                     .execute(ActorOperation::HashTask {
                         task_id: params.task_id,
                         algorithm,
+                        expected_hex: params.expected_hex,
                     })
                     .await
                 {
@@ -2071,19 +2149,28 @@ impl DaemonService {
             method::DAEMON_SELECTION_RESOLVE => {
                 let resolution = parse_params::<SelectionResolutionDto>(params)?;
                 self.selections.resolve(resolution).map_err(|error| {
-                    let code = match error {
-                        crate::selection::SelectionError::NotFound => {
-                            ApplicationErrorCode::NotFound
+                    use crate::selection::SelectionError;
+                    let data = match error {
+                        SelectionError::NotFound => {
+                            RpcErrorData::new(ApplicationErrorCode::NotFound, false)
                         }
-                        crate::selection::SelectionError::Conflict => {
-                            ApplicationErrorCode::Conflict
+                        SelectionError::Conflict => {
+                            RpcErrorData::new(ApplicationErrorCode::Conflict, false)
                         }
-                        crate::selection::SelectionError::InvalidOutcome
-                        | crate::selection::SelectionError::HlsCancel => {
-                            ApplicationErrorCode::InvalidArgument
+                        SelectionError::InvalidOutcome | SelectionError::HlsCancel => {
+                            RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
+                        }
+                        SelectionError::InvalidSaveDir => {
+                            let mut data =
+                                RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
+                                    .with_reason(
+                                        fluxdown_protocol::ErrorReason::SaveDirUnavailable,
+                                    );
+                            data.field = Some("saveDir".to_owned());
+                            data
                         }
                     };
-                    RpcErrorObject::application(error.to_string(), RpcErrorData::new(code, false))
+                    RpcErrorObject::application(error.to_string(), data)
                 })?;
                 Ok(json!({ "ok": true }))
             }
@@ -2092,6 +2179,99 @@ impl DaemonService {
                 RpcErrorData::new(ApplicationErrorCode::Unsupported, false),
             )),
         }
+    }
+
+    #[cfg(feature = "bt")]
+    async fn create_from_torrent(&self, params: Option<Value>) -> Result<Value, RpcErrorObject> {
+        self.demo_forbid("torrent attachments")?;
+        let params = parse_params::<fluxdown_protocol::DaemonCreateFromTorrentParams>(params)?;
+        let task = self.task(&params.task_id).ok_or_else(not_found)?;
+        let bytes = crate::torrent_import::read_completed_torrent(&task).await?;
+        if !self.task(&params.task_id).is_some_and(|current| {
+            current.status == 3
+                && !current.file_missing
+                && current.file_name == task.file_name
+                && current.save_dir == task.save_dir
+        }) {
+            return Err(RpcErrorObject::application(
+                "the source torrent task changed while reading its artifact",
+                RpcErrorData::new(ApplicationErrorCode::Conflict, false),
+            ));
+        }
+        let request = fluxdown_protocol::CreateTaskRequest {
+            url: format!("torrent-file://{}", task.file_name),
+            file_name: String::new(),
+            save_dir: task.save_dir,
+            queue_id: task.queue_id,
+            segments: 0,
+            cookies: String::new(),
+            referrer: String::new(),
+            proxy_url: String::new(),
+            user_agent: String::new(),
+            checksum: String::new(),
+            ignore_tls_errors: false,
+            headers: None,
+            torrent_b64: None,
+            method: None,
+            body: None,
+            audio_url: None,
+            start_paused: false,
+            http_user: String::new(),
+            http_password: String::new(),
+            save_site_auth: false,
+        };
+        match self
+            .actor
+            .execute(ActorOperation::CreateTask {
+                request: Box::new(request),
+                torrent_file_bytes: bytes,
+                fresh_download: false,
+                hls_hint: false,
+                hint_file_size: 0,
+                name_hint: String::new(),
+                name_is_hint: false,
+                browser_source: None,
+                unattended: false,
+                category_route: None,
+            })
+            .await
+        {
+            Ok(ActorResult::Created(task_id) | ActorResult::ExistingTask(task_id)) => {
+                Ok(json!({ "taskId": task_id }))
+            }
+            Ok(_) => Err(internal_error("unexpected actor result".to_owned())),
+            Err(error) => Err(actor_error(error)),
+        }
+    }
+
+    async fn preflight_create(&self, params: Option<Value>) -> Result<Value, RpcErrorObject> {
+        self.demo_forbid("download preflight")?;
+        let params = parse_params::<fluxdown_protocol::TaskCreatePreflightParams>(params)?;
+        let save_dir = if params.file_name.trim().is_empty() {
+            params.save_dir
+        } else {
+            crate::actor::resolve_save_dir(&self.db, params.save_dir)
+                .await
+                .map_err(|error| internal_error(format!("{error:#}")))?
+        };
+        let route = params
+            .category_route
+            .map(fluxdown_engine_protocol::category_route_to_engine);
+        let (active_duplicate, file_conflict) =
+            fluxdown_engine::download_manager::preflight_create(
+                &self.db,
+                &params.url,
+                &save_dir,
+                &params.file_name,
+                &params.name_hint,
+                route.as_ref(),
+            )
+            .await
+            .map_err(|error| internal_error(format!("{error:#}")))?;
+        to_value(fluxdown_protocol::TaskCreatePreflightResult {
+            active_duplicate,
+            file_conflict,
+        })
     }
 
     async fn create_task(&self, params: Option<Value>) -> Result<Value, RpcErrorObject> {
@@ -2129,20 +2309,27 @@ impl DaemonService {
                 request: Box::new(params.request),
                 torrent_file_bytes: bytes,
                 hint_file_size: params.hint_file_size.filter(|size| *size > 0).unwrap_or(0),
+                hls_hint: params.hls_hint,
                 name_hint: params.name_hint.unwrap_or_default(),
+                name_is_hint: params.name_is_hint,
+                browser_source: params.browser_source,
                 unattended: params.unattended,
+                fresh_download: params.fresh_download,
                 category_route: params.category_route,
             })
             .await;
         match result {
             Ok(ActorResult::Created(task_id)) => {
-                if let Some(blob_id) = params.torrent_blob_id {
-                    self.blobs
-                        .consume(&blob_id, BlobKind::Torrent)
-                        .await
-                        .map_err(|error| internal_error(format!("{error:#}")))?;
+                if let Some(blob_id) = params.torrent_blob_id
+                    && let Err(error) = self.blobs.consume(&blob_id, BlobKind::Torrent).await
+                {
+                    // The task has committed; blob cleanup cannot revoke its receipt.
+                    tracing::warn!(%error, %task_id, "committed torrent blob cleanup failed");
                 }
-                to_value(json!({ "taskId": task_id }))
+                to_value(json!({ "taskId": task_id, "created": true }))
+            }
+            Ok(ActorResult::ExistingTask(task_id)) => {
+                to_value(json!({ "taskId": task_id, "created": false }))
             }
             Ok(_) => Err(internal_error("unexpected actor result".to_owned())),
             Err(error) => Err(actor_error(error)),
@@ -2436,6 +2623,12 @@ impl DaemonService {
             extra_headers: request.extra_headers,
             ignore_tls_errors: request.ignore_tls_errors,
             start_paused: request.start_paused,
+            browser_source: request.browser_source.and_then(|source| {
+                fluxdown_engine::task_edit::BrowserSource::from_urls(
+                    source.page_url.as_deref(),
+                    source.first_url.as_deref(),
+                )
+            }),
             items: request
                 .items
                 .into_iter()
@@ -2908,6 +3101,15 @@ struct IdParams {
 }
 
 #[derive(Deserialize)]
+struct GetTaskParams {
+    #[serde(flatten)]
+    task: IdParams,
+    /// File actions need the saved artifact path, not live progress.
+    #[serde(default)]
+    persisted: bool,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RestartFileParams {
     #[serde(alias = "taskId", alias = "queueId", alias = "groupId")]
@@ -2977,6 +3179,15 @@ struct MoveTaskParams {
     task_id: String,
     #[serde(default)]
     queue_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskEditInfoParams {
+    #[serde(flatten)]
+    task: IdParams,
+    #[serde(default)]
+    browser_source_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -3142,12 +3353,8 @@ fn actor_error(error: ActorCallError) -> RpcErrorObject {
             RpcErrorObject::application(
                 "config revision conflict",
                 RpcErrorData {
-                    code: ApplicationErrorCode::Conflict,
-                    retryable: false,
-                    field: None,
                     revision: Some(current),
-                    plugin_detail: None,
-                    reason: None,
+                    ..RpcErrorData::new(ApplicationErrorCode::Conflict, false)
                 },
             )
         }
@@ -3161,6 +3368,41 @@ fn actor_error(error: ActorCallError) -> RpcErrorObject {
                 error.to_string(),
                 RpcErrorData::new(ApplicationErrorCode::Conflict, false)
                     .with_reason(fluxdown_protocol::ErrorReason::TaskFileClearPending),
+            )
+        }
+        ActorCallError::Operation(error @ ActorError::ChangeUrlCredentialOrigin) => {
+            RpcErrorObject::application(
+                error.to_string(),
+                RpcErrorData::new(ApplicationErrorCode::Conflict, false)
+                    .with_reason(fluxdown_protocol::ErrorReason::ChangeUrlCredentialOrigin),
+            )
+        }
+        ActorCallError::Operation(error @ ActorError::ChangeUrlCheckpoint) => {
+            RpcErrorObject::application(
+                error.to_string(),
+                RpcErrorData::new(ApplicationErrorCode::Conflict, false)
+                    .with_reason(fluxdown_protocol::ErrorReason::ChangeUrlCheckpoint),
+            )
+        }
+        ActorCallError::Operation(error @ ActorError::OfflinePublicationBusy) => {
+            RpcErrorObject::application(
+                error.to_string(),
+                RpcErrorData::new(ApplicationErrorCode::Conflict, true)
+                    .with_reason(fluxdown_protocol::ErrorReason::OfflinePublicationBusy),
+            )
+        }
+        ActorCallError::Operation(error @ ActorError::OfflineTaskBusy) => {
+            RpcErrorObject::application(
+                error.to_string(),
+                RpcErrorData::new(ApplicationErrorCode::Conflict, true)
+                    .with_reason(fluxdown_protocol::ErrorReason::OfflineTaskBusy),
+            )
+        }
+        ActorCallError::Operation(error @ ActorError::OfflineTargetChanged) => {
+            RpcErrorObject::application(
+                error.to_string(),
+                RpcErrorData::new(ApplicationErrorCode::Conflict, true)
+                    .with_reason(fluxdown_protocol::ErrorReason::OfflineTargetChanged),
             )
         }
         ActorCallError::Operation(ActorError::BrowserRequestRequired) => {
@@ -3213,12 +3455,8 @@ fn invalid_argument(field: &str, message: &str) -> RpcErrorObject {
     RpcErrorObject::application(
         message,
         RpcErrorData {
-            code: ApplicationErrorCode::InvalidArgument,
-            retryable: false,
             field: Some(field.to_owned()),
-            revision: None,
-            plugin_detail: None,
-            reason: None,
+            ..RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
         },
     )
 }
@@ -3377,6 +3615,31 @@ mod tests {
         DaemonService, QueueScheduleParams, match_site_auth, validate_create_tasks,
         validate_queue_schedule, validate_queue_stop,
     };
+
+    #[test]
+    fn change_url_rejections_keep_distinct_rpc_causes() {
+        use super::{ActorCallError, ActorError, actor_error};
+
+        for (error, message, reason) in [
+            (
+                ActorError::ChangeUrlCredentialOrigin,
+                "credential-origin-mismatch",
+                "changeUrlCredentialOrigin",
+            ),
+            (
+                ActorError::ChangeUrlCheckpoint,
+                "checkpoint-unsupported",
+                "changeUrlCheckpoint",
+            ),
+        ] {
+            let response = actor_error(ActorCallError::Operation(error));
+            assert_eq!(response.message, message);
+            assert_eq!(
+                serde_json::to_value(response.data).expect("serialize conflict details"),
+                json!({"code": "conflict", "retryable": false, "reason": reason})
+            );
+        }
+    }
 
     #[cfg(feature = "plugins")]
     #[test]
@@ -3667,6 +3930,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn persisted_task_read_uses_the_committed_path_without_changing_default_task_reads() {
+        use fluxdown_protocol::{DaemonSnapshot, method};
+        use std::sync::Arc;
+
+        let dir = std::env::temp_dir().join(format!("fluxdown_task_read_{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let db = fluxdown_engine::db::Db::open(&dir).await.unwrap();
+        db.insert_task(
+            "artifact",
+            "https://example.com/a",
+            "file.bin",
+            "/moved",
+            1,
+            0,
+            "",
+            "",
+            "",
+            3,
+        )
+        .await
+        .unwrap();
+        let mut projected = db.load_task_by_id("artifact").await.unwrap().unwrap();
+        projected.save_dir = "/original".to_owned();
+        let events = crate::event_hub::DaemonEventHub::new(
+            DaemonSnapshot {
+                tasks: vec![fluxdown_engine_protocol::task_info_to_dto(projected)],
+                ..DaemonSnapshot::default()
+            },
+            32,
+        );
+        let selections = crate::selection::DaemonSelection::new(events.clone());
+        let blobs = Arc::new(
+            crate::blob_store::BlobStore::open(dir.join("blobs"))
+                .await
+                .unwrap(),
+        );
+        let service = DaemonService::new(
+            crate::service_hello("task-read-test", Vec::new()),
+            events,
+            selections,
+            blobs,
+            crate::actor::DaemonActorHandle::disconnected(),
+            db,
+            dir.clone(),
+            #[cfg(feature = "plugins")]
+            None,
+        );
+        let read = |params| {
+            service.call_inner(
+                "task-read-test",
+                true,
+                method::DAEMON_TASK_GET,
+                Some(params),
+            )
+        };
+        let persisted = read(json!({"taskId": "artifact", "persisted": true}))
+            .await
+            .unwrap();
+        assert_eq!(persisted["saveDir"], "/moved");
+        let default = read(json!({"id": "artifact"})).await.unwrap();
+        assert_eq!(default["saveDir"], "/original");
+        service.db.close().await;
+        drop(service);
+        tokio::fs::remove_dir_all(dir)
+            .await
+            .expect("remove task read directory");
+    }
+
+    #[tokio::test]
     async fn aria2_options_preview_is_read_only_and_preserves_omitted_settings() {
         use fluxdown_protocol::{DaemonConfigSnapshot, DaemonSnapshot, method};
 
@@ -3757,6 +4089,175 @@ mod tests {
         );
         assert_eq!(events.inspect(|snapshot| snapshot.config.clone()), config);
         service.db.close().await;
+        drop(service);
+        tokio::fs::remove_dir_all(dir)
+            .await
+            .expect("remove directory");
+    }
+
+    #[tokio::test]
+    async fn torrent_create_returns_committed_task_if_blob_cleanup_fails() {
+        use crate::actor::{ActorOperation, ActorResult, DaemonActorHandle, DaemonCommand};
+        use crate::blob_store::{BlobError, BlobKind, BlobStore};
+        use fluxdown_protocol::method;
+
+        let dir =
+            std::env::temp_dir().join(format!("fluxdown_torrent_receipt_{}", uuid::Uuid::new_v4()));
+        let blobs = std::sync::Arc::new(
+            BlobStore::open(dir.join("blobs"))
+                .await
+                .expect("open blobs"),
+        );
+        let bytes = b"torrent bytes reach the actor before cleanup";
+        let blob_id = blobs
+            .put(BlobKind::Torrent, bytes)
+            .await
+            .expect("stage torrent");
+        let blob_path = tokio::fs::read_dir(dir.join("blobs"))
+            .await
+            .expect("blob directory")
+            .next_entry()
+            .await
+            .expect("read staged entry")
+            .expect("staged file")
+            .path();
+        let events = crate::event_hub::DaemonEventHub::new(Default::default(), 16);
+        let selections = crate::selection::DaemonSelection::new(events.clone());
+        let (actor, mut commands) = DaemonActorHandle::test_channel();
+        let service = DaemonService::new(
+            crate::service_hello("torrent-receipt-test", Vec::new()),
+            events,
+            selections,
+            blobs.clone(),
+            actor,
+            fluxdown_engine::db::Db::connect("sqlite::memory:")
+                .await
+                .expect("open database"),
+            dir.clone(),
+            #[cfg(feature = "plugins")]
+            None,
+        );
+        let create = service.call_inner(
+            "torrent-receipt-test",
+            true,
+            method::DAEMON_TASK_CREATE,
+            Some(json!({
+                "request": {"url": "torrent-file://chosen.torrent"},
+                "torrentBlobId": blob_id,
+            })),
+        );
+        let commit = async {
+            let command = tokio::time::timeout(std::time::Duration::from_secs(3), commands.recv())
+                .await
+                .expect("bounded actor request")
+                .expect("create command");
+            let DaemonCommand::Execute {
+                operation:
+                    ActorOperation::CreateTask {
+                        torrent_file_bytes, ..
+                    },
+                ack,
+            } = command
+            else {
+                panic!("expected a torrent create");
+            };
+            assert_eq!(torrent_file_bytes.as_slice(), bytes);
+            tokio::fs::remove_file(&blob_path)
+                .await
+                .expect("remove staged file");
+            tokio::fs::create_dir(&blob_path)
+                .await
+                .expect("make blob path impossible to unlink as a file");
+            assert!(
+                ack.send(Ok(ActorResult::Created("committed-torrent".into())))
+                    .is_ok()
+            );
+        };
+        let (response, ()) = tokio::join!(create, commit);
+        assert_eq!(
+            response.expect("cleanup failure must not replace the task receipt"),
+            json!({"taskId": "committed-torrent", "created": true}),
+        );
+        assert!(matches!(
+            blobs.read(&blob_id, BlobKind::Torrent).await,
+            Err(BlobError::NotFound)
+        ));
+        tokio::fs::remove_dir_all(dir).await.expect("test cleanup");
+    }
+
+    #[tokio::test]
+    async fn redownload_projection_preserves_name_intent_without_loading_credentials() {
+        use fluxdown_engine::{db::NewTaskRow, task_edit::BrowserSource};
+        use fluxdown_protocol::method;
+
+        let dir =
+            std::env::temp_dir().join(format!("fluxdown_browser_source_{}", uuid::Uuid::new_v4()));
+        let db = fluxdown_engine::db::Db::connect("sqlite::memory:")
+            .await
+            .expect("open database");
+        let page_url = "https://example.test/downloads";
+        let first_url = "https://example.test/downloads/start";
+        let source = BrowserSource::from_urls(Some(page_url), Some(first_url)).expect("source");
+        let mut row = NewTaskRow::default();
+        row.id = "failed";
+        row.url = "https://example.test/signed.bin";
+        row.status = 4;
+        row.browser_source = Some(&source);
+        row.file_name = "Browser hint.bin";
+        row.extra_headers_json = "invalid stored headers";
+        let mut explicit = NewTaskRow::default();
+        explicit.id = "explicit";
+        explicit.url = "https://example.test/chosen.bin";
+        explicit.file_name = "Chosen name.bin";
+        explicit.name_explicit = true;
+        explicit.extra_headers_json = "invalid stored headers";
+        db.insert_new_tasks(&[row, explicit], None)
+            .await
+            .expect("insert task");
+        let events = crate::event_hub::DaemonEventHub::new(Default::default(), 32);
+        let selections = crate::selection::DaemonSelection::new(events.clone());
+        let blobs = std::sync::Arc::new(
+            crate::blob_store::BlobStore::open(dir.join("blobs"))
+                .await
+                .expect("open blobs"),
+        );
+        let service = DaemonService::new(
+            crate::service_hello("browser-source-test", Vec::new()),
+            events,
+            selections,
+            blobs,
+            crate::actor::DaemonActorHandle::disconnected(),
+            db,
+            dir.clone(),
+            #[cfg(feature = "plugins")]
+            None,
+        );
+        for (task_id, expected) in [
+            (
+                "failed",
+                json!({
+                    "browserSource": {"pageUrl": page_url, "firstUrl": first_url},
+                    "nameExplicit": false,
+                    "hlsHint": false,
+                    "currentHlsUrl": null,
+                }),
+            ),
+            (
+                "explicit",
+                json!({"browserSource": null, "nameExplicit": true, "hlsHint": false, "currentHlsUrl": null}),
+            ),
+        ] {
+            let projection = service
+                .call_inner(
+                    "browser-source-test",
+                    true,
+                    method::DAEMON_TASK_EDIT_INFO,
+                    Some(json!({"taskId": task_id, "browserSourceOnly": true})),
+                )
+                .await
+                .expect("recreation metadata must not depend on stored request settings");
+            assert_eq!(projection, expected);
+        }
         drop(service);
         tokio::fs::remove_dir_all(dir)
             .await
@@ -3900,6 +4401,27 @@ mod tests {
             #[cfg(feature = "plugins")]
             None,
         );
+        for method in [
+            fluxdown_protocol::method::DAEMON_TASK_OFFLINE_RENEWAL_TARGET,
+            fluxdown_protocol::method::DAEMON_TASK_RENEW_OFFLINE,
+        ] {
+            let error = service
+                .call_inner(
+                    "unauthorized-offline-renewal",
+                    false,
+                    method,
+                    Some(json!({
+                        "taskId": "other-task",
+                        "primary": { "url": "https://example.test/f" }
+                    })),
+                )
+                .await
+                .expect_err("non-agent peers cannot renew offline delivery");
+            assert_eq!(
+                error.data.map(|data| data.code),
+                Some(ApplicationErrorCode::Unauthorized)
+            );
+        }
 
         tokio::fs::write(dir.join("retained.zip"), b"")
             .await
@@ -3963,7 +4485,9 @@ mod tests {
         method_name == fluxdown_protocol::method::DAEMON_GROUP_RESOLVE_PREVIEW
             || method_name.starts_with("daemon.plugin.")
             || method_name.starts_with("daemon.component.")
-            || (cfg!(not(feature = "bt")) && method_name.starts_with("daemon.bt.guard."))
+            || (cfg!(not(feature = "bt"))
+                && (method_name.starts_with("daemon.bt.guard.")
+                    || method_name == fluxdown_protocol::method::DAEMON_TASK_CREATE_FROM_TORRENT))
     }
 }
 

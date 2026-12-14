@@ -5,33 +5,84 @@
 //! 端口），捕获条目经 `agent.capture.resolve` 确认；表单释放时未确认的捕获一并忽略。
 //! 成功后关窗并在主窗口 toast。
 
-use std::{collections::HashSet, rc::Rc, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 use fluxdown_protocol::{
-    AgentEvent, AgentSnapshot, CaptureResolveParams, DaemonEvent, PendingCaptureDto, ServiceEvent,
-    TaskDto,
+    AgentEvent, AgentSnapshot, CaptureResolveParams, DaemonEvent, LinkDeviceInfo,
+    PendingCaptureDto, ServiceEvent, TaskDto,
 };
 use fluxdown_ui_components::toast;
 use fluxdown_ui_downloads::{
     DownloadsCommand, DownloadsPort, NewDownloadContext, NewDownloadSubmission, NewDownloadView,
-    SubmissionHooks, SubmitNotice, new_download_context_from_snapshot, run_submission,
+    SubmissionHooks, SubmitNotice, new_download_context_from_snapshot, new_download_targets,
+    run_submission,
 };
-use fluxdown_ui_i18n::keys;
+use fluxdown_ui_i18n::{Translator, keys};
 use fluxdown_ui_shell::{AuxiliaryWindowView, auxiliary_window_options};
 use gpui::{App, AppContext as _, Global, WeakEntity, WindowBounds, px, size};
 use gpui_component::{Root, WindowExt as _};
 
 use crate::{
-    app::Desktop,
+    app::{CaptureSubmissionFailure, Desktop},
     downloads_port::AgentDownloadsPort,
     lifecycle,
-    session::{SessionSignal, agent_body},
+    session::{PendingCaptureReoffers, SessionSignal, agent_body},
     windows::{WindowKey, WindowRegistry},
 };
 
 /// 初始尺寸；本 fork 保留旧版表单布局（未合并上游的精简表单），沿用原窗口尺寸。
 const NEW_DOWNLOAD_WINDOW_SIZE: gpui::Size<gpui::Pixels> = size(px(640.), px(530.));
 const NEW_DOWNLOAD_WINDOW_MIN_SIZE: gpui::Size<gpui::Pixels> = size(px(560.), px(440.));
+
+#[derive(Default)]
+struct CaptureGroup {
+    target: Option<String>,
+    error: Option<String>,
+    explicit_save_dir: Option<String>,
+}
+
+impl CaptureGroup {
+    fn key(capture: &PendingCaptureDto) -> (Option<&str>, Option<&str>, Option<&str>) {
+        (
+            capture.suggested_target.as_deref(),
+            capture.routing_error.as_deref(),
+            capture.save_dir_explicit.then(|| capture.save_dir.trim()),
+        )
+    }
+
+    fn of(capture: &PendingCaptureDto) -> Self {
+        let (target, error, explicit_save_dir) = Self::key(capture);
+        Self {
+            target: target.map(str::to_owned),
+            error: error.map(str::to_owned),
+            explicit_save_dir: explicit_save_dir.map(str::to_owned),
+        }
+    }
+
+    fn includes(&self, capture: &PendingCaptureDto) -> bool {
+        (
+            self.target.as_deref(),
+            self.error.as_deref(),
+            self.explicit_save_dir.as_deref(),
+        ) == Self::key(capture)
+    }
+}
+
+fn capture_groups_remaining(pending: &[PendingCaptureDto], handed: &HashSet<String>) -> usize {
+    let mut groups = HashMap::<_, HashMap<_, usize>>::new();
+    for capture in pending
+        .iter()
+        .filter(|capture| !handed.contains(&capture.transaction_id))
+    {
+        let urls = groups.entry(CaptureGroup::key(capture)).or_default();
+        *urls.entry(capture.url.as_str()).or_default() += 1;
+    }
+    groups.values().filter_map(|urls| urls.values().max()).sum()
+}
 
 /// 外部捕获派发状态：当前表单 + 已交给表单的事务（agent 移除前不重复追加，
 /// 关窗忽略后也不会因列表尚未刷新而重开）。
@@ -42,81 +93,160 @@ struct CaptureDispatch {
     /// 不带配置 / 队列 / 运行时目录），daemon 连上后需补投影一次。
     provisional: bool,
     handed: HashSet<String>,
+    retryable: Vec<String>,
+    capture_group: CaptureGroup,
+    agent_current: bool,
+    linked_devices: Vec<LinkDeviceInfo>,
 }
 
 impl Global for CaptureDispatch {}
 
-/// 菜单 / 快捷键入口：上下文取自主窗口下载页；主窗口不存在时先重建主窗口。
+impl CaptureDispatch {
+    fn reoffer_pending(&mut self, ids: &[String]) {
+        for id in ids {
+            self.handed.remove(id);
+        }
+    }
+
+    fn select_captures(
+        &mut self,
+        pending: &[PendingCaptureDto],
+        has_form: bool,
+    ) -> (Vec<PendingCaptureDto>, usize) {
+        self.handed
+            .retain(|id| pending.iter().any(|row| &row.transaction_id == id));
+        for id in self.retryable.drain(..) {
+            if pending
+                .iter()
+                .any(|row| row.transaction_id == id && row.retains_after_rejection())
+            {
+                self.handed.remove(&id);
+            }
+        }
+        let next_group;
+        let group = if has_form {
+            &self.capture_group
+        } else {
+            next_group = pending
+                .iter()
+                .find(|row| !self.handed.contains(&row.transaction_id))
+                .map(CaptureGroup::of)
+                .unwrap_or_default();
+            &next_group
+        };
+        let mut urls = pending
+            .iter()
+            .filter(|row| self.handed.contains(&row.transaction_id))
+            .map(|row| row.url.as_str())
+            .collect::<HashSet<_>>();
+        let fresh = pending
+            .iter()
+            .filter(|row| {
+                group.includes(row)
+                    && !self.handed.contains(&row.transaction_id)
+                    && urls.insert(row.url.as_str())
+                    && self.handed.insert(row.transaction_id.clone())
+            })
+            .cloned()
+            .collect();
+        (fresh, capture_groups_remaining(pending, &self.handed))
+    }
+}
+
 pub fn open_default(cx: &mut App) {
-    let downloads = main_downloads(cx);
-    let Some(downloads) = downloads else {
-        return;
-    };
-    let context = downloads.read(cx).new_download_context();
+    let context = Desktop::global(cx)
+        .main_downloads
+        .as_ref()
+        .and_then(WeakEntity::upgrade)
+        .map(|downloads| downloads.read(cx).new_download_context())
+        .unwrap_or_else(|| snapshot_context(cx));
     open(cx, context);
 }
 
-fn main_downloads(cx: &mut App) -> Option<gpui::Entity<fluxdown_ui_downloads::DownloadView>> {
-    if let Some(downloads) = Desktop::global(cx)
-        .main_downloads
-        .as_ref()
-        .and_then(|weak| weak.upgrade())
-    {
-        return Some(downloads);
-    }
-    crate::windows::main::open(cx);
+fn snapshot_context(cx: &App) -> NewDownloadContext {
     Desktop::global(cx)
-        .main_downloads
-        .as_ref()
-        .and_then(|weak| weak.upgrade())
+        .session
+        .read(cx)
+        .agent_snapshot()
+        .map(new_download_context_from_snapshot)
+        .unwrap_or_default()
 }
 
 pub fn open(cx: &mut App, context: NewDownloadContext) {
-    open_with(cx, context, Vec::new());
+    open_with(cx, context, Vec::new(), 0);
 }
 
-/// 系统打开的链接被 agent 拒绝时在主窗口 toast（含启动时已发生的失败）；文案按错误原因取，
-/// 分享链接的原因（本机分享、分享方离线、已过期……）与接收窗口一致。
-fn install_capture_failure_notices(cx: &mut App) {
-    let mut failures = Desktop::global(cx)
-        .client
-        .submissions
-        .capture_failure
-        .subscribe();
-    cx.spawn(async move |cx| {
-        let mut pending = failures.borrow_and_update().clone();
-        loop {
-            if pending.take().is_some() {
-                cx.update(|cx| {
-                    crate::windows::main::reveal(cx);
-                    let Some(main) = WindowRegistry::handle(cx, &WindowKey::Main) else {
-                        return;
-                    };
-                    let message = Desktop::global(cx)
-                        .translator
-                        .read(cx)
-                        .text("localServiceActionFailed")
-                        .to_owned();
-                    if let Err(error) = main.update(cx, |_, window, cx| {
-                        window.push_notification(toast::error(message), cx);
-                    }) {
-                        log::error!("could not display capture failure: {error:#}");
-                    }
-                });
-            }
-            if failures.changed().await.is_err() {
-                log::debug!("capture failure notification channel closed");
-                break;
-            }
-            pending = failures.borrow_and_update().clone();
+/// Show only failures the agent did not report, or results we could not confirm.
+pub(crate) fn show_capture_failure(failure: CaptureSubmissionFailure, cx: &mut App) {
+    let target = match failure {
+        CaptureSubmissionFailure::Single | CaptureSubmissionFailure::SingleUnknown => None,
+        _ => WindowRegistry::handle(cx, &WindowKey::NewDownload),
+    }
+    .or_else(|| WindowRegistry::handle(cx, &WindowKey::Main))
+    .or_else(|| {
+        crate::windows::main::open(cx);
+        WindowRegistry::handle(cx, &WindowKey::Main)
+    });
+    if let Some(target) = target {
+        let message = capture_failure_message(failure, Desktop::global(cx).translator.read(cx));
+        post_capture_failure_toast(target, message, cx);
+    }
+}
+
+fn capture_failure_message(failure: CaptureSubmissionFailure, translator: &Translator) -> String {
+    let not_added =
+        |count: usize| translator.text_with("quietBatchNotAdded", &[("count", &count.to_string())]);
+    match failure {
+        CaptureSubmissionFailure::Single => translator.text("localServiceActionFailed").to_owned(),
+        CaptureSubmissionFailure::BatchNotAdded(count) => not_added(count),
+        CaptureSubmissionFailure::SingleUnknown
+        | CaptureSubmissionFailure::BatchUnknown { not_added: 0 } => {
+            translator.text("captureBatchResultUnknown").to_owned()
         }
-    })
-    .detach();
+        CaptureSubmissionFailure::Routed {
+            notice,
+            not_added: count,
+            unknown,
+        } => {
+            let mut message = translator.text(notice).to_owned();
+            if count != 0 {
+                message.push('\n');
+                message.push_str(&not_added(count));
+            }
+            if unknown {
+                message.push('\n');
+                message.push_str(translator.text("captureBatchResultUnknown"));
+            }
+            message
+        }
+        CaptureSubmissionFailure::BatchUnknown { not_added: count } => {
+            let unknown = translator.text("captureBatchResultUnknown");
+            format!("{}\n{unknown}", not_added(count))
+        }
+    }
+}
+
+pub(super) fn post_capture_failure_toast(
+    target: gpui::AnyWindowHandle,
+    message: String,
+    cx: &mut App,
+) {
+    if let Err(error) = target.update(cx, |_, window, cx| {
+        let mut toast = toast::error(message);
+        if !window.is_visible() {
+            // Foreground requests can be denied by the window manager; don't expire
+            // the only feedback before the user can see it.
+            toast = toast.autohide(false);
+        }
+        super::bring_to_front(window, cx);
+        window.push_notification(toast, cx);
+    }) {
+        log::error!("could not display capture failure: {error:#}");
+    }
 }
 
 /// 订阅会话：待确认捕获出现 → 追加进新建下载表单（必要时打开）；启动时回放快照。
 pub fn install_captures(cx: &mut App) {
-    install_capture_failure_notices(cx);
     cx.set_global(CaptureDispatch::default());
     let mut interruptions = Desktop::global(cx)
         .client
@@ -125,73 +255,92 @@ pub fn install_captures(cx: &mut App) {
         .subscribe();
     cx.spawn(async move |cx| {
         loop {
+            let interruption = interruptions.borrow_and_update().clone();
+            if let Some(interruption) = interruption {
+                cx.update(|cx| {
+                    crate::windows::main::reveal(cx);
+                    let Some(main) = WindowRegistry::handle(cx, &WindowKey::Main) else {
+                        return;
+                    };
+                    let translator = Desktop::global(cx).translator.read(cx);
+                    let message = translator.text("downloadImportInterrupted");
+                    let notification = if let Some(url) = interruption.url {
+                        let copy_label = translator.text("copyUrl").to_owned();
+                        toast::error(format!("{message}\n{url}")).action(move |_, _, _| {
+                            let url = url.clone();
+                            gpui_component::button::Button::new("copy-interrupted-download")
+                                .label(copy_label.clone())
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        url.clone(),
+                                    ));
+                                })
+                        })
+                    } else {
+                        toast::error(message.to_owned())
+                    };
+                    if let Err(error) = main.update(cx, |_, window, cx| {
+                        window.push_notification(notification, cx);
+                    }) {
+                        log::error!("could not display download import interruption: {error:#}");
+                    }
+                });
+            }
             if interruptions.changed().await.is_err() {
                 log::debug!("download import notification channel closed");
                 break;
             }
-            let Some(source) = interruptions.borrow_and_update().clone() else {
-                continue;
-            };
-            cx.update(|cx| {
-                crate::windows::main::reveal(cx);
-                let Some(main) = WindowRegistry::handle(cx, &WindowKey::Main) else {
-                    return;
-                };
-                let translator = Desktop::global(cx).translator.read(cx);
-                let message = format!("{}\n{source}", translator.text("downloadImportInterrupted"));
-                let copy_label = translator.text("copyUrl").to_owned();
-                let notification = toast::error(message).action(move |_, _, _| {
-                    let source = source.clone();
-                    gpui_component::button::Button::new("copy-interrupted-download")
-                        .label(copy_label.clone())
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.clone()));
-                        })
-                });
-                if let Err(error) = main.update(cx, |_, window, cx| {
-                    window.push_notification(notification, cx);
-                }) {
-                    log::error!("could not display download import interruption: {error:#}");
-                }
-            });
         }
     })
     .detach();
     let session = Desktop::global(cx).session.clone();
     let initial = session
         .read(cx)
-        .agent_snapshot()
-        .map(|body| body.pending_captures.clone());
-    if let Some(pending) = initial {
+        .current_agent_snapshot()
+        .map(|body| (body.linked_devices.clone(), body.pending_captures.clone()));
+    if let Some((linked, pending)) = initial {
+        cache_devices(cx, &linked);
         sync_captures(cx, &pending);
+        sync_targets(cx);
     }
+    cx.subscribe(&session, |_, receipts: &PendingCaptureReoffers, cx| {
+        cx.global_mut::<CaptureDispatch>()
+            .reoffer_pending(&receipts.0);
+    })
+    .detach();
     cx.subscribe(&session, |_, signal, cx| match signal {
         SessionSignal::Snapshot(snapshot) => {
             if let Some(body) = agent_body(snapshot) {
                 sync_categories(cx, body);
-                refresh_provisional_context(cx, body);
+                refresh_dialog_context(cx, body);
                 sync_duplicate_hint(cx, None);
                 sync_captures(cx, &body.pending_captures);
+                sync_targets(cx);
             }
         }
         SessionSignal::Event(frame) => match &frame.event {
             // agent 先替换 daemon 快照再发布已连接，此时会话快照已带 daemon 数据。
             ServiceEvent::Agent(AgentEvent::DaemonConnectionChanged(connected)) => {
                 if *connected {
-                    let latest = Desktop::global(cx).session.read(cx).latest().cloned();
-                    if let Some(body) = latest.as_deref().and_then(agent_body) {
-                        refresh_provisional_context(cx, body);
-                    }
+                    refresh_latest_dialog_context(cx);
                 }
                 sync_duplicate_hint(cx, None);
             }
             ServiceEvent::Agent(AgentEvent::PendingCapturesChanged(pending)) => {
                 sync_captures(cx, pending);
             }
+            ServiceEvent::Agent(AgentEvent::LinkedDevicesChanged(_)) => sync_targets(cx),
             ServiceEvent::Agent(AgentEvent::DaemonSnapshotReplaced(_)) => {
+                refresh_latest_dialog_context(cx);
                 sync_duplicate_hint(cx, None);
             }
             ServiceEvent::Agent(AgentEvent::Daemon(event)) => {
+                if matches!(
+                    event,
+                    DaemonEvent::ConfigChanged(_) | DaemonEvent::QueuesChanged(_)
+                ) {
+                    refresh_latest_dialog_context(cx);
+                }
                 sync_duplicate_hint(cx, Some(event));
             }
             _ => {}
@@ -204,6 +353,12 @@ pub fn install_captures(cx: &mut App) {
         }
     })
     .detach();
+}
+
+fn cache_devices(cx: &mut App, linked: &[LinkDeviceInfo]) {
+    let dispatch = cx.global_mut::<CaptureDispatch>();
+    dispatch.agent_current = true;
+    dispatch.linked_devices = linked.to_vec();
 }
 
 /// 把快照里最新的分类列表推给已打开的新建下载表单（快捷添加网址规则以它为写回基准）。
@@ -247,7 +402,7 @@ fn duplicate_scope_from_snapshot(snapshot: &AgentSnapshot) -> Option<(&[TaskDto]
         .get("default_save_dir")
         .map(String::as_str)
         .filter(|path| !path.trim().is_empty())
-        .unwrap_or_default();
+        .unwrap_or(&daemon.runtime_stats.save_dir);
     Some((&daemon.tasks, default_dir))
 }
 
@@ -279,48 +434,70 @@ fn sync_duplicate_hint(cx: &mut App, event: Option<&DaemonEvent>) {
     }
 }
 
-/// 表单按空环境打开后 daemon 已连上：以最新快照补投影保存目录 / 队列 / 线程数 / 代理等
-/// 默认值（只覆盖用户未改动的初值），之后不再跟随。
-fn refresh_provisional_context(cx: &mut App, snapshot: &AgentSnapshot) {
-    if !snapshot.daemon_connected {
+/// 把最新设备名册（在线状态 / 默认目录 / 设备增减）与离线下载可用性推给已打开的新建下载表单。
+pub(crate) fn sync_targets(cx: &mut App) {
+    let Some(dispatch) = cx.try_global::<CaptureDispatch>() else {
         return;
-    }
-    let form = {
-        let dispatch = cx.global::<CaptureDispatch>();
-        if !dispatch.provisional {
-            return;
-        }
-        dispatch.form.as_ref().and_then(WeakEntity::upgrade)
     };
+    let form = dispatch.form.as_ref().and_then(WeakEntity::upgrade);
+    let targets = new_download_targets(&dispatch.linked_devices, dispatch.agent_current);
     let (Some(form), Some(handle)) = (form, WindowRegistry::handle(cx, &WindowKey::NewDownload))
     else {
         return;
     };
-    let context = new_download_context_from_snapshot(snapshot);
-    match handle.update(cx, |_, window, cx| {
-        form.update(cx, |form, cx| form.refresh_context(context, window, cx));
+    if let Err(error) = handle.update(cx, |_, window, cx| {
+        form.update(cx, |form, cx| {
+            form.set_targets(targets, window, cx);
+        });
     }) {
-        Ok(()) => cx.global_mut::<CaptureDispatch>().provisional = false,
+        log::debug!("view or window released before lifecycle update: {error:#}");
+    }
+}
+
+fn refresh_latest_dialog_context(cx: &mut App) {
+    let latest = Desktop::global(cx).session.read(cx).latest().cloned();
+    if let Some(body) = latest.as_deref().and_then(agent_body) {
+        refresh_dialog_context(cx, body);
+    }
+}
+
+/// Fill all defaults once for a provisional form. After connecting, follow
+/// only the queue and User-Agent settings needed to validate link probes.
+fn refresh_dialog_context(cx: &mut App, snapshot: &AgentSnapshot) {
+    if !snapshot.daemon_connected {
+        return;
+    }
+    let dispatch = cx.global::<CaptureDispatch>();
+    let provisional = dispatch.provisional;
+    let form = dispatch.form.as_ref().and_then(WeakEntity::upgrade);
+    let (Some(form), Some(handle)) = (form, WindowRegistry::handle(cx, &WindowKey::NewDownload))
+    else {
+        return;
+    };
+    let context = provisional.then(|| new_download_context_from_snapshot(snapshot));
+    match handle.update(cx, |_, window, cx| {
+        form.update(cx, |form, cx| {
+            if let Some(context) = context {
+                form.refresh_context(context, window, cx);
+            } else {
+                form.refresh_probe_settings(snapshot, window, cx);
+            }
+        });
+    }) {
+        Ok(()) if provisional => cx.global_mut::<CaptureDispatch>().provisional = false,
+        Ok(()) => {}
         Err(error) => log::debug!("view or window released before lifecycle update: {error:#}"),
     }
 }
 
-/// 对齐 agent 的待确认列表：已消失的事务从表单移除（链接行保留为普通链接），新事务追加
-/// 进现有表单并置前；没有表单时以快照投影的环境开一个。
+/// 对齐 agent 的待确认列表：移除已消失的捕获，新事务追加进现有表单并置前；没有表单
+/// 时以快照投影的环境开一个。
 fn sync_captures(cx: &mut App, pending: &[PendingCaptureDto]) {
-    let (form, fresh) = {
+    let (form, fresh, remaining) = {
         let dispatch = cx.global_mut::<CaptureDispatch>();
-        dispatch.handed.retain(|transaction_id| {
-            pending
-                .iter()
-                .any(|capture| &capture.transaction_id == transaction_id)
-        });
-        let fresh = pending
-            .iter()
-            .filter(|capture| dispatch.handed.insert(capture.transaction_id.clone()))
-            .cloned()
-            .collect::<Vec<_>>();
-        (dispatch.form.as_ref().and_then(WeakEntity::upgrade), fresh)
+        let form = dispatch.form.as_ref().and_then(WeakEntity::upgrade);
+        let (fresh, remaining) = dispatch.select_captures(pending, form.is_some());
+        (form, fresh, remaining)
     };
     let mut fresh = Some(fresh);
     if let (Some(form), Some(handle)) = (form, WindowRegistry::handle(cx, &WindowKey::NewDownload))
@@ -329,10 +506,8 @@ fn sync_captures(cx: &mut App, pending: &[PendingCaptureDto]) {
             let fresh = fresh.take().unwrap_or_default();
             let arrived = !fresh.is_empty();
             form.update(cx, |form, cx| {
-                form.retain_captures(pending, window, cx);
-                if arrived {
-                    form.add_captures(fresh, window, cx);
-                }
+                form.reconcile_captures(pending, fresh, window, cx);
+                form.set_capture_groups_remaining(remaining, cx);
             });
             if arrived {
                 crate::windows::bring_to_front(window, cx);
@@ -346,16 +521,16 @@ fn sync_captures(cx: &mut App, pending: &[PendingCaptureDto]) {
     if fresh.is_empty() {
         return;
     }
-    let context = Desktop::global(cx)
-        .session
-        .read(cx)
-        .agent_snapshot()
-        .map(new_download_context_from_snapshot)
-        .unwrap_or_default();
-    open_with(cx, context, fresh);
+    open_with(cx, snapshot_context(cx), fresh, remaining);
 }
 
-fn open_with(cx: &mut App, context: NewDownloadContext, captures: Vec<PendingCaptureDto>) {
+fn open_with(
+    cx: &mut App,
+    context: NewDownloadContext,
+    captures: Vec<PendingCaptureDto>,
+    remaining: usize,
+) {
+    let capture_group = captures.first().map(CaptureGroup::of).unwrap_or_default();
     let initial_urls = context.initial_urls.clone();
     let desktop = Desktop::global(cx);
     let translator = desktop.translator.clone();
@@ -402,16 +577,30 @@ fn open_with(cx: &mut App, context: NewDownloadContext, captures: Vec<PendingCap
                     cx,
                 )
             });
-            if !captures.is_empty() {
-                form.update(cx, |form, cx| form.add_captures(captures, window, cx));
-            }
+            form.update(cx, |form, cx| {
+                form.set_capture_groups_remaining(remaining, cx);
+                if !captures.is_empty() {
+                    form.add_captures(captures, window, cx);
+                }
+            });
             cx.observe_release(&form, move |form, cx| {
                 ignore_captures(form.take_captures(), &port, cx);
+                cx.defer(|cx| {
+                    let pending = Desktop::global(cx)
+                        .session
+                        .read(cx)
+                        .current_agent_snapshot()
+                        .map(|snapshot| snapshot.pending_captures.clone());
+                    if let Some(pending) = pending {
+                        sync_captures(cx, &pending);
+                    }
+                });
             })
             .detach();
             let dispatch = cx.default_global::<CaptureDispatch>();
             dispatch.form = Some(form.downgrade());
             dispatch.provisional = provisional;
+            dispatch.capture_group = capture_group;
             let window_view = cx.new(|cx| {
                 AuxiliaryWindowView::new(translator, keys::NEW_DOWNLOAD, form.into(), cx)
                     .content_paints_panes()
@@ -447,15 +636,34 @@ fn open_with(cx: &mut App, context: NewDownloadContext, captures: Vec<PendingCap
 
 /// 表单关闭时仍未确认的捕获：逐条忽略，界面退出前等它们送达 agent。
 fn ignore_captures(captures: Vec<PendingCaptureDto>, port: &AgentDownloadsPort, cx: &mut App) {
-    for capture in captures {
-        let ignore = port.execute(DownloadsCommand::CaptureResolve(Box::new(
-            CaptureResolveParams {
-                transaction_id: capture.transaction_id,
+    let transactions = captures
+        .into_iter()
+        .map(|capture| capture.transaction_id)
+        .collect();
+    ignore_transactions(transactions, false, port, cx);
+}
+
+/// 忽略一组捕获事务（`accepted: false`），界面退出前等它们送达 agent。`failed` = 没能接管
+/// （扩展按失败回退），否则按用户拒绝记。
+fn ignore_transactions(
+    transactions: Vec<String>,
+    failed: bool,
+    port: &AgentDownloadsPort,
+    cx: &mut App,
+) {
+    for transaction_id in transactions {
+        let ignore = port.execute(DownloadsCommand::CaptureResolve(
+            Box::new(CaptureResolveParams {
+                transaction_id,
                 accepted: false,
+                file_name_explicit: false,
+                failed,
                 disable_category_route: true,
+                route_target: None,
                 request: None,
-            },
-        )));
+            }),
+            None,
+        ));
         let task = cx.spawn(async move |_| match ignore.await {
             Ok(_) => log::trace!("unconfirmed capture dismissed"),
             Err(error) if error.code == fluxdown_protocol::ApplicationErrorCode::NotFound => {
@@ -484,14 +692,13 @@ fn submit(submission: NewDownloadSubmission, port: &Arc<AgentDownloadsPort>, cx:
             .and_then(WeakEntity::upgrade);
     }
     let translator = Desktop::global(cx).translator.clone();
-    let notice = match main {
+    let report = match main {
         Some(downloads) => downloads.update(cx, |downloads, cx| {
             downloads.create_download(submission, cx)
         }),
         None => {
             let starts_immediately = submission.starts_immediately();
             let port = Arc::clone(port);
-            let translator = translator.clone();
             let timer = cx.background_executor().clone();
             cx.spawn(async move |cx| {
                 let report = run_submission(
@@ -510,17 +717,31 @@ fn submit(submission: NewDownloadSubmission, port: &Arc<AgentDownloadsPort>, cx:
                         );
                     });
                 }
-                cx.update(|cx| report.notice(translator.read(cx)))
+                report
             })
         }
     };
     let task = cx.spawn(async move |cx| {
-        let SubmitNotice { ok, message } = notice.await;
-        // 全部新建成功不提示：任务已在列表中，toast 只会遮挡列表顶部（#884）。
-        if ok && message.is_empty() {
-            return;
-        }
+        let report = report.await;
         cx.update(|cx| {
+            let SubmitNotice { ok, message } = report.notice(translator.read(cx));
+            // 全部新建成功不提示：任务已在列表中，toast 只会遮挡列表顶部（#884）。
+            if ok && message.is_empty() {
+                return;
+            }
+            if !report.retryable_captures().is_empty() {
+                cx.global_mut::<CaptureDispatch>()
+                    .retryable
+                    .extend(report.retryable_captures().iter().cloned());
+                let pending = Desktop::global(cx)
+                    .session
+                    .read(cx)
+                    .current_agent_snapshot()
+                    .map(|snapshot| snapshot.pending_captures.clone());
+                if let Some(pending) = pending {
+                    sync_captures(cx, &pending);
+                }
+            }
             let main = match WindowRegistry::handle(cx, &WindowKey::Main) {
                 Some(main) => main,
                 // 成功时静默结束；失败则打开主窗口承载错误提示，否则用户无从得知。
@@ -558,9 +779,100 @@ fn submit(submission: NewDownloadSubmission, port: &Arc<AgentDownloadsPort>, cx:
 
 #[cfg(test)]
 mod presence_tests {
-    use fluxdown_protocol::AgentSnapshot;
+    use fluxdown_protocol::{AgentSnapshot, PendingCaptureDto};
 
-    use super::duplicate_scope_from_snapshot;
+    use super::{
+        CaptureDispatch, CaptureGroup, CaptureSubmissionFailure, capture_failure_message,
+        capture_groups_remaining, duplicate_scope_from_snapshot,
+    };
+
+    #[test]
+    fn receipt_text_distinguishes_not_added_from_an_unknown_outcome() {
+        let catalog = fluxdown_ui_i18n::I18nCatalog::load_embedded().unwrap();
+        let translator = catalog.translator("en");
+        let text = |failure| capture_failure_message(failure, &translator);
+        let unknown = "Could not confirm which downloads were added. Check the download list before sending again.";
+        assert_eq!(
+            text(CaptureSubmissionFailure::BatchNotAdded(2)),
+            "Not added: 2"
+        );
+        assert_eq!(
+            text(CaptureSubmissionFailure::BatchUnknown { not_added: 0 }),
+            unknown
+        );
+        assert_eq!(
+            text(CaptureSubmissionFailure::BatchUnknown { not_added: 2 }),
+            format!("Not added: 2\n{unknown}"),
+        );
+    }
+
+    fn capture(id: &str, save_dir: &str, explicit: bool) -> PendingCaptureDto {
+        serde_json::from_value(serde_json::json!({
+            "transactionId": id,
+            "url": format!("https://example.com/{id}.zip"),
+            "createdAtUnixMs": 0,
+            "saveDir": save_dir,
+            "saveDirExplicit": explicit,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn capture_confirmation_groups_share_only_implicit_or_matching_explicit_directories() {
+        let implicit = capture("video", "/Videos", false);
+        let explicit = capture("manual-archive", "/Archives", true);
+        let rows = [
+            implicit.clone(),
+            capture("archive", "/Archives", false),
+            capture("default", "", false),
+            explicit.clone(),
+            capture("same-explicit", " /Archives ", true),
+            capture("other-explicit", "/Videos", true),
+        ];
+        let implicit_group = CaptureGroup::of(&implicit);
+        let explicit_group = CaptureGroup::of(&explicit);
+        assert!(rows[..3].iter().all(|row| implicit_group.includes(row)));
+        assert!(rows[3..].iter().all(|row| !implicit_group.includes(row)));
+        assert!(!explicit_group.includes(&rows[1]));
+        assert!(explicit_group.includes(&rows[4]));
+        assert!(!explicit_group.includes(&rows[5]));
+
+        assert_eq!(capture_groups_remaining(&rows, &Default::default()), 3);
+        let handed = rows[..3]
+            .iter()
+            .map(|row| row.transaction_id.clone())
+            .collect();
+        assert_eq!(capture_groups_remaining(&rows, &handed), 2);
+    }
+
+    #[test]
+    fn explicit_refusal_reoffers_a_pending_route_once_without_reconnecting() {
+        let mut row = capture("not-sent", "", false);
+        row.suggested_target = Some("cloud:phone".to_owned());
+        let pending = [row];
+        let mut dispatch = CaptureDispatch::default();
+        assert_eq!(dispatch.select_captures(&pending, false).0, pending);
+        dispatch.retryable.push("not-sent".to_owned());
+        assert_eq!(dispatch.select_captures(&pending, false).0, pending);
+        assert!(dispatch.select_captures(&pending, false).0.is_empty());
+    }
+
+    #[test]
+    fn reconnect_reoffers_only_the_still_pending_capture_with_its_original_binding() {
+        let mut retained = capture("retained", "/Videos", false);
+        retained.has_cookies = true;
+        retained.header_names.push("Authorization".to_owned());
+        let consumed = capture("consumed", "/Archives", false);
+        let mut dispatch = CaptureDispatch::default();
+        let prior = [retained.clone(), consumed];
+        assert_eq!(dispatch.select_captures(&prior, false).0, prior);
+        assert!(dispatch.select_captures(&prior, false).0.is_empty());
+
+        dispatch.reoffer_pending(std::slice::from_ref(&retained.transaction_id));
+        let current = [retained];
+        assert_eq!(dispatch.select_captures(&current, false).0, current);
+        assert!(dispatch.select_captures(&current, false).0.is_empty());
+    }
 
     #[test]
     fn duplicate_scope_requires_a_connected_host_and_complete_task_table() {
@@ -581,6 +893,10 @@ mod presence_tests {
             ..AgentSnapshot::default()
         };
         snapshot.daemon.runtime_stats.save_dir = "old runtime sample".to_owned();
+        assert_eq!(
+            duplicate_scope_from_snapshot(&snapshot).map(|(_, dir)| dir),
+            Some("old runtime sample")
+        );
         snapshot.daemon.config.values.insert(
             "default_save_dir".to_owned(),
             r"D:\下载  2026\📦".to_owned(),

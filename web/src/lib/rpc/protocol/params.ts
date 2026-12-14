@@ -1,7 +1,7 @@
 // 各方法的 params / 非 DTO 结果类型（按 wire 名归类）。
 // daemon 端的 id 参数在服务端带别名（`id` / `taskId` / `queueId` / `groupId` 等价），这里统一用语义名。
 
-import type { PowerAction, PowerLowSpeedCondition } from './agent';
+import type { CategoryRouteDto, PowerAction, PowerLowSpeedCondition } from './agent';
 import type { JsonValue } from './common';
 import type { ComponentKind, ComponentStatusDto } from './plugin';
 import type { ServiceHello } from './rpc';
@@ -11,6 +11,24 @@ import type { CreateTaskRequest, DownloadRequest } from './task';
 
 export interface TaskIdParams {
   taskId: string;
+}
+
+export interface DaemonCreateFromTorrentParams {
+  taskId: string;
+}
+
+export interface DaemonPreflightCreateParams {
+  url: string;
+  fileName: string;
+  saveDir: string;
+  nameHint?: string;
+  categoryRoute?: CategoryRouteDto;
+}
+
+export interface DaemonPreflightCreateResult {
+  activeDuplicate: boolean;
+  /** Null or omitted when the daemon cannot check the destination. */
+  fileConflict?: boolean | null;
 }
 
 /** `daemon.task.seedLocal`：把守护进程所在机器上已有的文件 / 目录登记为已完成 BT 任务并做种。 */
@@ -411,6 +429,7 @@ export interface LinkDispatchParams {
   fingerprint: string;
   url: string;
   fileName?: string;
+  nameIsHint?: boolean;
   /** 省略 = 目标设备默认目录。 */
   saveDir?: string;
 }
@@ -433,28 +452,41 @@ export interface CaptureSubmitParams {
 }
 
 /**
- * `agent.capture.submit` 结果三选一：
- * `{ taskIds }` 直接建成（批量中途失败则整个调用报错，已建成的任务仍保留）、
- * `{ transactionIds }` 已排入确认队列、`{ ignored: true }` 关联被关闭而忽略。
+ * `agent.capture.submit` 返回本机任务、待确认事务或已忽略的关联。
+ * 免打扰批次可能同时产生本机任务、远端投递、失败及待确认事务。
  */
 export type CaptureSubmitResult =
   | { taskIds: (string | null)[] }
   | { transactionIds: string[] }
+  | {
+      /** 与输入顺序一致，`null` 表示该条未返回确认事务 ID。 */
+      transactionIds: (string | null)[];
+      /** 与输入顺序一致，`null` 表示该条未返回本机任务 ID。 */
+      taskIds: (string | null)[];
+      dispatchedCount: number;
+      failedCount: number;
+      uncertainCount: number;
+      pendingCount: number;
+    }
   | { ignored: true };
 
 export interface CaptureResolveParams {
   transactionId: string;
   accepted: boolean;
+  /** 用户明确指定的文件名，即使与捕获预填值相同。 */
+  fileNameExplicit?: boolean;
   /** 不确认时 `true` = 没能接管（记 `failed`，扩展按失败回退），缺省 = 用户拒绝。 */
   failed?: boolean;
   /** 显式指定时，即使目录等于捕获表单的预填分类目录也禁止分类路由。 */
   disableCategoryRoute?: boolean;
+  /** 确认下发到指定设备。 */
+  routeTarget?: string;
   /** 确认时表单产出的建任务参数；省略 = 按捕获原请求建任务。 */
   request?: CreateTaskRequest | null;
 }
 
-/** 拒绝时 `{ accepted: false }`；接受时为 `daemon.task.create` 的 `{ taskId }`。 */
-export type CaptureResolveResult = { accepted: false } | { taskId: string };
+/** 拒绝时返回 `{ accepted: false }`，本机创建返回 `{ taskId }`，远端确认返回投递回执。 */
+export type CaptureResolveResult = { accepted: false } | { taskId: string } | { accepted: true; deliveryStatus?: 'uncertain' };
 
 // ── agent.update ──
 

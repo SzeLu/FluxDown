@@ -300,20 +300,107 @@ pub struct DaemonCreateTaskParams {
     pub torrent_blob_id: Option<String>,
     #[serde(default)]
     pub unattended: bool,
+    /// Explicit Re-download: transfer the bytes instead of adopting an existing artifact.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fresh_download: bool,
     /// 调用方已知的文件大小（字节，`>0` 才生效；缺省 / 非正数 = 未知）。
     /// 浏览器扩展对一次性 URL 已拿到 Content-Length 时透传，引擎据此创建任务。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint_file_size: Option<i64>,
+    /// 浏览器已识别 HLS 播放列表，签名 URL 可以没有 .m3u8 后缀。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hls_hint: bool,
     /// 参照文件名：调用方已知的原始文件名（浏览器捕获时浏览器定下的名字）。仅当
     /// `request.fileName` 是缺扩展名的显式名（用户改名）时，引擎借它的扩展名补全，
     /// 主名不变；缺省 / 空串 = 无参照。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_hint: Option<String>,
+    /// The request name came from browser detection, not an explicit form edit.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub name_is_hint: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_source: Option<BrowserSource>,
     /// 分类目录路由：调用方未替用户选定保存目录时（外部捕获）携带，引擎据此按初始名与
     /// 下载完成时的最终文件名把产物放进命中分类的目录；`request.saveDir` 为路由未命中时
     /// 的基准目录（空 = daemon 默认）。缺省 = 保存目录即最终目录。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_route: Option<crate::agent::CategoryRouteDto>,
+}
+
+/// Create an interactive BT task from a completed `.torrent` artifact on this host.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DaemonCreateFromTorrentParams {
+    pub task_id: String,
+}
+
+/// Outcome of `daemon.task.restartFile` with `recreateIfPresent` enabled.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(try_from = "RestartFileReply")]
+pub enum TaskRestartFileOutcome {
+    RestartedInPlace,
+    Recreate,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RestartFileReply {
+    Recreate(bool),
+    Legacy { ok: bool },
+}
+
+impl TryFrom<RestartFileReply> for TaskRestartFileOutcome {
+    type Error = &'static str;
+
+    fn try_from(reply: RestartFileReply) -> Result<Self, Self::Error> {
+        match reply {
+            RestartFileReply::Recreate(true) => Ok(Self::Recreate),
+            RestartFileReply::Recreate(false) | RestartFileReply::Legacy { ok: true } => {
+                Ok(Self::RestartedInPlace)
+            }
+            RestartFileReply::Legacy { ok: false } => Err("restart not acknowledged"),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn restart_file_receipts_only_allow_recreation_on_true() {
+    use TaskRestartFileOutcome::{Recreate, RestartedInPlace};
+
+    for (wire, outcome) in [
+        ("true", Recreate),
+        ("false", RestartedInPlace),
+        (r#"{"ok":true}"#, RestartedInPlace),
+    ] {
+        assert_eq!(
+            serde_json::from_str::<TaskRestartFileOutcome>(wire).unwrap(),
+            outcome
+        );
+    }
+    assert!(serde_json::from_str::<TaskRestartFileOutcome>(r#"{"ok":false}"#).is_err());
+}
+
+/// Draft-only checks for an ordinary single-link download on the target host.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCreatePreflightParams {
+    pub url: String,
+    pub file_name: String,
+    pub save_dir: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name_hint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_route: Option<crate::agent::CategoryRouteDto>,
+}
+
+/// Advisory only: the create/write paths still make their own conflict decisions.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCreatePreflightResult {
+    pub active_duplicate: bool,
+    /// `None` means the path was not known or could not be checked.
+    pub file_conflict: Option<bool>,
 }
 
 /// `daemon.task.seedLocal` 参数：把 daemon 主机磁盘上已有的文件 / 文件夹登记为已完成并开始做种。
@@ -373,6 +460,9 @@ pub struct DaemonTaskHashParams {
     pub task_id: String,
     /// 摘要算法：[`crate::HASH_ALGORITHMS`] 之一（也接受 `sha-256` 等带连字符写法）。
     pub algorithm: String,
+    /// 核对时提供算法对应的十六进制摘要；省略则仅计算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_hex: Option<String>,
 }
 
 /// `daemon.task.hash` 结果。
@@ -382,6 +472,27 @@ pub struct DaemonTaskHashParams {
 pub struct TaskHashResult {
     /// 记入任务的哈希，格式同 [`TaskDto::file_hash`]。
     pub file_hash: String,
+    /// 仅在提供期望摘要时返回；不匹配不是 RPC 错误。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matches: Option<bool>,
+}
+
+/// `POST /api/v1/tasks/{id}/verify` 及 MCP `download_verify` 的摘要参数。
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyTaskHashRequest {
+    pub algorithm: String,
+    pub expected_hex: String,
+}
+
+/// 下载产物的实际摘要及与期望值比较的结果。
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyTaskHashResponse {
+    pub file_hash: String,
+    pub matches: bool,
 }
 
 /// `daemon.task.seedLocal` 结果。`duplicate = true` 表示同一个种子（info hash）已被另一任务
@@ -1672,9 +1783,18 @@ pub struct CreateTaskItem {
     /// 空 = 从 URL / Content-Disposition 推断；允许 `子目录/文件名`。
     #[serde(default)]
     pub file_name: String,
+    /// See [`DaemonCreateTaskParams::name_hint`]; used only to complete the given name's extension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_hint: Option<String>,
+    /// See [`DaemonCreateTaskParams::name_is_hint`]; detected names may be replaced by the resolver.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub name_is_hint: bool,
     /// Checksum spec，格式 `algo=hexhash`（空 = 跳过校验）。
     #[serde(default)]
     pub checksum: String,
+    /// 浏览器识别出的 HLS 媒体意图，语义同 [`DaemonCreateTaskParams::hls_hint`]，仅作用于本条。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hls_hint: bool,
 }
 
 /// `daemon.task.createMany` 结果：`results` 与请求 `items` 逐条同序对应。
@@ -1851,6 +1971,29 @@ pub enum RequestBody {
     },
 }
 
+/// Browser-observed navigation, independent from the transmitted HTTP Referer.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", default)]
+pub struct BrowserSource {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_url: Option<String>,
+}
+
+/// Browser-supplied provenance, not headers captured from the original request.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CaptureRoutingHints {
+    /// The scalar `referrer` came from the page URL, not a captured Referer header.
+    pub page_referrer: bool,
+    /// The sender added the `User-Agent` header after finding no captured or configured UA.
+    pub fallback_user_agent: bool,
+    /// Some original request context could not be determined (e.g. cookie lookup failed).
+    pub context_unknown: bool,
+}
+
 /// 外部下载请求载荷（浏览器扩展 / 油猴脚本 / aria2 兼容层）。
 ///
 /// 由宿主的「外部下载」通道消费：缓存请求事务 → 弹出快速下载确认框 →
@@ -1865,6 +2008,15 @@ pub struct DownloadRequest {
     pub url: String,
     #[serde(default)]
     pub filename: String,
+    /// Optional names observed by the browser. Never substitutes for `filename`.
+    #[serde(rename = "nameHints", default, skip_serializing_if = "Option::is_none")]
+    pub name_hints: Option<CaptureNameHints>,
+    #[serde(
+        rename = "browserSource",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub browser_source: Option<BrowserSource>,
     /// 保存目录（aria2 `dir` 选项 / 接管请求 `saveDir` 字段）。
     /// 空 = 由宿主按分类匹配 / 默认目录决定。
     #[serde(rename = "saveDir")]
@@ -1888,6 +2040,9 @@ pub struct DownloadRequest {
     #[serde(rename = "mimeType")]
     #[serde(default)]
     pub mime_type: Option<String>,
+    /// 调用方选择下载 HLS 媒体。缺省按 URL 自动分派，mimeType 本身不改变下载意图。
+    #[serde(rename = "hlsHint", default, skip_serializing_if = "is_false")]
+    pub hls_hint: bool,
     /// 浏览器原始请求方法（"GET" / "POST" / ...）。
     /// 缺省 = "GET"。POST/PUT/PATCH 类请求由 `body` 携带请求体。
     #[serde(default)]
@@ -1901,6 +2056,37 @@ pub struct DownloadRequest {
     /// 空/缺省 = 普通单 URL 下载。
     #[serde(rename = "audioUrl", default)]
     pub audio_url: Option<String>,
+    /// Internal browser capture metadata; older senders omit it and retain all request context.
+    #[serde(
+        rename = "routingHints",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(ignore))]
+    pub routing_hints: Option<CaptureRoutingHints>,
+}
+
+impl DownloadRequest {
+    /// Whether the URL field can be split or joined without losing a request-specific operation.
+    #[must_use]
+    pub fn allows_url_split(&self) -> bool {
+        self.method
+            .as_deref()
+            .is_none_or(|method| method.eq_ignore_ascii_case("GET"))
+            && self.body.is_none()
+            && self.audio_url.as_deref().is_none_or(str::is_empty)
+    }
+}
+
+/// Display-only naming candidates for the download confirmation form.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureNameHints {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_text: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1925,6 +2111,9 @@ pub struct TaskDto {
     pub total_bytes: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error_message: String,
+    /// Distinguishes failures of successive attempts at the same delivery URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_failure_revision: Option<i64>,
     /// Unix 秒级时间戳（字符串）。
     pub created_at: String,
     /// 单任务代理 URL（空 = 使用全局代理）。
@@ -1942,6 +2131,12 @@ pub struct TaskDto {
     /// 文件跟踪：completed 任务的目标文件是否已丢失（被删除/移动）。默认 false。
     #[serde(default, skip_serializing_if = "is_false")]
     pub file_missing: bool,
+    /// The completed primary artifact is a directory; never inferred from its name.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_directory: bool,
+    /// Completed by associating this record with a verified existing file.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub duplicate_download: bool,
     /// 任务结束时间，Unix 秒级时间戳（空 = 尚未完成）。
     /// 记录下载真正完成（status→3）的时刻，不含插件 hook 后处理耗时。
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -2172,7 +2367,7 @@ pub struct QueueDto {
 ///
 /// # Examples
 ///
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTaskRequest {
@@ -2694,6 +2889,55 @@ pub struct ChangeTaskUrlParams {
     pub audio_url: Option<String>,
 }
 
+/// Change Link could not verify the replacement without risking existing bytes.
+pub const UNVERIFIED_SOURCE_ERROR: &str = "download address changed; the existing partial file was kept because the new source could not be verified";
+
+/// One authoritatively issued download address and its origin-bound headers.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineDeliverySource {
+    pub url: String,
+    #[serde(default)]
+    pub headers: std::collections::HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<OfflineDeliveryDomain>,
+}
+
+/// Present for issuances whose domain ID (or lack thereof) is known.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct OfflineDeliveryDomain {
+    pub id: Option<String>,
+}
+
+/// Renewal scope and failed delivery metadata for one failed attempt.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineRenewalTarget {
+    pub audio_only: bool,
+    /// Independent of `audio_only`; absent on daemons that predate track attribution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_audio: Option<bool>,
+    pub failure_revision: i64,
+    pub error_message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<OfflineDeliveryDomain>,
+}
+
+/// Internal `daemon.task.renewOffline` parameters; never forwarded by the agent gateway.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenewOfflineTaskParams {
+    pub task_id: String,
+    /// Optional on decode for older senders; renewal requires a verified failure revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_failure_revision: Option<i64>,
+    /// Omitted only when renewing the outstanding audio of a direct pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary: Option<OfflineDeliverySource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<OfflineDeliverySource>,
+}
+
 /// `daemon.task.setSegments` 参数：修改未完成任务的线程（分段）数，已下进度保留。
 ///
 /// `segments <= 0` = 自动；上限 [`crate::MAX_TASK_SEGMENTS`]。下载中任务由引擎
@@ -3071,6 +3315,9 @@ pub struct CreateGroupRequest {
     /// Classification routing, omitted for callers using an explicit save directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_route: Option<crate::agent::CategoryRouteDto>,
+    /// Browser-observed navigation shared by all selected members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_source: Option<BrowserSource>,
     /// 组成员清单（不可为空，见本类型文档）。
     #[serde(default)]
     pub items: Vec<GroupItemRequest>,
@@ -3392,6 +3639,9 @@ pub struct LinkTaskRequest {
     pub save_dir: String,
     #[serde(default)]
     pub file_name: String,
+    /// Advisory name used only when `file_name` is empty. Older peers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name_hint: Option<String>,
 }
 
 /// 数据面链路 HMAC 鉴权凭据（从 `X-FluxLink-*` 请求头提取，非 wire body）。
@@ -3612,6 +3862,9 @@ pub struct LinkDeviceTaskRequest {
     pub save_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_name: Option<String>,
+    /// Omitted or false means an explicitly provided `file_name`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub name_is_hint: bool,
 }
 
 /// 通用 `{"ok":true}` 应答（发现开关 / 解除配对）。与 [`ResultMessage`] 的

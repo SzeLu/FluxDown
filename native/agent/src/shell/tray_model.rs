@@ -8,11 +8,36 @@ use fluxdown_protocol::{AgentSnapshot, PowerAction, PowerStatusDto};
 use fluxdown_ui_i18n::{I18nCatalog, Translator};
 use serde_json::Value;
 
-use super::{TrayIconSource, TrayModel, TrayPort};
+use super::{
+    TrayIconSource, TrayModel, TrayPort,
+    quiet_batches::{QuietBatch, QuietBatches},
+};
 use crate::app_icon::IconStore;
 use crate::event_hub::AgentEventHub;
 
 const DEFAULT_TOOLTIP: &str = "FluxDown";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Downloads {
+    active: u32,
+    waiting: u64,
+    down: u64,
+    up: u64,
+    free: Option<u64>,
+    iec: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Transfers {
+    pub down: String,
+    pub up: String,
+    pub free: String,
+    pub connected: bool,
+    #[cfg(target_os = "macos")]
+    pub down_label: String,
+    #[cfg(target_os = "macos")]
+    pub up_label: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Inputs {
@@ -21,10 +46,13 @@ struct Inputs {
     power: PowerStatusDto,
     game_mode_active: bool,
     icon: AppIconChoice,
+    downloads: Option<Downloads>,
+    quiet_batch: Option<QuietBatch>,
 }
 
 impl Inputs {
-    fn read(snapshot: &AgentSnapshot) -> Self {
+    fn read(snapshot: &AgentSnapshot, quiet_batch: Option<QuietBatch>) -> Self {
+        let stats = &snapshot.daemon.runtime_stats;
         Self {
             visible: snapshot.shell.tray_available && snapshot.shell.resident,
             locale: snapshot
@@ -37,6 +65,20 @@ impl Inputs {
             power: snapshot.power,
             game_mode_active: snapshot.game_mode.active,
             icon: crate::app_icon::choice_of(&snapshot.preferences),
+            downloads: snapshot.daemon_connected.then(|| Downloads {
+                active: stats.active_tasks,
+                waiting: u64::from(stats.pending_tasks) + u64::from(stats.retry_pending_tasks),
+                down: stats.total_download_bps.max(0) as u64,
+                up: stats.total_upload_bps.max(0) as u64,
+                free: stats.disk_free_bytes,
+                iec: snapshot
+                    .preferences
+                    .values
+                    .get("appearance.file_size_units")
+                    .and_then(Value::as_str)
+                    == Some("iec"),
+            }),
+            quiet_batch,
         }
     }
 }
@@ -74,7 +116,7 @@ impl TrayPresenter {
         }
     }
 
-    pub(super) fn update(&mut self, events: &AgentEventHub) {
+    pub(super) fn update(&mut self, events: &AgentEventHub, quiet_batches: Option<&QuietBatches>) {
         let Self {
             port,
             translator,
@@ -87,7 +129,8 @@ impl TrayPresenter {
         let (Some(port), Some(translator)) = (port.as_ref(), translator.as_mut()) else {
             return;
         };
-        let inputs = events.inspect(Inputs::read);
+        let quiet_batch = quiet_batches.and_then(QuietBatches::latest);
+        let inputs = events.inspect(|snapshot| Inputs::read(snapshot, quiet_batch));
         #[cfg(windows)]
         let download_dot = events.tray_download_dot();
         let unchanged = last.as_ref() == Some(&inputs);
@@ -96,11 +139,13 @@ impl TrayPresenter {
         if unchanged {
             return;
         }
-        let locale = inputs
-            .locale
-            .clone()
-            .unwrap_or_else(fluxdown_ui_i18n::system_locale);
-        translator.set_locale(&locale);
+        if last.as_ref().is_none_or(|old| old.locale != inputs.locale) {
+            if let Some(locale) = &inputs.locale {
+                translator.set_locale(locale);
+            } else if last.is_some() {
+                translator.set_locale(&fluxdown_ui_i18n::system_locale());
+            }
+        }
         let mut model = build(translator, &inputs, COUNTDOWN_IN_MENU);
         model.icon = cached_icon(icon, icons, &inputs.icon);
         #[cfg(windows)]
@@ -143,6 +188,45 @@ fn cached_icon(
 /// 倒计时改挂在取消完成动作的菜单项上。
 const COUNTDOWN_IN_MENU: bool = cfg!(target_os = "macos");
 
+// 与桌面状态栏一样按 1024 换算。极大值继续换算到 EB，避免挤掉单位。
+fn quantity(bytes: u64, iec: bool, suffix: &str) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B{suffix}");
+    }
+    let mut value = bytes as f64;
+    let mut prefix = "K";
+    for unit in ["K", "M", "G", "T", "P", "E"] {
+        if value < 1024.0 {
+            break;
+        }
+        value /= 1024.0;
+        prefix = unit;
+    }
+    let unit = if iec { "iB" } else { "B" };
+    format!("{value:.1} {prefix}{unit}{suffix}")
+}
+
+impl Transfers {
+    fn read(translator: &Translator, downloads: Option<Downloads>) -> Self {
+        let iec = downloads.is_some_and(|stats| stats.iec);
+        let rate =
+            |bytes: Option<u64>| bytes.map_or_else(|| "—".to_owned(), |n| quantity(n, iec, "/s"));
+        let free = downloads
+            .and_then(|stats| stats.free)
+            .map_or_else(|| "—".to_owned(), |n| quantity(n, iec, ""));
+        Self {
+            down: rate(downloads.map(|stats| stats.down)),
+            up: rate(downloads.map(|stats| stats.up)),
+            free: format!("{}  {free}", translator.text("chromeWidgetDiskFree")),
+            connected: downloads.is_some(),
+            #[cfg(target_os = "macos")]
+            down_label: translator.text("chromeWidgetDownloadSpeed").to_owned(),
+            #[cfg(target_os = "macos")]
+            up_label: translator.text("chromeWidgetUploadSpeed").to_owned(),
+        }
+    }
+}
+
 fn build(translator: &Translator, inputs: &Inputs, countdown_in_menu: bool) -> TrayModel {
     let (countdown_key, cancel_key) = match inputs.power.action {
         PowerAction::Shutdown => ("shutdownCountdown", "trayCancelShutdown"),
@@ -161,9 +245,32 @@ fn build(translator: &Translator, inputs: &Inputs, countdown_in_menu: bool) -> T
             _ => label.to_owned(),
         }
     });
+    let downloads_status = inputs.downloads.map_or_else(
+        || translator.text("trayDownloadsUnavailable").to_owned(),
+        |Downloads {
+             active, waiting, ..
+         }| {
+            translator.text_with(
+                "trayDownloadsStatus",
+                &[
+                    ("active", &active.to_string()),
+                    ("waiting", &waiting.to_string()),
+                ],
+            )
+        },
+    );
+    let receipt = inputs.quiet_batch.map(|batch| {
+        let summary =
+            batch.label(|key, count| translator.text_with(key, &[("count", &count.to_string())]));
+        translator.text_with("quietBatchLatest", &[("summary", &summary)])
+    });
     TrayModel {
         visible: inputs.visible,
         show_window: translator.text("trayShowWindow").to_owned(),
+        downloads_status,
+        transfers: Transfers::read(translator, inputs.downloads),
+        receipt,
+        new_download: translator.text("newDownload").to_owned(),
         settings: translator.text("settings").to_owned(),
         pause_all: translator.text("pauseAll").to_owned(),
         resume_all: translator.text("resumeAll").to_owned(),
@@ -208,6 +315,8 @@ mod tests {
             },
             game_mode_active: false,
             icon: AppIconChoice::Default,
+            downloads: None,
+            quiet_batch: None,
         };
         let model = build(&translator("zh"), &inputs, false);
         assert!(model.tooltip.contains("01:05"), "{}", model.tooltip);
@@ -250,11 +359,21 @@ mod tests {
                 },
                 game_mode_active: false,
                 icon: AppIconChoice::Default,
+                downloads: Some(Downloads::default()),
+                quiet_batch: None,
             };
             for locale in ["en", "zh"] {
                 let model = build(&translator(locale), &inputs, false);
                 for (label, key) in [
                     (model.show_window.as_str(), "trayShowWindow"),
+                    (model.new_download.as_str(), "newDownload"),
+                    #[cfg(target_os = "macos")]
+                    (
+                        model.transfers.down_label.as_str(),
+                        "chromeWidgetDownloadSpeed",
+                    ),
+                    #[cfg(target_os = "macos")]
+                    (model.transfers.up_label.as_str(), "chromeWidgetUploadSpeed"),
                     (model.pause_all.as_str(), "pauseAll"),
                     (model.resume_all.as_str(), "resumeAll"),
                     (model.game_mode.as_str(), "gameMode"),
@@ -270,6 +389,98 @@ mod tests {
                 assert!(!model.tooltip.contains(countdown_key), "{locale}");
             }
         }
+    }
+
+    #[test]
+    fn tray_summary_separates_active_work_from_disconnected_state() {
+        let mut snapshot = AgentSnapshot::default();
+        snapshot.daemon.runtime_stats.active_tasks = 2;
+        snapshot.daemon.runtime_stats.pending_tasks = 3;
+        snapshot.daemon.runtime_stats.retry_pending_tasks = 4;
+        let english = translator("en");
+        let disconnected = build(&english, &Inputs::read(&snapshot, None), true);
+        assert_eq!(disconnected.downloads_status, "Download status unavailable");
+
+        snapshot.daemon_connected = true;
+        let connected = build(&english, &Inputs::read(&snapshot, None), true);
+        assert_eq!(connected.downloads_status, "Active: 2 · Waiting: 7");
+    }
+
+    #[test]
+    fn tray_rates_change_without_a_task_count_change_and_clear_on_disconnect() {
+        let mut snapshot = AgentSnapshot {
+            daemon_connected: true,
+            ..AgentSnapshot::default()
+        };
+        let english = translator("en");
+        let idle = Inputs::read(&snapshot, None);
+        let initial = build(&english, &idle, true);
+        assert_eq!(initial.transfers.down, "0 B/s");
+        assert_eq!(initial.transfers.free, "Free space  —");
+
+        let stats = &mut snapshot.daemon.runtime_stats;
+        stats.total_download_bps = 12 * 1024 * 1024;
+        stats.total_upload_bps = 1536;
+        stats.disk_free_bytes = Some(5 << 30);
+        let live = Inputs::read(&snapshot, None);
+        assert_ne!(idle, live);
+        let model = build(&english, &live, true);
+        assert_eq!(model.transfers.down, "12.0 MB/s");
+        assert_eq!(model.transfers.up, "1.5 KB/s");
+        assert_eq!(model.transfers.free, "Free space  5.0 GB");
+
+        snapshot.daemon_connected = false;
+        let offline = build(&english, &Inputs::read(&snapshot, None), true);
+        assert!(!offline.transfers.connected);
+        assert_eq!(offline.transfers.down, "—");
+        assert_eq!(offline.transfers.up, "—");
+        assert_eq!(offline.transfers.free, "Free space  —");
+    }
+
+    #[test]
+    fn tray_handles_large_counts_iec_units_and_negative_rates() {
+        let mut snapshot = AgentSnapshot {
+            daemon_connected: true,
+            ..AgentSnapshot::default()
+        };
+        snapshot
+            .preferences
+            .values
+            .insert("appearance.file_size_units".into(), Value::from("iec"));
+        let stats = &mut snapshot.daemon.runtime_stats;
+        stats.active_tasks = 12345;
+        stats.pending_tasks = u32::MAX;
+        stats.retry_pending_tasks = 1;
+        stats.total_download_bps = i64::MAX;
+        stats.total_upload_bps = -1;
+        stats.disk_free_bytes = Some(0);
+        let model = build(&translator("zh"), &Inputs::read(&snapshot, None), true);
+        assert_eq!(model.downloads_status, "活动：12345 · 等待：4294967296");
+        assert_eq!(model.transfers.down, "8.0 EiB/s");
+        assert_eq!(model.transfers.up, "0 B/s");
+        assert_eq!(model.transfers.free, "剩余空间  0 B");
+        assert_eq!(quantity(1023, true, "/s"), "1023 B/s");
+        assert_eq!(quantity(1024, true, "/s"), "1.0 KiB/s");
+    }
+
+    #[tokio::test]
+    async fn tray_summary_retains_a_mixed_receipt_when_notifications_are_off() {
+        let receipts = QuietBatches::default();
+        receipts.record(1, 1);
+        receipts.record(2, 1);
+        let mixed = tokio::time::timeout(std::time::Duration::from_secs(3), receipts.next())
+            .await
+            .expect("receipt should settle after the quiet window");
+        assert_eq!(mixed.for_notification(false, false), None);
+        let model = build(
+            &translator("en"),
+            &Inputs::read(&AgentSnapshot::default(), receipts.latest()),
+            true,
+        );
+        assert_eq!(
+            model.receipt.as_deref(),
+            Some("Last silent intake: Added: 2 · Not added: 1")
+        );
     }
 
     #[test]

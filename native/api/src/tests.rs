@@ -26,13 +26,15 @@ use crate::aria2;
 use crate::routes;
 use crate::server::{self, ApiRuntimeSwitches, ApiServerConfig};
 use crate::service::{
-    ApiError, ApiHost, LiveSpeed, TaskEvent, TaskEventKind, UNKNOWN_ENDPOINT_MESSAGE,
+    ApiError, ApiHost, CaptureReceipt, LiveSpeed, TaskEvent, TaskEventKind,
+    UNKNOWN_ENDPOINT_MESSAGE,
 };
 use fluxdown_protocol::daemon::{
     BtGuardEntriesAddParams, BtGuardEntriesListDto, BtGuardEntriesListParams, BtGuardEntryDto,
     BtGuardEventDto, BtGuardEventsListDto, BtGuardEventsListParams, BtGuardStateDto,
     CreateGroupRequest, CreateTaskRequest, DownloadRequest, GroupDto, QueueDto,
-    ResolvePreviewRequest, ResolvePreviewResponse, TaskDto,
+    ResolvePreviewRequest, ResolvePreviewResponse, TaskDto, VerifyTaskHashRequest,
+    VerifyTaskHashResponse,
 };
 
 mod bt_guard;
@@ -46,6 +48,8 @@ struct MockHostInner {
     tasks: Vec<TaskDto>,
     queues: Vec<QueueDto>,
     submitted: Vec<DownloadRequest>,
+    submit_error: Option<ApiError>,
+    external_receipt: Option<Value>,
     created: Vec<CreateTaskRequest>,
     next_task_id: String,
     deleted: Vec<(String, bool)>,
@@ -57,6 +61,8 @@ struct MockHostInner {
     changed_url: Vec<(String, String)>,
     /// 一次性：下一次 `change_task_url` 返回该错误（模拟引擎错误码透传）。
     change_url_error: Option<ApiError>,
+    task_hash_result: Option<Result<VerifyTaskHashResponse, ApiError>>,
+    task_hash_checks: Vec<(String, VerifyTaskHashRequest)>,
     pause_all_calls: u32,
     continue_all_calls: u32,
     config: HashMap<String, String>,
@@ -326,6 +332,19 @@ impl ApiHost for MockHost {
         Ok(())
     }
 
+    async fn verify_task_hash(
+        &self,
+        task_id: &str,
+        req: VerifyTaskHashRequest,
+    ) -> Result<VerifyTaskHashResponse, ApiError> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.task_hash_checks.push((task_id.to_owned(), req));
+        inner
+            .task_hash_result
+            .take()
+            .unwrap_or(Err(ApiError::NotFound))
+    }
+
     async fn pause_all(&self) -> Result<(), ApiError> {
         self.inner.lock().unwrap().pause_all_calls += 1;
         Ok(())
@@ -400,9 +419,37 @@ impl ApiHost for MockHost {
         })
     }
 
-    async fn submit_external(&self, req: DownloadRequest) -> Result<(), ApiError> {
-        self.inner.lock().unwrap().submitted.push(req);
-        Ok(())
+    async fn submit_external(&self, requests: Vec<DownloadRequest>) -> Result<Value, ApiError> {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(error) = inner.submit_error.take() {
+            return Err(error);
+        }
+        let first = inner.submitted.len() + 1;
+        inner.submitted.extend(requests);
+        if let Some(receipt) = inner.external_receipt.take() {
+            return Ok(receipt);
+        }
+        let ids: Vec<_> = (first..=inner.submitted.len())
+            .map(|n| format!("capture-{n}"))
+            .collect();
+        Ok(json!({ "transactionIds": ids }))
+    }
+
+    async fn capture_statuses(
+        &self,
+        ids: &[String],
+    ) -> Result<serde_json::Map<String, Value>, ApiError> {
+        let count = self.inner.lock().unwrap().submitted.len();
+        Ok(ids
+            .iter()
+            .map(|id| {
+                let known = id
+                    .strip_prefix("capture-")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .is_some_and(|n| (1..=count).contains(&n));
+                (id.clone(), json!(if known { "pending" } else { "unknown" }))
+            })
+            .collect())
     }
 
     async fn get_config(&self) -> Result<HashMap<String, String>, ApiError> {
@@ -505,12 +552,15 @@ fn sample_task(id: &str, status: i32) -> TaskDto {
         downloaded_bytes: 10,
         total_bytes: 100,
         error_message: String::new(),
+        offline_failure_revision: None,
         created_at: "1700000000".to_string(),
         proxy_url: String::new(),
         queue_id: String::new(),
         checksum: String::new(),
         ignore_tls_errors: false,
         file_missing: false,
+        is_directory: false,
+        duplicate_download: false,
         completed_at: String::new(),
         file_hash: String::new(),
         referrer: String::new(),
@@ -753,6 +803,7 @@ async fn download_without_client_header_returns_403() {
         ))
         .await;
     assert_eq!(resp.status, 403);
+    assert_eq!(resp.json()["code"], "capture_rejected");
     assert!(server.host.submitted().is_empty());
 }
 
@@ -777,6 +828,7 @@ async fn download_with_client_header_submits_without_token() {
         ))
         .await;
     assert_eq!(resp.status, 200);
+    assert_eq!(resp.json()["data"]["transactionIds"], json!(["capture-1"]));
     let submitted = server.host.submitted();
     assert_eq!(submitted.len(), 1);
     assert_eq!(submitted[0].url, "https://example.com/f.zip");
@@ -800,12 +852,131 @@ async fn download_wrong_token_returns_401() {
         ))
         .await;
     assert_eq!(resp.status, 401);
+    assert_eq!(resp.json()["code"], "capture_rejected");
     assert!(server.host.submitted().is_empty());
 }
 
 #[tokio::test]
-async fn download_batch_joins_urls_and_submits() {
+async fn only_pre_admission_errors_authorize_replay() {
     let server = TestServer::start(MockHost::new(), |_| {}).await;
+    for (path, body) in [
+        (routes::DOWNLOAD, r#"{"url":" "}"#),
+        (routes::DOWNLOAD_BATCH, r#"{"items":[]}"#),
+    ] {
+        let headers = &[("X-FluxDown-Client", "extension")];
+        let invalid = server.send(&request("POST", path, headers, body)).await;
+        assert_eq!(invalid.status, 400);
+        assert_eq!(invalid.json()["code"], "capture_rejected");
+    }
+    assert!(server.host.submitted().is_empty());
+    for (error, expected_code) in [
+        (ApiError::BadRequest("host error".into()), Value::Null),
+        (
+            ApiError::CaptureRejected("invalid batch context".into()),
+            json!("capture_rejected"),
+        ),
+    ] {
+        server.host.inner.lock().unwrap().submit_error = Some(error);
+        let resp = server
+            .send(&request(
+                "POST",
+                routes::DOWNLOAD_BATCH,
+                &[("X-FluxDown-Client", "extension")],
+                r#"{"items":[{"url":"https://example.com/file"}]}"#,
+            ))
+            .await;
+        assert_eq!(resp.status, 400);
+        assert_eq!(resp.json()["code"], expected_code);
+    }
+}
+
+#[tokio::test]
+async fn takeover_503_only_marks_explicit_admission_refusals() {
+    let server = TestServer::start(MockHost::new(), |_| {}).await;
+    for (path, body) in [
+        (
+            routes::DOWNLOAD,
+            json!({"url": "https://example.com/file.zip"}),
+        ),
+        (
+            routes::DOWNLOAD_BATCH,
+            json!({"items": [{"url": "https://example.com/file.zip"}]}),
+        ),
+    ] {
+        for (error, expected_code) in [
+            (ApiError::CaptureQueueFull, json!("queue_full")),
+            (ApiError::CaptureNotAdmitted, json!("capture_not_admitted")),
+            (ApiError::Unavailable, Value::Null),
+        ] {
+            server.host.inner.lock().unwrap().submit_error = Some(error);
+            let resp = server
+                .send(&request(
+                    "POST",
+                    path,
+                    &[("X-FluxDown-Client", "extension")],
+                    &body.to_string(),
+                ))
+                .await;
+            assert_eq!(resp.status, 503);
+            assert_eq!(resp.json()["code"], expected_code);
+        }
+    }
+    assert!(server.host.submitted().is_empty());
+}
+
+#[tokio::test]
+async fn silent_batch_failure_returns_partial_receipt_without_authorizing_replay() {
+    let server = TestServer::start(MockHost::new(), |_| {}).await;
+    server.host.inner.lock().unwrap().submit_error = Some(ApiError::CaptureFailed {
+        message: "a creation reply was lost".to_owned(),
+        receipt: Box::new(CaptureReceipt {
+            task_ids: vec![Some("created".to_owned()), None, None],
+            accepted: 1,
+            created_count: 1,
+            unknown: 1,
+            unattempted: 1,
+            uncertain_count: 1,
+            outcome_unknown: true,
+            unsafe_to_replay: true,
+            ..Default::default()
+        }),
+    });
+    let resp = server
+        .send(&request(
+            "POST",
+            routes::DOWNLOAD_BATCH,
+            &[("X-FluxDown-Client", "extension")],
+            r#"{"items":[{"url":"https://a/first"},{"url":"https://a/second"},{"url":"https://a/third"}]}"#,
+        ))
+        .await;
+    assert_eq!(resp.status, 503);
+    let reply = resp.json();
+    assert!(reply.get("code").is_none());
+    assert_eq!(reply["success"], false);
+    assert_eq!(reply["message"], "a creation reply was lost");
+    assert_eq!(reply["data"]["taskIds"], json!(["created", null, null]));
+    assert_eq!(reply["data"]["accepted"], 1);
+    assert_eq!(reply["data"]["createdCount"], 1);
+    assert_eq!(reply["data"]["creationUnknown"], 0);
+    assert_eq!(reply["data"]["unknown"], 1);
+    assert_eq!(reply["data"]["unattempted"], 1);
+    assert_eq!(reply["data"]["uncertainCount"], 1);
+    assert_eq!(reply["data"]["outcomeUnknown"], true);
+    assert_eq!(reply["data"]["unsafeToReplay"], true);
+}
+
+#[tokio::test]
+async fn download_batch_joins_urls_and_acknowledges_terminal_failures_without_replay() {
+    let host = MockHost::new();
+    host.inner.lock().unwrap().external_receipt = Some(json!({
+        "transactionIds": [null, "capture-2"],
+        "taskIds": [null, null],
+        "dispatchedCount": 0,
+        "failedCount": 1,
+        "uncertainCount": 0,
+        "pendingCount": 1,
+    }));
+    let server = TestServer::start(host, |_| {}).await;
     let body = json!({
         "urls": ["https://a/1.zip", "https://b/2.zip"],
         "referrer": "https://p/",
@@ -820,10 +991,140 @@ async fn download_batch_joins_urls_and_submits() {
         ))
         .await;
     assert_eq!(resp.status, 200);
+    assert_eq!(
+        resp.json(),
+        json!({
+            "success": true,
+            "message": "download accepted",
+            "data": {
+                "transactionIds": [null, "capture-2"],
+                "taskIds": [null, null],
+                "dispatchedCount": 0,
+                "failedCount": 1,
+                "uncertainCount": 0,
+                "pendingCount": 1,
+            },
+        })
+    );
     let submitted = server.host.submitted();
     assert_eq!(submitted.len(), 1);
     assert_eq!(submitted[0].url, "https://a/1.zip\nhttps://b/2.zip");
     assert_eq!(submitted[0].referrer, "https://p/");
+}
+
+#[tokio::test]
+async fn download_batch_preserves_each_items_context_and_admission_order() {
+    let server = TestServer::start(MockHost::new(), |_| {}).await;
+    let items = json!([
+        {
+            "url": "https://a/1.zip",
+            "filename": "one.zip",
+            "nameHints": { "pageTitle": "First report" },
+            "browserSource": { "pageUrl": "https://a/read", "firstUrl": "https://a/start" },
+            "saveDir": "/first",
+            "referrer": "https://a/",
+            "cookies": "one=first",
+            "headers": { "Authorization": "test-header" },
+            "method": "POST",
+            "body": { "kind": "urlencoded", "raw": "report=one" },
+            "mimeType": "application/zip",
+            "fileSize": 42,
+        },
+        {
+            "url": "https://b/video",
+            "filename": "video.mp4",
+            "saveDir": "/second",
+            "referrer": "https://b/",
+            "cookies": "two=second",
+            "headers": { "User-Agent": "test-browser" },
+            "audioUrl": "https://b/audio",
+        },
+    ]);
+    let mut payload = items.clone();
+    payload[0]["url"] = json!(" \r\nhttps://a/1.zip\t\n ");
+    payload[1]["routingHints"] = json!({ "contextUnknown": true });
+    let resp = server
+        .send(&request(
+            "POST",
+            routes::DOWNLOAD_BATCH,
+            &[("X-FluxDown-Client", "extension")],
+            &json!({ "items": payload }).to_string(),
+        ))
+        .await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(
+        resp.json()["data"]["transactionIds"],
+        json!(["capture-1", "capture-2"])
+    );
+    let submitted = server.host.submitted();
+    assert_eq!(submitted.len(), 2);
+    for (submitted, expected) in submitted.iter().zip(items.as_array().unwrap()) {
+        let submitted = serde_json::to_value(submitted).unwrap();
+        for (key, value) in expected.as_object().unwrap() {
+            assert_eq!(&submitted[key.as_str()], value, "field {key}");
+        }
+    }
+    assert!(submitted[0].routing_hints.is_none());
+    let hints = submitted[1]
+        .routing_hints
+        .expect("second item's routing hints");
+    assert!(hints.context_unknown);
+    assert!(!hints.page_referrer);
+    assert!(!hints.fallback_user_agent);
+    assert!(submitted[1].body.is_none());
+    assert!(submitted[1].method.is_none());
+}
+
+#[tokio::test]
+async fn capture_status_uses_takeover_auth_and_reports_unknown_ids() {
+    let server = TestServer::start(MockHost::new(), |c| c.token.set("status-key")).await;
+    let auth = [
+        ("X-FluxDown-Client", "extension"),
+        ("X-FluxDown-Token", "status-key"),
+    ];
+    let admission = server
+        .send(&request(
+            "POST",
+            routes::DOWNLOAD,
+            &auth,
+            r#"{"url":"https://a/file"}"#,
+        ))
+        .await;
+    let id = admission.json()["data"]["transactionIds"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body = json!({ "transactionIds": [id, "missing"] }).to_string();
+
+    for (headers, expected) in [
+        (&auth[1..], 403),
+        (&auth[..1], 401),
+        (
+            &[auth[0], auth[1], ("Origin", "https://unrelated.invalid")][..],
+            403,
+        ),
+    ] {
+        let denied = server
+            .send(&request("POST", routes::DOWNLOAD_STATUS, headers, &body))
+            .await;
+        assert_eq!(denied.status, expected);
+    }
+    let status = server
+        .send(&request("POST", routes::DOWNLOAD_STATUS, &auth, &body))
+        .await;
+    assert_eq!(status.status, 200);
+    assert_eq!(
+        status.json()["data"]["statuses"],
+        json!({ (id): "pending", "missing": "unknown" })
+    );
+
+    for count in [0, 257] {
+        let body = json!({ "transactionIds": vec!["missing"; count] }).to_string();
+        let invalid = server
+            .send(&request("POST", routes::DOWNLOAD_STATUS, &auth, &body))
+            .await;
+        assert_eq!(invalid.status, 400);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1689,6 +1990,105 @@ async fn rename_task_without_token_returns_401_and_bad_payload_returns_400() {
 }
 
 #[tokio::test]
+async fn verify_task_hash_returns_actual_digest_for_both_match_and_mismatch() {
+    let server = TestServer::start(MockHost::new(), |c| {
+        c.token.set("T");
+        c.management_enabled = true;
+    })
+    .await;
+    let file_hash = "md5=d41d8cd98f00b204e9800998ecf8427e";
+    let path = routes::task_verify_path("t1");
+    let mut checks = Vec::new();
+    for (expected, matches) in [
+        (" D41D8CD98F00B204E9800998ECF8427E ", true),
+        ("00000000000000000000000000000000", false),
+    ] {
+        server.host.inner.lock().unwrap().task_hash_result = Some(Ok(VerifyTaskHashResponse {
+            file_hash: file_hash.to_owned(),
+            matches,
+        }));
+        let resp = server
+            .send(&request(
+                "POST",
+                &path,
+                &[("Authorization", "Bearer T")],
+                &json!({ "algorithm": "MD5", "expectedHex": expected }).to_string(),
+            ))
+            .await;
+        assert_eq!(resp.status, 200);
+        assert_eq!(
+            resp.json(),
+            json!({ "fileHash": file_hash, "matches": matches })
+        );
+        checks.push((
+            "t1".to_owned(),
+            VerifyTaskHashRequest {
+                algorithm: "MD5".to_owned(),
+                expected_hex: expected.to_owned(),
+            },
+        ));
+    }
+    assert_eq!(server.host.inner.lock().unwrap().task_hash_checks, checks);
+}
+
+#[tokio::test]
+async fn verify_task_hash_uses_management_admission_and_reports_operation_errors() {
+    let path = routes::task_verify_path("t1");
+    let body = r#"{"algorithm":"md5","expectedHex":"d41d8cd98f00b204e9800998ecf8427e"}"#;
+    let token = [("X-FluxDown-Token", "T")];
+    let disabled = TestServer::start(MockHost::new(), |c| c.token.set("T")).await;
+    let resp = disabled.send(&request("POST", &path, &token, body)).await;
+    assert_eq!(resp.status, 404);
+
+    let server = TestServer::start(MockHost::new(), |c| {
+        c.token.set("T");
+        c.management_enabled = true;
+    })
+    .await;
+    let unauthorized = server.send(&request("POST", &path, &[], body)).await;
+    assert_eq!(unauthorized.status, 401);
+    for incomplete in [r#"{"algorithm":"md5"}"#, r#"{"expectedHex":""}"#] {
+        let resp = server
+            .send(&request("POST", &path, &token, incomplete))
+            .await;
+        assert_eq!(resp.status, 400);
+    }
+    assert!(
+        server
+            .host
+            .inner
+            .lock()
+            .unwrap()
+            .task_hash_checks
+            .is_empty()
+    );
+
+    let bad_hash = "invalid expected hash";
+    let no_file = "the task has no eligible file";
+    let busy = "a hash is already being computed for this task";
+    let changed = "the task changed while its file was being hashed";
+    let missing_result = "daemon returned no hash verification result";
+    for (error, status, message) in [
+        (ApiError::BadRequest(bad_hash.to_owned()), 400, bad_hash),
+        (ApiError::BadRequest(no_file.to_owned()), 400, no_file),
+        (ApiError::NotFound, 404, "not found"),
+        (ApiError::Conflict(busy.to_owned()), 409, busy),
+        (ApiError::Conflict(changed.to_owned()), 409, changed),
+        (
+            ApiError::Internal(missing_result.to_owned()),
+            500,
+            missing_result,
+        ),
+        (ApiError::Unavailable, 503, "app shutting down"),
+    ] {
+        server.host.inner.lock().unwrap().task_hash_result = Some(Err(error));
+        let resp = server.send(&request("POST", &path, &token, body)).await;
+        assert_eq!(resp.status, status);
+        assert_eq!(resp.json()["message"], message);
+    }
+}
+
+#[tokio::test]
 async fn change_task_url_forwards_camel_case_body_to_host() {
     let server = TestServer::start(MockHost::new(), |c| {
         c.token.set("T");
@@ -1988,6 +2388,7 @@ async fn takeover_disabled_returns_404_but_ping_still_ok() {
         ))
         .await;
     assert_eq!(download_resp.status, 404);
+    assert_eq!(download_resp.json()["code"], "capture_rejected");
     let ping_resp = server.send(&request("GET", routes::PING, &[], "")).await;
     assert_eq!(ping_resp.status, 200);
 }
@@ -2266,6 +2667,16 @@ async fn require_token_rejects_takeover_and_jsonrpc_until_a_token_exists() {
         .await;
     assert_eq!(takeover.status, 403);
     assert_eq!(takeover.json()["message"], server::SETUP_REQUIRED_MESSAGE);
+    let status = server
+        .send(&request(
+            "POST",
+            routes::DOWNLOAD_STATUS,
+            &[("X-FluxDown-Client", "extension")],
+            r#"{"transactionIds":["capture-1"]}"#,
+        ))
+        .await;
+    assert_eq!(status.status, 403);
+    assert_eq!(status.json()["message"], server::SETUP_REQUIRED_MESSAGE);
     assert!(
         server.ws_connect_err().await.is_err(),
         "WS upgrade must be refused before the access key is set"

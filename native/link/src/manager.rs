@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
+use serde::Deserialize as _;
 use tokio::sync::mpsc;
 
 use super::address::PeerAddress;
@@ -56,6 +57,32 @@ pub const LINK_INFO_PATH: &str = "/api/v1/link/info";
 pub const LINK_TASKS_PATH: &str = "/api/v1/link/tasks";
 /// 数据面：通知对端解除配对的路径（与 `fluxdown_api::routes::API_LINK_UNPAIR` 一致）。
 pub const LINK_UNPAIR_PATH: &str = "/api/v1/link/unpair";
+
+/// Authenticated evidence that the receiver did not create a task.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkTaskRefusal {
+    InvalidPayload,
+    InvalidUrl,
+    InvalidFileName,
+    InvalidSaveDir,
+    DaemonNotSent,
+    DaemonValidation,
+}
+
+impl LinkTaskRefusal {
+    fn into_error(self) -> LinkError {
+        let message = match self {
+            Self::InvalidPayload => "invalid link task payload",
+            Self::InvalidUrl => "invalid url",
+            Self::InvalidFileName => "invalid fileName",
+            Self::InvalidSaveDir => "invalid saveDir",
+            Self::DaemonValidation => "receiving daemon rejected the task parameters",
+            Self::DaemonNotSent => return LinkError::DispatchNotDelivered,
+        };
+        LinkError::BadPayload(message.into())
+    }
+}
 
 /// 解除配对时通知在线对端的总时限（含拨号）。对端不可达 / 太慢不阻断本地删除。
 const UNPAIR_NOTIFY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -331,7 +358,7 @@ impl LinkManager {
         events: mpsc::Sender<LinkEngineEvent>,
     ) -> LinkResult<Arc<Self>> {
         let identity = Self::load_or_create_identity(storage.as_ref()).await?;
-        let client = wire::http_client();
+        let client = wire::http_client()?;
         let responder = PairingResponder::new(identity.clone(), clean_self_info(self_info));
         let transport = DirectTransport::new(client.clone());
         let mgr = Arc::new(Self {
@@ -1228,6 +1255,7 @@ impl LinkManager {
                 LINK_UNPAIR_PATH,
                 br#"{"v":2}"#,
                 UNPAIR_NOTIFY_TIMEOUT,
+                None,
             )
             .await
             .map(|_| ())
@@ -1378,27 +1406,55 @@ impl LinkManager {
     /// 把一个下载任务下发给已配对设备（一次性投递）。走传输栈解析可达 base_url，请求体先 AEAD
     /// 加密再对**密文**做 MAC（encrypt-then-MAC），POST 对端 `/api/v1/link/tasks`；响应必须经
     /// 链路密钥解封成功才算成功。返回新任务 ID。对端数据面协议过旧 →
-    /// [`LinkError::PeerOutdated`]（不发请求）；对端已解除配对 / 本机记录已被对端撤销 →
-    /// [`LinkError::NotPaired`] / [`LinkError::Unauthorized`]。
+    /// [`LinkError::PeerOutdated`]（不发请求）。未能确认投递且可能已经建任务 →
+    /// [`LinkError::DispatchDeliveryUncertain`]，不能重试。
     pub async fn dispatch(
         &self,
         fingerprint: &str,
         url: &str,
         save_dir: Option<&str>,
         file_name: Option<&str>,
+        name_is_hint: bool,
+    ) -> LinkResult<String> {
+        self.dispatch_with_delivery(fingerprint, url, save_dir, file_name, name_is_hint, None)
+            .await
+    }
+
+    /// Track whether the task POST may have been written, including when the caller
+    /// cancels the future. The preceding peer lookup and probes do not send the task.
+    pub async fn dispatch_with_delivery(
+        &self,
+        fingerprint: &str,
+        url: &str,
+        save_dir: Option<&str>,
+        file_name: Option<&str>,
+        name_is_hint: bool,
+        mut may_have_sent: Option<&mut bool>,
     ) -> LinkResult<String> {
         let record = self.active_record(fingerprint).await?;
         let conn = self.transport.connect(&record).await?;
-        // 明文序列化**一次**，加密**一次**——同一份密文字节既用于 MAC 也
-        // 用于发送，保证签名覆盖的字节与对端收到并校验的字节完全一致
-        // （Option 空值序列化为 ""，非 null，否则响应方 `LinkTaskRequest`
-        // (非 Option String) 反序列化会 400）。
-        let body_json = serde_json::json!({
-            "url": url,
-            "saveDir": save_dir.unwrap_or_default(),
-            "fileName": file_name.unwrap_or_default(),
-        });
-        let plaintext = serde_json::to_vec(&body_json).unwrap_or_default();
+        // MAC 与发送共用同一份序列化后的密文；旧版接收端仍按空串处理未指定的名字和目录。
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct TaskPayload<'a> {
+            url: &'a str,
+            save_dir: &'a str,
+            file_name: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            file_name_hint: Option<&'a str>,
+        }
+        let plaintext = serde_json::to_vec(&TaskPayload {
+            url,
+            save_dir: save_dir.unwrap_or_default(),
+            // Older peers ignore fileNameHint and infer a name from an empty fileName.
+            file_name: if name_is_hint {
+                ""
+            } else {
+                file_name.unwrap_or_default()
+            },
+            file_name_hint: if name_is_hint { file_name } else { None },
+        })
+        .unwrap_or_default();
         let reply = self
             .post_sealed(
                 &record,
@@ -1406,15 +1462,34 @@ impl LinkManager {
                 LINK_TASKS_PATH,
                 &plaintext,
                 Duration::from_secs(15),
+                may_have_sent.as_deref_mut(),
             )
             .await?;
-        let json: serde_json::Value = serde_json::from_slice(&reply)
-            .map_err(|_| LinkError::Io("malformed dispatch reply".into()))?;
+        let json: serde_json::Value = serde_json::from_slice(&reply).map_err(|_| {
+            dispatch_delivery_uncertain(LinkError::Io("malformed dispatch reply".into()))
+        })?;
+        if let Some(refusal) = json.get("validationError") {
+            if json.get("taskId").is_none()
+                && let Ok(refusal) = LinkTaskRefusal::deserialize(refusal)
+            {
+                if let Some(sent) = may_have_sent {
+                    *sent = false;
+                }
+                return Err(refusal.into_error());
+            }
+            return Err(dispatch_delivery_uncertain(LinkError::Io(
+                "invalid dispatch refusal receipt".into(),
+            )));
+        }
         let task_id = json
             .get("taskId")
             .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| LinkError::Io("missing taskId in dispatch response".into()))?
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| {
+                dispatch_delivery_uncertain(LinkError::Io(
+                    "missing taskId in dispatch response".into(),
+                ))
+            })?
             .to_string();
         // 到这里响应已经过链路密钥解封校验：对端确实持有配对密钥，才有资格把该地址写进名册。
         self.promote_hinted(fingerprint, &conn.base_url).await;
@@ -1435,10 +1510,18 @@ impl LinkManager {
         path: &str,
         plaintext: &[u8],
         timeout: Duration,
+        mut may_have_sent: Option<&mut bool>,
     ) -> LinkResult<Vec<u8>> {
         if conn.link_protocol < LINK_PROTOCOL_VERSION {
             return Err(LinkError::PeerOutdated);
         }
+        let uncertain = |error| {
+            if path == LINK_TASKS_PATH {
+                dispatch_delivery_uncertain(error)
+            } else {
+                error
+            }
+        };
         let ts = now_unix();
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let me = self.identity.fingerprint();
@@ -1452,7 +1535,7 @@ impl LinkManager {
         let aead_key = derive_link_aead_key(&record.link_secret);
         let sealed = seal_link_body(&aead_key, &request_aad(&exchange), plaintext);
         let tag = link_auth_tag(&record.link_secret, &exchange, ts, &sealed);
-        let resp = self
+        let request = self
             .client
             .post(format!("{}{path}", conn.base_url))
             .header(HEADER_DEVICE, me)
@@ -1463,22 +1546,41 @@ impl LinkManager {
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
             .body(sealed)
             .timeout(timeout)
-            .send()
-            .await
+            .build()
             .map_err(|e| send_failure(&e))?;
+        if let Some(sent) = may_have_sent.as_deref_mut() {
+            *sent = true;
+        }
+        let resp = self.client.execute(request).await.map_err(|error| {
+            let failure = send_failure(&error);
+            if error.is_connect() || error.is_builder() {
+                if let Some(sent) = may_have_sent {
+                    *sent = false;
+                }
+                failure
+            } else {
+                uncertain(failure)
+            }
+        })?;
         if !resp.status().is_success() {
-            return Err(classify_failure(resp).await);
+            // An intermediary can generate an unsealed HTTP error even after the POST
+            // reached its destination. Use it for diagnosis, not proof of non-delivery.
+            return Err(uncertain(classify_failure(resp).await));
         }
         let enc_ok = resp
             .headers()
             .get(HEADER_ENC)
             .and_then(|value| value.to_str().ok())
             == Some(LINK_ENC_V2);
-        let body = resp.bytes().await.map_err(|e| send_failure(&e))?;
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|error| uncertain(send_failure(&error)))?;
         if !enc_ok {
-            return Err(LinkError::Unauthorized);
+            return Err(uncertain(LinkError::Unauthorized));
         }
-        open_link_body(&aead_key, &response_aad(&exchange), &body).ok_or(LinkError::Unauthorized)
+        open_link_body(&aead_key, &response_aad(&exchange), &body)
+            .ok_or_else(|| uncertain(LinkError::Unauthorized))
     }
 
     /// 组装本机经信息交换自报的 [`PeerInfo`]：名称 / 平台 / 版本 / 云设备 ID 取自本机自报信息，
@@ -1535,6 +1637,7 @@ impl LinkManager {
                 LINK_INFO_PATH,
                 &encode_peer_info(&mine),
                 Duration::from_secs(8),
+                None,
             )
             .await?;
         let info = decode_peer_info(&reply)
@@ -1810,6 +1913,16 @@ impl std::fmt::Debug for LinkRequest {
 }
 
 impl LinkRequest {
+    /// Seal a pre-create refusal without exposing it to alteration by an HTTP intermediary.
+    #[must_use]
+    pub fn seal_task_refusal(&self, refusal: LinkTaskRefusal) -> Vec<u8> {
+        self.seal_response(
+            serde_json::json!({ "validationError": refusal })
+                .to_string()
+                .as_bytes(),
+        )
+    }
+
     /// 封装响应体：用链路 AEAD 密钥 + 响应 AAD（绑定方向、方法、路径、双方指纹与**本次请求的
     /// nonce**）加密。HTTP 层必须同时回 `X-FluxLink-Enc: v2`。
     #[must_use]
@@ -1946,6 +2059,11 @@ pub struct WireReveal {
 #[derive(Debug, Clone)]
 pub struct WireRevealResponse {
     pub responder_sig: String,
+}
+
+/// Preserve the underlying diagnostic without presenting it as a safe rejection.
+fn dispatch_delivery_uncertain(error: LinkError) -> LinkError {
+    LinkError::DispatchDeliveryUncertain(Box::new(error))
 }
 
 /// 发出 confirm 请求并读回成功响应的 JSON 对象；非 2xx 按 [`crate::wire`] 的规则分类。

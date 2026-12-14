@@ -22,15 +22,16 @@ use std::{
 use fluxdown_protocol::{
     ApplicationErrorCode, CaptureResolveParams, CategoryRouteDto, CreateTaskItem,
     CreateTaskOutcome, CreateTaskRequest, DaemonCreateTasksParams, DaemonCreateTasksResult,
-    RpcErrorData,
+    ErrorReason, LinkDispatchParams, RpcErrorData,
 };
 use fluxdown_ui_i18n::Translator;
 
 use crate::{
     controller::{
-        DownloadsCommand, DownloadsResult, LAST_CATEGORY_MODE_PREF, LAST_SAVE_DIR_PREF, PortFuture,
+        DownloadsCommand, DownloadsResult, LAST_CATEGORY_MODE_PREF, LAST_DOWNLOAD_TARGET_PREF,
+        LAST_SAVE_DIR_PREF, PortFuture,
     },
-    model::batch_summary::BatchSummary,
+    model::{batch_summary::BatchSummary, devices::DispatchTarget},
     strings::{NewDownloadStrings, error_text},
 };
 
@@ -47,7 +48,53 @@ const CANCEL_GRACE: Duration = Duration::from_secs(3);
 #[derive(Clone, Debug)]
 pub struct CapturedTask {
     pub transaction_id: String,
+    /// The user picked a name in the single-download form, even if it matches the browser name.
+    pub file_name_explicit: bool,
     pub request: CreateTaskRequest,
+    /// The form's current prediction differs from the agent's intake prediction.
+    pub disable_intake_category_route: bool,
+}
+
+/// A capture confirmation may be dismissed on cancellation only before the
+/// transport crosses this boundary. Cancellation and transport claim it exactly once.
+#[derive(Clone, Debug, Default)]
+pub struct CaptureSendBoundary(Arc<AtomicBool>);
+
+impl CaptureSendBoundary {
+    #[must_use]
+    pub fn try_claim(&self) -> bool {
+        !self.0.swap(true, Ordering::Relaxed)
+    }
+}
+
+/// 下发到其他设备的一条链接。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteItem {
+    pub url: String,
+    /// 空 / `None` = 由目标设备按 URL 推断。
+    pub file_name: Option<String>,
+    /// The name is a browser prefill, not an explicit override.
+    pub name_is_hint: bool,
+    pub capture_route: Option<(String, String)>,
+}
+
+/// 下发到其他设备的提交内容：目标只接收链接 / 文件名 / 保存目录，Cookie、请求头、代理、
+/// 分段、队列等只对本机有意义的选项不随下发。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteSubmission {
+    /// 必须是云设备或已配对设备（`Local` 走本机提交）。
+    pub target: DispatchTarget,
+    /// The form's selected device (not the transport route); absent for rule-inferred targets.
+    pub remember_target: Option<DispatchTarget>,
+    /// 提示文案用的目标显示名。
+    pub device_label: String,
+    /// 云设备当前离线（下发被云端排队，上线后才执行）。
+    pub target_offline: bool,
+    pub items: Vec<RemoteItem>,
+    /// 目标设备上的保存目录；`None` = 目标设备默认目录。
+    pub save_dir: Option<String>,
+    /// 已随本次下发处理的外部捕获事务：链接经下发送达，agent 里对应的待确认捕获据此忽略清除。
+    pub captures: Vec<String>,
 }
 
 /// 表单里与种子文件相关的提交选项（种子文件本身不带这些）。空串 = 由 agent 用默认值。
@@ -91,6 +138,8 @@ pub enum NewDownloadSubmission {
         options: TorrentFileOptions,
         last_category_mode: String,
     },
+    /// 逐条下发到局域网已配对设备。
+    Remote(RemoteSubmission),
 }
 
 /// 整批共享选项 + 待提交条目。
@@ -122,6 +171,16 @@ struct SubmissionPlan {
     commands: Vec<DownloadsCommand>,
     best_effort: Vec<DownloadsCommand>,
     last_category_mode: Option<String>,
+    remote: Option<RemoteInfo>,
+}
+
+/// 下发结果的展示信息。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RemoteInfo {
+    device: String,
+    offline: bool,
+    /// 经局域网直连下发（一次性投递，进度要在目标设备上看）。
+    direct: bool,
 }
 
 impl NewDownloadSubmission {
@@ -141,6 +200,7 @@ impl NewDownloadSubmission {
             }
             Self::Group { request, .. } => !request.start_paused,
             Self::TorrentFiles { options, .. } => !options.start_paused,
+            Self::Remote(_) => true,
         }
     }
 
@@ -155,7 +215,16 @@ impl NewDownloadSubmission {
     pub fn task_count(&self) -> usize {
         match self {
             Self::Tasks { items, .. } => items.len(),
-            Self::Group { .. } | Self::TorrentFiles { .. } => 0,
+            Self::Group { .. } | Self::TorrentFiles { .. } | Self::Remote(_) => 0,
+        }
+    }
+
+    fn remembered_target(&self) -> Option<String> {
+        match self {
+            Self::Remote(remote) => remote.remember_target.as_ref().map(DispatchTarget::to_pref),
+            Self::Tasks { .. } | Self::Group { .. } | Self::TorrentFiles { .. } => {
+                Some(DispatchTarget::Local.to_pref())
+            }
         }
     }
 
@@ -194,6 +263,12 @@ impl NewDownloadSubmission {
     fn plan(self) -> SubmissionPlan {
         let mut best_effort = Vec::new();
         best_effort.extend(self.remember_save_dir_command());
+        if let Some(target) = self.remembered_target() {
+            best_effort.push(DownloadsCommand::SetLocalPreference {
+                key: LAST_DOWNLOAD_TARGET_PREF,
+                value: serde_json::Value::String(target),
+            });
+        }
         match self {
             Self::Tasks {
                 common,
@@ -205,9 +280,9 @@ impl NewDownloadSubmission {
                 ..
             } => {
                 let mut common = *common;
+                let disable_category_route = category_route.is_none();
                 let category_route =
                     route_for_batch(&mut common, category_route, &offered_save_dir);
-                let disable_category_route = category_route.is_none();
                 SubmissionPlan {
                     batch: (!items.is_empty()).then_some(TaskBatch {
                         common,
@@ -217,16 +292,24 @@ impl NewDownloadSubmission {
                     commands: captures
                         .into_iter()
                         .map(|capture| {
-                            DownloadsCommand::CaptureResolve(Box::new(CaptureResolveParams {
-                                transaction_id: capture.transaction_id,
-                                accepted: true,
-                                disable_category_route,
-                                request: Some(capture.request),
-                            }))
+                            DownloadsCommand::CaptureResolve(
+                                Box::new(CaptureResolveParams {
+                                    transaction_id: capture.transaction_id,
+                                    accepted: true,
+                                    file_name_explicit: capture.file_name_explicit,
+                                    failed: false,
+                                    disable_category_route: disable_category_route
+                                        || capture.disable_intake_category_route,
+                                    route_target: None,
+                                    request: Some(capture.request),
+                                }),
+                                Some(CaptureSendBoundary::default()),
+                            )
                         })
                         .collect(),
                     best_effort,
                     last_category_mode: Some(last_category_mode),
+                    remote: None,
                 }
             }
             Self::Group {
@@ -243,6 +326,7 @@ impl NewDownloadSubmission {
                 }],
                 best_effort,
                 last_category_mode: Some(last_category_mode),
+                remote: None,
             },
             Self::TorrentFiles {
                 paths,
@@ -262,7 +346,73 @@ impl NewDownloadSubmission {
                     .collect(),
                 best_effort,
                 last_category_mode: Some(last_category_mode),
+                remote: None,
             },
+            Self::Remote(remote) => {
+                let RemoteSubmission {
+                    target,
+                    remember_target: _,
+                    device_label,
+                    target_offline,
+                    items,
+                    save_dir,
+                    captures,
+                } = remote;
+                let direct = matches!(target, DispatchTarget::Paired(_));
+                let commands = items
+                    .into_iter()
+                    .filter_map(|item| {
+                        if let Some((transaction_id, route_target)) = item.capture_route {
+                            return Some(DownloadsCommand::CaptureResolve(
+                                Box::new(CaptureResolveParams {
+                                    transaction_id,
+                                    accepted: true,
+                                    file_name_explicit: item.file_name.is_some()
+                                        && !item.name_is_hint,
+                                    failed: false,
+                                    disable_category_route: true,
+                                    route_target: Some(route_target),
+                                    request: Some(CreateTaskRequest {
+                                        url: item.url,
+                                        file_name: item
+                                            .file_name
+                                            .filter(|_| !item.name_is_hint)
+                                            .unwrap_or_default(),
+                                        save_dir: save_dir.clone().unwrap_or_default(),
+                                        ..Default::default()
+                                    }),
+                                }),
+                                Some(CaptureSendBoundary::default()),
+                            ));
+                        }
+                        match &target {
+                            DispatchTarget::Paired(fingerprint) => {
+                                Some(DownloadsCommand::LinkDispatch(LinkDispatchParams {
+                                    fingerprint: fingerprint.clone(),
+                                    url: item.url,
+                                    file_name: item.file_name,
+                                    name_is_hint: item.name_is_hint,
+                                    save_dir: save_dir.clone(),
+                                }))
+                            }
+                            DispatchTarget::Local => None,
+                        }
+                    })
+                    .collect();
+                // 捕获链接已经下发：忽略 agent 里对应的待确认事务，避免悬挂到超时。
+                best_effort.extend(captures.into_iter().map(dismiss_capture));
+                SubmissionPlan {
+                    batch: None,
+                    commands,
+                    best_effort,
+                    last_category_mode: None,
+                    remote: Some(RemoteInfo {
+                        device: device_label,
+                        offline: target_offline,
+                        direct,
+                    }),
+                }
+            }
         }
     }
 }
@@ -273,9 +423,11 @@ fn creates_local_task(command: &DownloadsCommand) -> bool {
     matches!(
         command,
         DownloadsCommand::Create(_)
-            | DownloadsCommand::CaptureResolve(_)
             | DownloadsCommand::SubmitTorrentFile { .. }
             | DownloadsCommand::SeedLocal(_)
+    ) || matches!(
+        command,
+        DownloadsCommand::CaptureResolve(params, _) if params.accepted && params.route_target.is_none()
     )
 }
 
@@ -465,9 +617,12 @@ impl<S, P> SubmissionHooks<S, P> {
 pub struct SubmissionReport {
     created_task_ids: Vec<String>,
     summary: BatchSummary,
+    remote: Option<RemoteInfo>,
     cancelled: bool,
     /// 未提交（取消 / 连接中断后放弃）或结果无法确认的条目数。
     not_submitted: usize,
+    delivery_uncertain: bool,
+    retryable_captures: Vec<String>,
 }
 
 /// 提交完成后给用户的提示。
@@ -488,7 +643,22 @@ impl SubmissionReport {
 
     #[must_use]
     pub fn failed(&self) -> bool {
-        self.summary.has_failure()
+        self.delivery_uncertain || self.summary.has_failure()
+    }
+
+    pub(crate) fn outcome_unknown(&self) -> bool {
+        self.delivery_uncertain
+            || self
+                .summary
+                .first_error
+                .as_ref()
+                .is_some_and(|error| error.reason == Some(ErrorReason::RpcReplyLost))
+    }
+
+    /// Routed captures rejected before dispatch; the host may re-present them if still pending.
+    #[must_use]
+    pub fn retryable_captures(&self) -> &[String] {
+        &self.retryable_captures
     }
 
     /// 用户取消了导入（已创建的任务保留）。
@@ -508,12 +678,49 @@ impl SubmissionReport {
     #[must_use]
     pub fn notice(&self, translator: &Translator) -> SubmitNotice {
         let strings = NewDownloadStrings::from_translator(translator);
+        if self.delivery_uncertain {
+            let uncertain = translator.text("dispatchDeliveryUncertain");
+            let message = match &self.remote {
+                Some(remote) if self.summary.succeeded > 0 || self.summary.failed > 0 => {
+                    let summary = strings.format_partial(
+                        self.summary.succeeded,
+                        self.summary.failed,
+                        &remote.device,
+                    );
+                    format!("{summary}\n{uncertain}")
+                }
+                _ => uncertain.to_owned(),
+            };
+            return SubmitNotice { ok: false, message };
+        }
         let summary = &self.summary;
         let reason = summary
             .first_error
             .as_ref()
             .map(|error| error_text(translator, error));
-        self.local_notice(&strings, reason)
+        match (&self.remote, reason) {
+            (Some(remote), None) => SubmitNotice {
+                ok: true,
+                message: strings.format_dispatched(
+                    summary.succeeded,
+                    &remote.device,
+                    remote.offline,
+                    remote.direct,
+                ),
+            },
+            (Some(remote), Some(reason)) => SubmitNotice {
+                ok: false,
+                message: if summary.succeeded > 0 {
+                    format!(
+                        "{}: {reason}",
+                        strings.format_partial(summary.succeeded, summary.failed, &remote.device)
+                    )
+                } else {
+                    format!("{}: {reason}", strings.dispatch_failed)
+                },
+            },
+            (None, reason) => self.local_notice(&strings, reason),
+        }
     }
 
     fn local_notice(&self, strings: &NewDownloadStrings, reason: Option<String>) -> SubmitNotice {
@@ -557,10 +764,62 @@ struct Run {
     created_task_ids: Vec<String>,
     cancelled: bool,
     not_submitted: usize,
+    delivery_uncertain: bool,
+    retryable_captures: Vec<String>,
 }
 
 impl Run {
-    fn record_command(&mut self, creates: bool, result: Result<DownloadsResult, RpcErrorData>) {
+    fn record_command(
+        &mut self,
+        creates: bool,
+        dispatch: bool,
+        capture_confirmation: Option<String>,
+        result: Result<DownloadsResult, RpcErrorData>,
+    ) {
+        if dispatch
+            && result
+                .as_ref()
+                .is_err_and(RpcErrorData::is_dispatch_delivery_uncertain)
+        {
+            self.delivery_uncertain = true;
+            return;
+        }
+        if let Some(transaction_id) = capture_confirmation {
+            match &result {
+                Ok(DownloadsResult::Value(value)) if value["deliveryStatus"] == "uncertain" => {
+                    self.delivery_uncertain = true;
+                    return;
+                }
+                Ok(result)
+                    if !creates
+                        && !matches!(result, DownloadsResult::Value(value)
+                            if value["accepted"] == true && value.get("deliveryStatus").is_none()) =>
+                {
+                    self.delivery_uncertain = true;
+                    return;
+                }
+                Err(error) if !creates => {
+                    // A bare invalid argument from capture.resolve is a form rejection.
+                    // Downstream dispatch refusals carry explicit delivery evidence.
+                    let invalid_form = error.code == ApplicationErrorCode::InvalidArgument
+                        && error.reason.is_none();
+                    if error.is_dispatch_delivery_uncertain() && !invalid_form {
+                        self.delivery_uncertain = true;
+                        return;
+                    }
+                    self.retryable_captures.push(transaction_id);
+                }
+                Err(error)
+                    if is_uncertain(error)
+                        && !error.dispatch_not_delivered
+                        && error.reason != Some(ErrorReason::RpcRequestNotSubmitted) =>
+                {
+                    self.delivery_uncertain = true;
+                    return;
+                }
+                _ => {}
+            }
+        }
         self.summary.record(&result);
         if creates && let Ok(result) = &result {
             self.created_task_ids.extend(result.created_task_ids());
@@ -596,16 +855,26 @@ impl Run {
 
 fn capture_rejection(command: &DownloadsCommand) -> Option<DownloadsCommand> {
     match command {
-        DownloadsCommand::CaptureResolve(params) if params.accepted => Some(
-            DownloadsCommand::CaptureResolve(Box::new(CaptureResolveParams {
-                transaction_id: params.transaction_id.clone(),
-                accepted: false,
-                disable_category_route: true,
-                request: None,
-            })),
-        ),
+        DownloadsCommand::CaptureResolve(params, _) if params.accepted => {
+            Some(dismiss_capture(params.transaction_id.clone()))
+        }
         _ => None,
     }
+}
+
+fn dismiss_capture(transaction_id: String) -> DownloadsCommand {
+    DownloadsCommand::CaptureResolve(
+        Box::new(CaptureResolveParams {
+            transaction_id,
+            accepted: false,
+            file_name_explicit: false,
+            failed: false,
+            disable_category_route: true,
+            route_target: None,
+            request: None,
+        }),
+        None,
+    )
 }
 
 fn internal_error() -> RpcErrorData {
@@ -792,6 +1061,7 @@ where
         commands,
         mut best_effort,
         last_category_mode,
+        remote,
     } = submission.plan();
     let mut run = Run::default();
     if let Some(batch) = batch {
@@ -805,17 +1075,44 @@ where
             break;
         }
         let creates = creates_local_task(&command);
-        let rejection = capture_rejection(&command);
+        let dispatch = matches!(&command, DownloadsCommand::LinkDispatch(_));
+        let capture_confirmation = match &command {
+            DownloadsCommand::CaptureResolve(params, Some(boundary)) => {
+                Some((params.transaction_id.clone(), boundary.clone()))
+            }
+            _ => None,
+        };
         let mut future = execute(command);
         match settle(&mut future, &cancel, &sleep).await {
-            Settled::Finished(result) => run.record_command(creates, result),
+            Settled::Finished(result) => {
+                run.record_command(
+                    creates,
+                    dispatch,
+                    capture_confirmation.map(|(id, _)| id),
+                    result,
+                );
+            }
             Settled::Cancelled(settled) => {
                 run.cancelled = true;
                 match settled {
-                    Some(result) => run.record_command(creates, result),
+                    Some(result) => {
+                        run.record_command(
+                            creates,
+                            dispatch,
+                            capture_confirmation.map(|(id, _)| id),
+                            result,
+                        );
+                    }
                     None => {
                         run.not_submitted += 1;
-                        best_effort.extend(rejection);
+                        run.delivery_uncertain |= dispatch;
+                        if let Some((id, boundary)) = capture_confirmation {
+                            if boundary.try_claim() {
+                                best_effort.push(dismiss_capture(id));
+                            } else {
+                                run.delivery_uncertain = true;
+                            }
+                        }
                     }
                 }
                 break;
@@ -846,8 +1143,11 @@ where
     SubmissionReport {
         created_task_ids: run.created_task_ids,
         summary: run.summary,
+        remote,
         cancelled: run.cancelled,
         not_submitted: run.not_submitted,
+        delivery_uncertain: run.delivery_uncertain,
+        retryable_captures: run.retryable_captures,
     }
 }
 
@@ -873,6 +1173,373 @@ mod tests {
                 return value;
             }
         }
+    }
+
+    fn remote(target: DispatchTarget, urls: &[&str], save_dir: Option<&str>) -> RemoteSubmission {
+        RemoteSubmission {
+            remember_target: Some(target.clone()),
+            target,
+            device_label: "Mac".to_owned(),
+            target_offline: false,
+            items: urls
+                .iter()
+                .map(|url| RemoteItem {
+                    url: (*url).to_owned(),
+                    file_name: None,
+                    name_is_hint: false,
+                    capture_route: None,
+                })
+                .collect(),
+            save_dir: save_dir.map(str::to_owned),
+            captures: vec!["cap-1".to_owned()],
+        }
+    }
+
+    #[test]
+    fn remote_submission_dispatches_each_link_with_target_default_dir_omitted() {
+        let plan = NewDownloadSubmission::Remote(remote(
+            DispatchTarget::Paired("fp-b".to_owned()),
+            &["https://a/1", "https://a/2"],
+            None,
+        ))
+        .plan();
+        assert_eq!(plan.commands.len(), 2);
+        for command in &plan.commands {
+            let DownloadsCommand::LinkDispatch(params) = command else {
+                panic!("paired target must use link.dispatch");
+            };
+            assert_eq!(params.fingerprint, "fp-b");
+            assert_eq!(params.save_dir, None);
+        }
+        // 偏好写入 + 捕获清理都是尽力而为，且没有污染本机保存目录偏好。
+        assert!(plan.best_effort.iter().all(|command| !matches!(
+            command,
+            DownloadsCommand::SetLocalPreference { key, .. } if *key == LAST_SAVE_DIR_PREF
+        )));
+        assert!(plan.best_effort.iter().all(|command| !matches!(
+            command,
+            DownloadsCommand::SetLocalPreference { key, .. } if *key == LAST_CATEGORY_MODE_PREF
+        )));
+        assert!(plan.best_effort.iter().any(|command| matches!(
+            command,
+            DownloadsCommand::CaptureResolve(params, _)
+                if !params.accepted && !params.file_name_explicit && params.transaction_id == "cap-1"
+        )));
+        assert!(plan.best_effort.iter().any(|command| matches!(
+            command,
+            DownloadsCommand::SetLocalPreference { key, value }
+                if *key == LAST_DOWNLOAD_TARGET_PREF && value == "link:fp-b"
+        )));
+    }
+
+    #[test]
+    fn rule_inferred_target_does_not_overwrite_the_manual_last_target() {
+        let mut submission = remote(
+            DispatchTarget::Paired("fingerprint".to_owned()),
+            &["https://a/file.zip"],
+            None,
+        );
+        submission.captures.clear();
+        submission.items[0].capture_route = Some(("cap".to_owned(), "link:fingerprint".to_owned()));
+
+        for remember_target in [None, Some(DispatchTarget::Paired("fp-dev".to_owned()))] {
+            submission.remember_target = remember_target.clone();
+            let stored = RefCell::new("link:last-manual-device".to_owned());
+            let report = block_on(run_submission(
+                NewDownloadSubmission::Remote(submission.clone()),
+                |command| {
+                    let result = match command {
+                        DownloadsCommand::CaptureResolve(params, _) => {
+                            assert_eq!(params.route_target.as_deref(), Some("link:fingerprint"));
+                            DownloadsResult::Value(serde_json::json!({"accepted": true}))
+                        }
+                        DownloadsCommand::SetLocalPreference {
+                            key: LAST_DOWNLOAD_TARGET_PREF,
+                            value,
+                        } => {
+                            *stored.borrow_mut() = value.as_str().unwrap().to_owned();
+                            DownloadsResult::Unit
+                        }
+                        _ => unreachable!(),
+                    };
+                    Box::pin(async move { Ok(result) })
+                },
+                hooks(),
+            ));
+            assert!(!report.failed());
+            assert_eq!(
+                stored.into_inner(),
+                remember_target.map_or_else(
+                    || "link:last-manual-device".to_owned(),
+                    |value| value.to_pref(),
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_schemes_keep_the_original_capture_confirmation() {
+        use crate::model::new_download::{build_remote_items, parse_manual_input};
+
+        for nested in ["magnet:?xt=embedded", "ed2k://|file|embedded|"] {
+            let url = format!("https://host.test/a.zip?next={nested}");
+            let mut pending = vec![
+                serde_json::from_value(serde_json::json!({
+                    "transactionId": "tx", "url": url, "createdAtUnixMs": 0,
+                    "suggestedTarget": "link:fp"
+                }))
+                .unwrap(),
+            ];
+            let draft = format!("{url}\n  out=report.pdf");
+            let parsed = parse_manual_input(&draft, &Default::default(), |_| false);
+            let mut submission = remote(DispatchTarget::Paired("fp".into()), &[], None);
+            submission.remember_target = None;
+            (submission.items, submission.captures) = build_remote_items(
+                &parsed.entries,
+                "",
+                &mut pending,
+                &Default::default(),
+                true,
+                || "cloud:alias".to_owned(),
+            );
+            let plan = NewDownloadSubmission::Remote(submission).plan();
+            let [DownloadsCommand::CaptureResolve(params, _)] = plan.commands.as_slice() else {
+                panic!("expected a single routed capture confirmation");
+            };
+            assert!(params.accepted);
+            assert_eq!(params.transaction_id, "tx");
+            assert_eq!(params.route_target.as_deref(), Some("link:fp"));
+            assert!(params.file_name_explicit);
+            let request = params.request.as_ref().unwrap();
+            assert_eq!(request.url, url);
+            assert_eq!(request.file_name, "report.pdf");
+            assert!(pending.is_empty() && plan.best_effort.is_empty());
+        }
+    }
+
+    #[test]
+    fn only_definitely_rejected_routed_captures_are_retryable() {
+        let mut submission = remote(
+            DispatchTarget::Paired("fingerprint".to_owned()),
+            &[
+                "https://a/rejected",
+                "https://a/not-paired",
+                "https://a/known-unavailable",
+                "https://a/missing",
+                "https://a/lost-reply",
+                "https://a/uncertain",
+                "https://a/delivered",
+            ],
+            None,
+        );
+        submission.captures.clear();
+        for (item, id) in submission.items.iter_mut().zip([
+            "rejected",
+            "not-paired",
+            "known-unavailable",
+            "missing",
+            "lost-reply",
+            "uncertain",
+            "delivered",
+        ]) {
+            item.capture_route = Some((id.to_owned(), "link:fingerprint".to_owned()));
+        }
+        let report = block_on(run_submission(
+            NewDownloadSubmission::Remote(submission),
+            |command| {
+                let result = match command {
+                    DownloadsCommand::CaptureResolve(params, _) => {
+                        assert!(params.accepted);
+                        match params.transaction_id.as_str() {
+                            "rejected" => {
+                                Err(RpcErrorData::new(ApplicationErrorCode::Conflict, false))
+                            }
+                            "not-paired" => {
+                                Err(RpcErrorData::new(ApplicationErrorCode::NotFound, false)
+                                    .with_reason(ErrorReason::PeerNotPaired))
+                            }
+                            "known-unavailable" => {
+                                Err(RpcErrorData::new(ApplicationErrorCode::Unavailable, true)
+                                    .confirm_dispatch_rejection())
+                            }
+                            "missing" => {
+                                Err(RpcErrorData::new(ApplicationErrorCode::NotFound, false))
+                            }
+                            "lost-reply" => {
+                                Err(RpcErrorData::new(ApplicationErrorCode::Unavailable, true))
+                            }
+                            "uncertain" => Ok(DownloadsResult::Value(
+                                serde_json::json!({"accepted": true, "deliveryStatus": "uncertain"}),
+                            )),
+                            "delivered" => Ok(DownloadsResult::Value(
+                                serde_json::json!({"accepted": true}),
+                            )),
+                            _ => unreachable!(),
+                        }
+                    }
+                    _ => Ok(DownloadsResult::Unit),
+                };
+                Box::pin(async move { result })
+            },
+            hooks(),
+        ));
+
+        assert_eq!(
+            report.retryable_captures(),
+            ["rejected", "not-paired", "known-unavailable"]
+        );
+        assert_eq!(report.summary.succeeded, 1);
+        assert!(report.delivery_uncertain);
+        assert!(report.created_task_ids().is_empty());
+    }
+
+    #[test]
+    fn paired_target_uses_link_dispatch_with_explicit_dir() {
+        let plan = NewDownloadSubmission::Remote(remote(
+            DispatchTarget::Paired("fp1".to_owned()),
+            &["magnet:?xt=urn:btih:abc"],
+            Some("/mnt/dl"),
+        ))
+        .plan();
+        let [DownloadsCommand::LinkDispatch(params)] = plan.commands.as_slice() else {
+            panic!("paired target must use link.dispatch");
+        };
+        assert_eq!(params.fingerprint, "fp1");
+        assert_eq!(params.save_dir.as_deref(), Some("/mnt/dl"));
+    }
+
+    #[test]
+    fn remote_submission_preserves_name_intent_for_both_routes() {
+        {
+            let target = DispatchTarget::Paired("fp1".to_owned());
+            let mut submission = remote(target, &["https://a/1", "https://a/2"], None);
+            submission.items[0].file_name = Some("browser.zip".to_owned());
+            submission.items[0].name_is_hint = true;
+            submission.items[1].file_name = Some("explicit.zip".to_owned());
+            let plan = NewDownloadSubmission::Remote(submission).plan();
+            let names = plan.commands.iter().map(|command| match command {
+                DownloadsCommand::LinkDispatch(params) => {
+                    (params.file_name.as_deref(), params.name_is_hint)
+                }
+                _ => panic!("expected a dispatch command"),
+            });
+            assert!(names.eq([(Some("browser.zip"), true), (Some("explicit.zip"), false)]));
+        }
+    }
+
+    #[test]
+    fn dispatch_summary_reports_partial_failure_and_never_yields_local_task_ids()
+    -> Result<(), I18nError> {
+        let catalog = I18nCatalog::load_embedded()?;
+        let translator = catalog.translator("en");
+        let calls = RefCell::new(Vec::new());
+        let report = block_on(run_submission(
+            NewDownloadSubmission::Remote(remote(
+                DispatchTarget::Paired("fp-b".to_owned()),
+                &["https://a/1", "https://a/2", "https://a/3"],
+                None,
+            )),
+            |command| {
+                let index = calls.borrow().len();
+                calls
+                    .borrow_mut()
+                    .push(matches!(command, DownloadsCommand::LinkDispatch(_)));
+                Box::pin(async move {
+                    if index == 1 {
+                        Err(RpcErrorData::new(ApplicationErrorCode::Unavailable, true)
+                            .with_reason(ErrorReason::TargetDeviceOffline))
+                    } else {
+                        // 下发结果里的 `taskId` 属于目标设备，不能当本机任务。
+                        Ok(DownloadsResult::Value(
+                            serde_json::json!({"taskId": "remote-1"}),
+                        ))
+                    }
+                })
+            },
+            hooks(),
+        ));
+        assert!(report.created_task_ids().is_empty());
+        assert!(report.failed());
+        let notice = report.notice(&translator);
+        assert!(!notice.ok);
+        assert!(notice.message.contains("Mac"), "{}", notice.message);
+        assert!(
+            notice
+                .message
+                .contains("The target device is offline, so the command can't be delivered."),
+            "{}",
+            notice.message
+        );
+        // 3 条下发 + 目标偏好 + 捕获清理均已执行。
+        assert_eq!(calls.borrow().len(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn a_lost_remote_receipt_is_not_reported_as_an_ordinary_failure() -> Result<(), I18nError> {
+        let catalog = I18nCatalog::load_embedded()?;
+        let translator = catalog.translator("en");
+        let calls = RefCell::new(Vec::new());
+        let report = block_on(run_submission(
+            NewDownloadSubmission::Remote(remote(
+                DispatchTarget::Paired("peer".to_owned()),
+                &["https://a/refused", "https://a/unconfirmed"],
+                None,
+            )),
+            |command| {
+                let result = match command {
+                    DownloadsCommand::LinkDispatch(params) => {
+                        let error = if params.url.ends_with("refused") {
+                            RpcErrorData::new(ApplicationErrorCode::Unavailable, true)
+                                .confirm_dispatch_rejection()
+                        } else {
+                            RpcErrorData::new(ApplicationErrorCode::Unavailable, true)
+                                .with_reason(ErrorReason::PeerOffline)
+                        };
+                        calls.borrow_mut().push(params.url);
+                        Err(error)
+                    }
+                    _ => Ok(DownloadsResult::Unit),
+                };
+                Box::pin(async move { result })
+            },
+            hooks(),
+        ));
+        assert_eq!(
+            calls.into_inner(),
+            ["https://a/refused", "https://a/unconfirmed"]
+        );
+        assert!(report.failed());
+        assert_eq!(
+            report.notice(&translator).message,
+            format!(
+                "0 sent to Mac, 1 failed\n{}",
+                translator.text("dispatchDeliveryUncertain")
+            ),
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn direct_dispatch_toast_says_progress_is_on_the_target_device() -> Result<(), I18nError> {
+        let catalog = I18nCatalog::load_embedded()?;
+        let translator = catalog.translator("en");
+        let report = block_on(run_submission(
+            NewDownloadSubmission::Remote(remote(
+                DispatchTarget::Paired("fp1".to_owned()),
+                &["https://a/1"],
+                None,
+            )),
+            |_| Box::pin(async { Ok(DownloadsResult::Unit) }),
+            hooks(),
+        ));
+        let notice = report.notice(&translator);
+        assert!(notice.ok);
+        assert_eq!(
+            notice.message,
+            translator.text_with("linkDispatchedToDevice", &[("device", "Mac")])
+        );
+        Ok(())
     }
 
     #[test]
@@ -1015,6 +1682,7 @@ mod tests {
                 url: "https://a/x".to_owned(),
                 file_name: "ignored.bin".to_owned(),
                 checksum: "md5=ff".to_owned(),
+                ..UrlEntry::default()
             }],
             &DraftOptions {
                 rename: "renamed.bin".to_owned(),
@@ -1027,7 +1695,7 @@ mod tests {
         );
         let submission = NewDownloadSubmission::Tasks {
             common: Box::new(built.common),
-            items: built.items,
+            items: built.items.into_iter().map(|item| item.request).collect(),
             captures: Vec::new(),
             category_route: None,
             last_category_mode: "auto".to_owned(),
@@ -1345,22 +2013,29 @@ mod tests {
             items: Vec::new(),
             captures: vec![CapturedTask {
                 transaction_id: "cap-1".to_owned(),
-                request: blank_request(""),
+                file_name_explicit: true,
+                request: CreateTaskRequest {
+                    file_name: "selected.zip".to_owned(),
+                    ..blank_request("")
+                },
+                disable_intake_category_route: false,
             }],
             category_route: None,
             last_category_mode: "none".to_owned(),
             offered_save_dir: String::new(),
             subfolder_base: None,
         };
-        let resolved = RefCell::new(Vec::<(String, bool)>::new());
+        let resolved = RefCell::new(Vec::new());
         let category_preferences = RefCell::new(Vec::new());
         let report = block_on(run_submission(
             submission,
             |command| {
-                if let DownloadsCommand::CaptureResolve(params) = &command {
-                    resolved
-                        .borrow_mut()
-                        .push((params.transaction_id.clone(), params.accepted));
+                if let DownloadsCommand::CaptureResolve(params, _) = &command {
+                    resolved.borrow_mut().push((
+                        params.transaction_id.clone(),
+                        params.accepted,
+                        params.file_name_explicit,
+                    ));
                 }
                 if let DownloadsCommand::SetLocalPreference { key, value } = &command
                     && *key == LAST_CATEGORY_MODE_PREF
@@ -1373,7 +2048,7 @@ mod tests {
         ));
         assert!(report.cancelled());
         assert_eq!(report.not_submitted(), 1);
-        assert_eq!(resolved.into_inner(), [("cap-1".to_owned(), false)]);
+        assert_eq!(resolved.into_inner(), [("cap-1".to_owned(), false, false)]);
         assert!(category_preferences.into_inner().is_empty());
     }
 
@@ -1537,14 +2212,24 @@ mod tests {
     }
 
     #[test]
-    fn capture_confirmation_disables_category_route_after_manual_directory_choice() {
-        fn disable_flag(route: Option<CategoryRouteDto>, save_dir: &str) -> bool {
-            let plan = NewDownloadSubmission::Tasks {
+    fn capture_confirmation_preserves_filename_and_category_intent() {
+        fn confirmation(
+            route: Option<CategoryRouteDto>,
+            save_dir: &str,
+            file_name_explicit: bool,
+            disable_intake_category_route: bool,
+        ) -> Box<CaptureResolveParams> {
+            let mut plan = NewDownloadSubmission::Tasks {
                 common: Box::new(blank_request(save_dir)),
                 items: Vec::new(),
                 captures: vec![CapturedTask {
                     transaction_id: "capture".to_owned(),
-                    request: blank_request(save_dir),
+                    file_name_explicit,
+                    request: CreateTaskRequest {
+                        file_name: "browser.zip".to_owned(),
+                        ..blank_request(save_dir)
+                    },
+                    disable_intake_category_route,
                 }],
                 category_route: route,
                 last_category_mode: "auto".to_owned(),
@@ -1552,14 +2237,27 @@ mod tests {
                 subfolder_base: None,
             }
             .plan();
-            let Some(DownloadsCommand::CaptureResolve(params)) = plan.commands.first() else {
+            let Some(DownloadsCommand::CaptureResolve(params, _)) = plan.commands.pop() else {
                 panic!("capture confirmation command");
             };
-            params.disable_category_route
+            params
         }
 
-        assert!(!disable_flag(Some(route()), "/downloads"));
-        assert!(disable_flag(None, "/data/video"));
+        let automatic = confirmation(Some(route()), "/downloads", false, false);
+        assert!(!automatic.disable_category_route);
+        assert!(!automatic.file_name_explicit);
+
+        let selected = confirmation(None, "/data/video", true, false);
+        assert!(selected.disable_category_route);
+        assert!(selected.file_name_explicit);
+        assert_eq!(
+            selected
+                .request
+                .expect("confirmed download request")
+                .file_name,
+            "browser.zip"
+        );
+        assert!(confirmation(Some(route()), "/data/video", false, true).disable_category_route);
     }
 
     #[test]

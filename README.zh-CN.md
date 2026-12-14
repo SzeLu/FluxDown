@@ -164,17 +164,22 @@ FluxDown 内置 **MCP 服务器**，AI 智能体（Claude Desktop、Cursor、Cli
 - **鉴权**：Bearer token（`Authorization: Bearer <token>` 或 `X-FluxDown-Token`），与管理 API 共用
 - **开启方式**：设置 → API 服务 → 打开 *MCP 端点*（自动生成 token）；headless 服务器默认开启
 
-### 工具（12 个）
+### 工具（15 个）
 
 | 工具 | 说明 |
 |---|---|
 | `download_add` | 新建下载任务（HTTP/HTTPS、FTP、磁力、BitTorrent） |
 | `download_list` | 列出任务（含进度/速度/状态），可按状态过滤 |
-| `download_get` | 按 ID 查询单个任务 |
+| `download_get` | 查询任务和待处理的选择请求 `pendingSelection`，没有请求时该字段为 `null` |
+| `download_selection_list` | 列出待处理的选择请求，可按 `taskId` 筛选 |
+| `download_selection_resolve` | 提交 `taskId`、`requestId` 和所选索引。HLS 和媒体版本用 `optionIndex`，BT 用 `fileIndices`（省略或传 `[]` 表示全选） |
 | `download_pause` / `download_resume` | 暂停 / 恢复单个任务 |
 | `download_pause_all` / `download_resume_all` | 暂停 / 恢复全部任务 |
 | `download_remove` | 删除任务，可选同时删除磁盘文件 |
+| `download_verify` | 将已完成文件的哈希与预期值比较 |
 | `queue_list` | 列出命名队列及其配置 |
+
+无人值守时，在 `download_add` 中设置 `autoSelect: true`，即可跳过弹窗，自动选择全部 BT 文件、带宽最高的 HLS 画质和插件默认项。该参数默认为 `false`。只有桌面端、Web 界面或托盘订阅了选择请求时，才会出现待处理请求。无人订阅时，FluxDown 会立即采用默认值。
 
 ### 客户端配置
 

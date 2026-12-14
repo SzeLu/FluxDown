@@ -120,8 +120,8 @@ pub struct SettingsStore {
     plugins: Vec<PluginDto>,
     components: Vec<ComponentStatusDto>,
     webhook_deliveries: Vec<WebhookDeliveryDto>,
-    /// 已配对的局域网设备数：侧栏设备区「未设置时自动显示」的依据。
-    linked_devices: usize,
+    /// 已配对局域网设备，用于捕获设备规则的目标选择与侧栏设备区默认可见性。
+    linked_devices: Vec<fluxdown_protocol::LinkDeviceInfo>,
     daemon_connected: bool,
     stale: bool,
 
@@ -188,7 +188,7 @@ impl SettingsStore {
             plugins: Vec::new(),
             components: Vec::new(),
             webhook_deliveries: Vec::new(),
-            linked_devices: 0,
+            linked_devices: Vec::new(),
             daemon_connected: false,
             stale: true,
             pending_daemon: BTreeMap::new(),
@@ -236,7 +236,7 @@ impl SettingsStore {
         self.components.clone_from(&snapshot.daemon.components);
         self.webhook_deliveries
             .clone_from(&snapshot.daemon.webhook_deliveries);
-        self.linked_devices = snapshot.linked_devices.len();
+        self.linked_devices.clone_from(&snapshot.linked_devices);
         self.daemon_connected = snapshot.daemon_connected;
         self.overlay_local_edits();
         self.last_error = None;
@@ -314,7 +314,7 @@ impl SettingsStore {
                 self.overlay_local_edits();
             }
             AgentEvent::UpdateChanged(update) => self.update.clone_from(update),
-            AgentEvent::LinkedDevicesChanged(devices) => self.linked_devices = devices.len(),
+            AgentEvent::LinkedDevicesChanged(devices) => self.linked_devices.clone_from(devices),
             AgentEvent::DaemonSnapshotReplaced(snapshot) => {
                 self.daemon.clone_from(&snapshot.config);
                 self.refresh_daemon_baselines();
@@ -496,8 +496,13 @@ impl SettingsStore {
     /// 是否存在「其他设备」（已配对的局域网设备）。
     #[must_use]
     pub fn has_other_devices(&self) -> bool {
-        self.linked_devices > 0
+        !self.linked_devices.is_empty()
     }
+
+    pub(crate) fn capture_devices(&self) -> &[fluxdown_protocol::LinkDeviceInfo] {
+        &self.linked_devices
+    }
+
     #[must_use]
     pub fn queues(&self) -> &[QueueDto] {
         &self.queues

@@ -8,7 +8,7 @@ use fluxdown_ui_settings::{PushView, VersionButton, VersionHost};
 use fluxdown_ui_shell::{
     ChromeEditingChanged, ShellAction, ShellChrome, ShellRoute, ShellView, main_window_options,
 };
-use gpui::{App, AppContext as _, Window, WindowHandle, px, size};
+use gpui::{App, AppContext as _, Entity, Render, Window, WindowHandle, px, size};
 use gpui_component::{Icon, Root};
 
 use crate::{
@@ -16,15 +16,46 @@ use crate::{
     app::Desktop,
     downloads_port::AgentDownloadsPort,
     session::attach,
-    windows::{RememberedWindow, WindowKey, WindowRegistry, confirm_active_tasks},
+    windows::{RememberedWindow, WindowKey, WindowRegistry, bring_to_front, confirm_active_tasks},
 };
 
 pub(super) const MAIN_WINDOW_SIZE: gpui::Size<gpui::Pixels> = size(px(1120.), px(760.));
 
 /// 显示 / 恢复 / 聚焦主窗口；窗口已关闭时重建。
 pub fn reveal(cx: &mut App) {
-    open(cx);
-    cx.activate(true);
+    if let Some(handle) = WindowRegistry::handle(cx, &WindowKey::Main) {
+        // A reveal can originate from the main window's own action dispatch.
+        cx.defer(move |cx| {
+            if let Err(error) = handle.update(cx, |_, window, cx| bring_to_front(window, cx)) {
+                log::debug!("main window closed before reveal: {error:#}");
+            }
+        });
+    } else {
+        open(cx);
+        cx.activate(true);
+    }
+}
+
+/// 跳到下载页的「失败」视图（托盘 / 通知入口）。
+pub(crate) fn reveal_failed_downloads(cx: &mut App) {
+    crate::command_palette::navigate_now(cx, crate::activity::DOWNLOADS_ROUTE);
+    let Some(downloads) = Desktop::global(cx)
+        .main_downloads
+        .as_ref()
+        .and_then(gpui::WeakEntity::upgrade)
+    else {
+        return;
+    };
+    let Some(main) = WindowRegistry::handle(cx, &WindowKey::Main) else {
+        return;
+    };
+    if let Err(error) = main.update(cx, |_, window, cx| {
+        downloads.update(cx, |downloads, cx| {
+            downloads.show_failed_downloads(window, cx)
+        });
+    }) {
+        log::debug!("main window closed before navigating to failed downloads: {error:#}");
+    }
 }
 
 /// 打开或聚焦主窗口。返回新建窗口句柄（已开时 `None`）。
@@ -37,193 +68,214 @@ pub fn open_unfocused(cx: &mut App) -> Option<WindowHandle<Root>> {
     open_with(cx, false)
 }
 
+/// 以主窗口的注册键打开或聚焦窗口；`configure` 在打开前调整窗口选项。
+pub(super) fn open_main_window<V: Render>(
+    cx: &mut App,
+    focus: bool,
+    configure: impl FnOnce(&mut gpui::WindowOptions, &App),
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+) -> Option<WindowHandle<V>> {
+    if !focus && WindowRegistry::is_open(cx, &WindowKey::Main) {
+        return None;
+    }
+    let mut options = main_window_options();
+    options.focus = focus;
+    configure(&mut options, cx);
+    WindowRegistry::open_or_focus(cx, WindowKey::Main, options, build)
+}
+
 fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
     let desktop = Desktop::global(cx);
     let translator = desktop.translator.clone();
     let session = desktop.session.clone();
     let client = desktop.client.clone();
     let settings_store = desktop.settings_store.clone();
-    let mut options = main_window_options();
-    options.focus = focus;
-    WindowRegistry::restore_bounds(RememberedWindow::Main, &mut options, MAIN_WINDOW_SIZE, cx);
+    let handle = open_main_window(
+        cx,
+        focus,
+        |options, cx| {
+            WindowRegistry::restore_bounds(RememberedWindow::Main, options, MAIN_WINDOW_SIZE, cx);
+        },
+        move |window, cx| {
+            fluxdown_ui_theme::show_backdrop_image(window, cx);
+            let downloads_port = Arc::new(AgentDownloadsPort::new(client.clone()));
+            let downloads =
+                cx.new(|cx| DownloadView::new(translator.clone(), downloads_port, window, cx));
+            watch_import_suspension(&client, &downloads, cx);
+            let push = cx.new(|cx| PushView::new(translator.clone(), settings_store.clone(), cx));
+            let dht_radar_client = crate::windows::dht_radar::client(cx);
+            let dht_radar_translator = translator.read(cx).clone();
+            let dht_radar = cx.new(|cx| {
+                crate::windows::dht_radar::DhtRadarView::new(
+                    dht_radar_translator.clone(),
+                    dht_radar_client.clone(),
+                    window,
+                    cx,
+                )
+            });
+            let downloads_title_bar =
+                downloads.update(cx, |downloads, cx| downloads.new_title_bar(cx));
 
-    let handle = WindowRegistry::open_or_focus(cx, WindowKey::Main, options, move |window, cx| {
-        fluxdown_ui_theme::show_backdrop_image(window, cx);
-        let downloads_port = Arc::new(AgentDownloadsPort::new(client.clone()));
-        let downloads =
-            cx.new(|cx| DownloadView::new(translator.clone(), downloads_port, window, cx));
-        watch_import_suspension(&client, &downloads, cx);
-        let push = cx.new(|cx| PushView::new(translator.clone(), settings_store.clone(), cx));
-        let dht_radar_client = crate::windows::dht_radar::client(cx);
-        let dht_radar_translator = translator.read(cx).clone();
-        let dht_radar = cx.new(|cx| {
-            crate::windows::dht_radar::DhtRadarView::new(
-                dht_radar_translator.clone(),
-                dht_radar_client.clone(),
-                window,
-                cx,
-            )
-        });
-        let downloads_title_bar = downloads.update(cx, |downloads, cx| downloads.new_title_bar(cx));
-
-        let downloads_sidebar = downloads.read(cx).sidebar_state();
-        // 推送通知页没有侧边菜单，不登记侧栏。
-        let mut routes = Vec::new();
-        let mut actions = Vec::new();
-        for entry in ActivityEntry::ALL {
-            let button_id = entry.button_id();
-            match entry {
-                ActivityEntry::Downloads => routes.push(
-                    ShellRoute::new(
-                        crate::activity::DOWNLOADS_ROUTE,
+            let downloads_sidebar = downloads.read(cx).sidebar_state();
+            // 推送通知页没有侧边菜单，不登记侧栏。
+            let mut routes = Vec::new();
+            let mut actions = Vec::new();
+            for entry in ActivityEntry::ALL {
+                let button_id = entry.button_id();
+                match entry {
+                    ActivityEntry::Downloads => routes.push(
+                        ShellRoute::new(
+                            crate::activity::DOWNLOADS_ROUTE,
+                            button_id,
+                            "activity-downloads-tooltip",
+                            entry.label_key(),
+                            Icon::new(FluxIcon::Download),
+                            downloads.clone().into(),
+                        )
+                        .with_title_bar(downloads_title_bar.clone())
+                        .with_sidebar(downloads_sidebar.clone()),
+                    ),
+                    ActivityEntry::Webhooks => routes.push(ShellRoute::new(
+                        crate::activity::WEBHOOKS_ROUTE,
                         button_id,
-                        "activity-downloads-tooltip",
+                        "activity-webhooks-tooltip",
                         entry.label_key(),
-                        Icon::new(FluxIcon::Download),
-                        downloads.clone().into(),
-                    )
-                    .with_title_bar(downloads_title_bar.clone())
-                    .with_sidebar(downloads_sidebar.clone()),
-                ),
-                ActivityEntry::Webhooks => routes.push(ShellRoute::new(
-                    crate::activity::WEBHOOKS_ROUTE,
-                    button_id,
-                    "activity-webhooks-tooltip",
-                    entry.label_key(),
-                    Icon::new(FluxIcon::Webhook),
-                    push.clone().into(),
-                )),
-                ActivityEntry::DhtRadar => routes.push(ShellRoute::new(
-                    crate::activity::DHT_RADAR_ROUTE,
-                    button_id,
-                    "activity-dht-radar-tooltip",
-                    entry.label_key(),
-                    Icon::new(FluxIcon::Globe),
-                    dht_radar.clone().into(),
-                )),
-                ActivityEntry::Settings => actions.push(
-                    ShellAction::new(
+                        Icon::new(FluxIcon::Webhook),
+                        push.clone().into(),
+                    )),
+                    ActivityEntry::DhtRadar => routes.push(ShellRoute::new(
+                        crate::activity::DHT_RADAR_ROUTE,
                         button_id,
-                        "activity-settings-tooltip",
+                        "activity-dht-radar-tooltip",
                         entry.label_key(),
-                        Icon::new(FluxIcon::Settings),
-                        move |_, cx| crate::windows::settings::open(cx),
-                    )
-                    .layout_id(entry.layout_id()),
-                ),
+                        Icon::new(FluxIcon::Globe),
+                        dht_radar.clone().into(),
+                    )),
+                    ActivityEntry::Settings => actions.push(
+                        ShellAction::new(
+                            button_id,
+                            "activity-settings-tooltip",
+                            entry.label_key(),
+                            Icon::new(FluxIcon::Settings),
+                            move |_, cx| crate::windows::settings::open(cx),
+                        )
+                        .layout_id(entry.layout_id()),
+                    ),
+                }
             }
-        }
-        let version_button = cx.new(|cx| {
-            VersionButton::new(
-                translator.clone(),
-                settings_store.clone(),
-                VersionHost {
-                    open_update_prompt: Rc::new(crate::windows::update_prompt::open),
-                    check_update: Rc::new(crate::update_notices::check_now),
-                    open_logs_folder: Rc::new(crate::menus::open_logs_folder),
-                    open_about: Rc::new(crate::menus::open_about),
-                },
-                cx,
-            )
-        });
-        let chrome = ShellChrome {
-            widgets: crate::chrome_layout::widgets(&downloads, &version_button, cx),
-            catalog: crate::chrome_layout::catalog(),
-            on_layout_change: Rc::new(|value, cx| {
-                Desktop::set_pref(cx, crate::chrome_layout::CHROME_LAYOUT_PREF, value);
-            }),
-        };
-        let shell = cx.new(|cx| {
-            ShellView::new(translator.clone(), routes, actions, chrome, cx)
-                .on_entry_visibility_change(|layout_id, visible, cx| {
-                    if let Some(pref_key) = crate::activity::pref_key_for_layout_id(layout_id) {
-                        Desktop::set_pref(cx, pref_key, serde_json::Value::Bool(visible));
-                    }
-                })
-        });
-        // 页面插槽不进 chrome 布局：编辑模式下由插槽自己提供外观切换。
-        let title_bar_for_editing = downloads_title_bar.downgrade();
-        cx.subscribe(&shell, move |_, event: &ChromeEditingChanged, cx| {
-            let editing = event.0;
-            let Ok(()) = title_bar_for_editing.update(cx, |title_bar, cx| {
-                title_bar.set_editing(editing, cx);
-            }) else {
-                // 下载页插槽已随窗口释放，无需同步编辑态。
-                return;
+            let version_button = cx.new(|cx| {
+                VersionButton::new(
+                    translator.clone(),
+                    settings_store.clone(),
+                    VersionHost {
+                        open_update_prompt: Rc::new(crate::windows::update_prompt::open),
+                        check_update: Rc::new(crate::update_notices::check_now),
+                        open_logs_folder: Rc::new(crate::menus::open_logs_folder),
+                        open_about: Rc::new(crate::menus::open_about),
+                    },
+                    cx,
+                )
+            });
+            let chrome = ShellChrome {
+                widgets: crate::chrome_layout::widgets(&downloads, &version_button, cx),
+                catalog: crate::chrome_layout::catalog(),
+                on_layout_change: Rc::new(|value, cx| {
+                    Desktop::set_pref(cx, crate::chrome_layout::CHROME_LAYOUT_PREF, value);
+                }),
             };
-        })
-        .detach();
-        shell.update(cx, |shell, cx| {
-            shell.observe_widget_source(&downloads, cx);
-            // 版本条目被隐藏时，更新状态变化决定是否临时显示它。
-            shell.observe_widget_source(&version_button, cx);
-            let preferences = Desktop::preferences(cx).clone();
-            activity::apply_visibility(shell, &preferences, cx);
-            crate::chrome_layout::apply(shell, &preferences, cx);
-            crate::menus::apply_menu_bar_visibility(shell, &preferences, cx);
-        });
+            let shell = cx.new(|cx| {
+                ShellView::new(translator.clone(), routes, actions, chrome, cx)
+                    .on_entry_visibility_change(|layout_id, visible, cx| {
+                        if let Some(pref_key) = crate::activity::pref_key_for_layout_id(layout_id) {
+                            Desktop::set_pref(cx, pref_key, serde_json::Value::Bool(visible));
+                        }
+                    })
+            });
+            // 页面插槽不进 chrome 布局：编辑模式下由插槽自己提供外观切换。
+            let title_bar_for_editing = downloads_title_bar.downgrade();
+            cx.subscribe(&shell, move |_, event: &ChromeEditingChanged, cx| {
+                let editing = event.0;
+                let Ok(()) = title_bar_for_editing.update(cx, |title_bar, cx| {
+                    title_bar.set_editing(editing, cx);
+                }) else {
+                    // 下载页插槽已随窗口释放，无需同步编辑态。
+                    return;
+                };
+            })
+            .detach();
+            shell.update(cx, |shell, cx| {
+                shell.observe_widget_source(&downloads, cx);
+                // 版本条目被隐藏时，更新状态变化决定是否临时显示它。
+                shell.observe_widget_source(&version_button, cx);
+                let preferences = Desktop::preferences(cx).clone();
+                activity::apply_visibility(shell, &preferences, cx);
+                crate::chrome_layout::apply(shell, &preferences, cx);
+                crate::menus::apply_menu_bar_visibility(shell, &preferences, cx);
+            });
 
-        let settings_for_categories = settings_store.clone();
-        let translator_for_categories = translator.clone();
-        let shutdown_status = crate::power::status(cx);
-        let shutdown_port = crate::power::shutdown_port(cx);
-        let game_mode_status = crate::game_mode::status(cx);
-        let game_mode_port = crate::game_mode::port(cx);
-        downloads.update(cx, |downloads, _| {
-            let host = DownloadHostActions {
-                open_new_download: Some(Rc::new(|context, _, cx| {
-                    crate::windows::new_download::open(cx, context);
-                })),
-                open_task_window: Some(Rc::new(|task_id, _, cx| {
-                    crate::windows::task_detail::open(cx, task_id);
-                })),
-                open_group_window: Some(Rc::new(|group_id, _, cx| {
-                    crate::windows::group_detail::open(cx, group_id);
-                })),
-                open_queue_manager: Some(Rc::new(|_, cx| {
-                    crate::windows::queue_manager::open(cx);
-                })),
-                open_file_conflicts: Some(Rc::new(|window, cx| {
-                    crate::windows::file_conflict::open_from_window(window, cx);
-                })),
-                open_category_editor: Some(Rc::new(move |id, window, cx| {
-                    let translator = translator_for_categories.read(cx).clone();
-                    fluxdown_ui_settings::open_category_editor(
-                        settings_for_categories.clone(),
-                        &translator,
-                        id,
-                        window,
-                        cx,
-                    );
-                })),
-                shutdown_status,
-                shutdown: shutdown_port,
-                game_mode_status,
-                game_mode: game_mode_port,
-                on_user_started: Some(Rc::new(crate::progress_windows::user_started)),
-                run_plugin_command: Some(crate::plugin_contributions::command_runner()),
-                plugin_tab_view: Some(crate::plugin_contributions::tab_view_factory()),
-            };
-            downloads.set_host_actions(host);
-        });
+            let settings_for_categories = settings_store.clone();
+            let translator_for_categories = translator.clone();
+            let shutdown_status = crate::power::status(cx);
+            let shutdown_port = crate::power::shutdown_port(cx);
+            let game_mode_status = crate::game_mode::status(cx);
+            let game_mode_port = crate::game_mode::port(cx);
+            downloads.update(cx, |downloads, _| {
+                let host = DownloadHostActions {
+                    open_new_download: Some(Rc::new(|context, _, cx| {
+                        crate::windows::new_download::open(cx, context);
+                    })),
+                    open_task_window: Some(Rc::new(|task_id, _, cx| {
+                        crate::windows::task_detail::open(cx, task_id);
+                    })),
+                    open_group_window: Some(Rc::new(|group_id, _, cx| {
+                        crate::windows::group_detail::open(cx, group_id);
+                    })),
+                    open_queue_manager: Some(Rc::new(|_, cx| {
+                        crate::windows::queue_manager::open(cx);
+                    })),
+                    open_file_conflicts: Some(Rc::new(|window, cx| {
+                        crate::windows::file_conflict::open_from_window(window, cx);
+                    })),
+                    open_category_editor: Some(Rc::new(move |id, window, cx| {
+                        let translator = translator_for_categories.read(cx).clone();
+                        fluxdown_ui_settings::open_category_editor(
+                            settings_for_categories.clone(),
+                            &translator,
+                            id,
+                            window,
+                            cx,
+                        );
+                    })),
+                    shutdown_status,
+                    shutdown: shutdown_port,
+                    game_mode_status,
+                    game_mode: game_mode_port,
+                    on_user_started: Some(Rc::new(crate::progress_windows::user_started)),
+                    supports_create_from_torrent: build_supports_create_from_torrent(),
+                    run_plugin_command: Some(crate::plugin_contributions::command_runner()),
+                    plugin_tab_view: Some(crate::plugin_contributions::tab_view_factory()),
+                };
+                downloads.set_host_actions(host);
+            });
 
-        attach(&session, &downloads, cx);
-        {
-            let desktop = Desktop::global_mut(cx);
-            desktop.main_downloads = Some(downloads.downgrade());
-            desktop.main_shell = Some(shell.downgrade());
-        }
-        crate::plugin_contributions::attach_main_window(cx);
+            attach(&session, &downloads, cx);
+            {
+                let desktop = Desktop::global_mut(cx);
+                desktop.main_downloads = Some(downloads.downgrade());
+                desktop.main_shell = Some(shell.downgrade());
+            }
+            crate::plugin_contributions::attach_main_window(cx);
 
-        let root = cx.new(|cx| Root::new(shell.clone(), window, cx));
-        if cfg!(windows) {
-            let failures = downloads.update(cx, |view, cx| view.watch_visible_failed_tasks(cx));
-            watch_tray_downloads(&root, &shell, &session, &failures, window, cx);
-        }
-        WindowRegistry::persist_bounds(RememberedWindow::Main, client, &root, window, cx);
-        install_close_policy(window, cx);
-        root
-    });
+            let root = cx.new(|cx| Root::new(shell.clone(), window, cx));
+            if cfg!(windows) {
+                let failures = downloads.update(cx, |view, cx| view.watch_visible_failed_tasks(cx));
+                watch_tray_downloads(&root, &shell, &session, &failures, window, cx);
+            }
+            WindowRegistry::persist_bounds(RememberedWindow::Main, client, &root, window, cx);
+            install_close_policy(window, cx);
+            root
+        },
+    );
     if handle.is_some() {
         // 启动前就已存在的插件熔断提示等：窗口就绪后补弹。
         cx.defer(crate::plugin_notices::replay_pending);
@@ -231,6 +283,17 @@ fn open_with(cx: &mut App, focus: bool) -> Option<WindowHandle<Root>> {
         cx.defer(crate::service_notices::replay_pending);
     }
     handle
+}
+
+/// 兼容性探针：旧 agent 不支持用已下载种子建任务时隐藏入口。
+fn build_supports_create_from_torrent() -> Option<fluxdown_ui_downloads::TorrentImportSupport> {
+    Some(Rc::new(|cx: &App| {
+        let session = Desktop::global(cx).session.read(cx);
+        session
+            .current_agent_snapshot()
+            .is_some_and(|snapshot| snapshot.daemon_connected)
+            && session.supports(fluxdown_protocol::method::CAPABILITY_DAEMON_CREATE_FROM_TORRENT)
+    }))
 }
 
 fn watch_tray_downloads(
@@ -347,9 +410,15 @@ fn watch_tray_downloads(
         })
         .detach();
         let readiness = check.clone();
-        cx.subscribe_in(session, window, move |_, _, _, window, cx| {
-            readiness(window, cx)
-        })
+        cx.subscribe_in(
+            session,
+            window,
+            move |_: &mut Root,
+                  _: &gpui::Entity<crate::session::AgentSession>,
+                  _: &crate::session::SessionSignal,
+                  window: &mut Window,
+                  cx: &mut gpui::Context<Root>| readiness(window, cx),
+        )
         .detach();
         check(window, cx);
     });

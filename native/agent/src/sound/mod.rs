@@ -1,7 +1,7 @@
 //! 下载事件提示音（仅桌面宿主）：agent 消费 daemon 的 `TaskNotice`，按设备本地偏好
 //! `desktop.sound.*` 在本机播放用户选择的声音。
 //!
-//! - `TaskNotice` 经 [`crate::cloud_notify::route_daemon_event`] 分流到本模块的有界通道，
+//! - `TaskNotice` 经 [`crate::task_notice::route_daemon_event`] 分流到本模块的有界通道，
 //!   仍不会进入 UI 事件流；通道满则丢弃（提示音是尽力而为的旁路效果）。
 //! - 首个事件到达后合并 [`MERGE_WINDOW`]：窗口内多种事件只播优先级最高者；同一种事件
 //!   至少间隔 [`KIND_DEBOUNCE`]（策略见 [`policy`]）。

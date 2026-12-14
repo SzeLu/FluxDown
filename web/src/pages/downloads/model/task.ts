@@ -4,6 +4,12 @@
 import { byteUnit, type FileSizeUnits } from '../../../lib/fileSizeUnits'
 import { fileKindOf } from '../../../lib/icon-pack'
 import type { FileKind } from '../../../lib/icon-pack'
+function parseUnixSeconds(text: string): number | null {
+  if (!/^[+-]?\d+$/.test(text)) return null
+  const seconds = Number(text)
+  return Number.isSafeInteger(seconds) ? seconds : 0
+}
+
 import type { TaskDto, TaskRuntimeDto } from '../../../lib/rpc'
 
 export type TaskState = 'pending' | 'downloading' | 'paused' | 'completed' | 'failed'
@@ -53,12 +59,16 @@ export interface DownloadTaskView {
   runtimeConnected: boolean
   etaSeconds: number | null
   createdAtSecs: number
+  /** 当前已完成任务的有效 Unix 秒；0 = 未完成或时间未知。组代理取成员最大值。 */
   completedAtSecs: number
   kind: FileKind
   protocol: TaskProtocol
   /** 0..1。 */
   progress: number
   state: TaskState
+  duplicateDownload: boolean
+  /** 本 fork 的 Web 只投影本机任务；保留字段以对齐共享渲染。 */
+  source: 'local' | 'remote'
   /** 文件名尚未解析（元数据加载中）。 */
   metadataPending: boolean
   url: string
@@ -69,6 +79,8 @@ export interface DownloadTaskView {
   groupId: string
   errorMessage: string
   fileMissing: boolean
+  /** Confirmed product shape, never inferred from protocol or filename. */
+  isDirectory: boolean
   /** BT 按顺序下载；远程 / 非 BT 为 false。 */
   btSequential: boolean
   /** BT 先下载首尾分块；远程 / 非 BT 为 false。 */
@@ -183,7 +195,8 @@ export function isBrowserOnlyUrl(url: string | null | undefined): boolean {
 export function parseTimestampSecs(value: string): number {
   const text = value.trim()
   if (text === '') return 0
-  if (/^\d+$/.test(text)) return Number(text)
+  const seconds = parseUnixSeconds(text)
+  if (seconds !== null) return seconds
   const ms = Date.parse(text)
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0
 }
@@ -221,11 +234,13 @@ export function buildLocalView(
     runtimeConnected,
     etaSeconds: base.etaSeconds,
     createdAtSecs: parseTimestampSecs(task.createdAt),
-    completedAtSecs: parseTimestampSecs(task.completedAt),
-    kind: fileKindOf(task.fileName),
+    completedAtSecs: task.status === 3 ? Math.max(0, parseUnixSeconds(task.completedAt.trim()) ?? 0) : 0,
+    kind: task.isDirectory ? 'directory' : fileKindOf(task.fileName),
     protocol: detectProtocol(task.url, task.fileName),
     progress: base.progress,
     state: stateOfStatus(task.status),
+    duplicateDownload: task.duplicateDownload,
+    source: 'local',
     metadataPending: task.fileName.trim() === '',
     url: task.url,
     originUrl: task.originUrl,
@@ -235,6 +250,7 @@ export function buildLocalView(
     groupId: task.groupId,
     errorMessage: task.errorMessage,
     fileMissing: task.fileMissing,
+    isDirectory: task.isDirectory,
     btSequential: task.btSequential,
     btFirstLastPiecesFirst: task.btFirstLastPiecesFirst,
     btSuperSeeding: task.btSuperSeeding,

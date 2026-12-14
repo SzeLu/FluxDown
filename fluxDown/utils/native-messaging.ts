@@ -21,18 +21,19 @@
  */
 
 import { browser } from "wxt/browser";
+import { CaptureReceiptBatch, hasQuietCaptureReceipt } from "./capture-receipts";
 import { recordConnectionDiagnostic } from "./connection-diagnostics";
+import type { DownloadNameHints } from "./download-name-hints";
 import type { NmhPortLike } from "./nmh-dedicated";
-import { createSharedChannel } from "./nmh-shared";
+import { captureReceipt, createSharedChannel, hasUnknownCaptureOutcome, type CaptureReceipt as CaptureCounts } from "./nmh-shared";
+import { sendNmhBatch } from "./nmh-download-batch";
 
 export const NMH_NAME = "com.fluxdown.nmh";
 
 // 每请求超时时间（NMH 启动 App 最多需要 ~7.5s，预留充足余量）
 const REQUEST_TIMEOUT_MS = 12000;
 
-// 熔断确认 ping 的短超时：仅用于探测 App 是否"当下可达"（liveness），
-// 无需等待 App 冷启动——下载发送阶段已用 12s×2 给过 App 充足的拉起窗口。
-// 用短超时避免回退前再额外阻塞 ~24s（review round2 发现 #3/#5 的 ~48s 卡顿）。
+// 可用性探测的短超时，不用于判断先前的建任务请求是否送达。
 const PING_TIMEOUT_MS = 4000;
 
 // 任务面板轮询超时：不走 sendWithRetry（失败即视为"未连接"，由 popup/alarm
@@ -55,14 +56,27 @@ export type RequestBody =
   | { kind: "formData"; fields: Record<string, string[]> }
   | { kind: "raw"; bytesB64: string; contentType?: string };
 
+/** Provenance from the browser's download flow; not HTTP referrer or replay inputs. */
+export interface BrowserDownloadSource {
+  pageUrl?: string;
+  firstUrl?: string;
+}
+
 export interface DownloadRequest {
   url: string;
   filename?: string;
+  /** Optional alternatives collected from the same browser interaction; never override filename. */
+  nameHints?: DownloadNameHints;
+  browserSource?: BrowserDownloadSource;
   referrer?: string;
   cookies?: string;
   headers?: Record<string, string>;
+  /** Only synthesized page referrer/UA are droppable; unknown context requires local implicit routing. */
+  routingHints?: { pageReferrer?: boolean; fallbackUserAgent?: boolean; contextUnknown?: boolean };
   fileSize?: number;
   mimeType?: string;
+  /** 明确下载 HLS 媒体；缺省按 URL 自动分派，普通文件的 MIME 不表达下载意图。 */
+  hlsHint?: boolean;
   /**
    * 浏览器原始 HTTP method。省略 = "GET"。
    * 在 form-POST 触发的下载场景下必传，否则 FluxDown 会用 GET 重发拿到错误内容。
@@ -80,8 +94,20 @@ export interface DownloadRequest {
   saveDir?: string;
 }
 
+export interface RemoteCaptureTarget {
+  remoteUrl: string;
+  manualServerId?: string;
+}
+
 export interface ApiResponse {
   success: boolean;
+  /** Known partial acceptance also prohibits replay, without implying lost replies. */
+  unsafeToReplay?: true;
+  captureReceipt?: CaptureCounts;
+  /** Confirmed acceptance across a batch, including any earlier chunks. */
+  acceptedBatchItems?: number;
+  /** Number of requests that never reached the daemon, including later chunks. */
+  skippedBatchItems?: number;
   message?: string;
   taskId?: string;
   /**
@@ -90,6 +116,12 @@ export interface ApiResponse {
    * 直接调用 native-messaging/remote-server 时不设置。
    */
   channel?: "local" | "remote";
+  /** Capture status is polled against the same server that admitted the request. */
+  captureTarget?: RemoteCaptureTarget;
+  /** The request may already have been admitted. Never replay automatically. */
+  deliveryUncertain?: true;
+  /** The native host explicitly refused the request before sending it. */
+  deliveryNotSent?: true;
   /**
    * action:"tasks" 响应携带的任务列表（仅 "tasks" action 使用，其余 action 不设置）。
    */
@@ -99,23 +131,11 @@ export interface ApiResponse {
 }
 
 /**
- * 批量下载条目——nmhSendBatchDownloadRequest 的入参形状，字段名与单条
- * DownloadRequest 完全一致，经 toBatchWireItem 精简后随 batch_download
- * action 一次性发出（含 method/body：与单条协议同构，App 侧按 URL 缓存恢复）。
+ * 批量下载条目——nmhSendBatchDownloadRequest 的入参形状，沿用单条字段名，
+ * 经 toBatchWireItem 精简后随 batch_download action 一次性发出
+ *（含 method/body：与单条协议同构，App 侧按 URL 缓存恢复）。
  */
-export interface BatchDownloadItem {
-  url: string;
-  audioUrl?: string;
-  filename?: string;
-  referrer?: string;
-  cookies?: string;
-  headers?: Record<string, string>;
-  fileSize?: number;
-  mimeType?: string;
-  method?: string;
-  body?: RequestBody;
-  saveDir?: string;
-}
+export type BatchDownloadItem = DownloadRequest;
 
 /**
  * 任务面板简要信息（action:"tasks" 响应条目，字段与 Rust 端 camelCase 契约一一对应）。
@@ -150,11 +170,12 @@ function disconnectReason(port: NmhPortLike): string | undefined {
   return undefined;
 }
 
-const shared = createSharedChannel({
+const channelOptions = {
   connect: () => browser.runtime.connectNative(NMH_NAME) as NmhPortLike,
   disconnectReason,
   record: recordConnectionDiagnostic,
-});
+};
+const shared = createSharedChannel(channelOptions);
 
 function disconnectPort() {
   shared.recycle();
@@ -166,70 +187,62 @@ async function sendMessage(
   timeoutMs: number = REQUEST_TIMEOUT_MS,
 ): Promise<ApiResponse> {
   const reply = await shared.send(action, payload, timeoutMs);
+  const receipt = captureReceipt(reply.data);
+  const malformedDownload =
+    (action === "download" || action === "batch_download") && typeof reply.success !== "boolean";
+  const uncertain = malformedDownload || reply.message === "native_delivery_uncertain" ||
+    hasUnknownCaptureOutcome(reply.data, receipt);
   return {
     success: reply.success === true,
+    unsafeToReplay: receipt && receipt.accepted > 0 && reply.success === false ? true : receipt?.unsafeToReplay,
+    captureReceipt: receipt,
     message: typeof reply.message === "string" ? reply.message : undefined,
     taskId: typeof reply.taskId === "string" ? reply.taskId : undefined,
     tasks: Array.isArray(reply.tasks) ? (reply.tasks as TaskBrief[]) : undefined,
     data: reply.data,
+    ...(uncertain ? { deliveryUncertain: true } as const : {}),
+    ...(reply.success === false && !uncertain && !receipt && (reply.message === "app_not_reached" ||
+      reply.message === "native_request_not_delivered" || reply.message === "native_messaging_unavailable" ||
+      reply.message === "postMessage failed") ? { deliveryNotSent: true } as const : {}),
   };
 }
 
-/**
- * Send a message with one retry on transient failures.
- * If the first attempt fails due to a stale port or the App not running,
- * disconnects the old port and retries once — Chrome will spawn a fresh
- * NMH process which auto-launches the App.
- */
-async function sendWithRetry(
-  action: string,
-  payload: Record<string, any>,
-  timeoutMs: number = REQUEST_TIMEOUT_MS,
+/** Reconnect once only when the action definitely did not reach the app. */
+async function sendTaskAction(
+  action: "task_op" | "open_file" | "reveal_file",
+  payload: Record<string, unknown>,
 ): Promise<ApiResponse> {
-  const result = await sendMessage(action, payload, timeoutMs);
-  if (result.success) return result;
-
-  // Retry once on transient failures (gets a fresh NMH process that auto-launches App)
-  const retryable =
-    result.message === "port disconnected" ||
-    result.message === "postMessage failed" ||
-    result.message === "app_not_running" ||
-    result.message === "timeout";
-
-  if (!retryable) return result;
+  const result = await sendMessage(action, payload);
+  if (result.success || result.deliveryUncertain || result.unsafeToReplay || !result.deliveryNotSent) return result;
   recordConnectionDiagnostic({ event: "native.retry", action, detail: result.message });
-
   disconnectPort();
+  return sendMessage(action, payload);
+}
 
-  // 「消息可能已送达但响应丢失」的失败类先 ping 探活，App 在线即判定已送达、
-  // 不重发——盲重发会让 App 重复建任务（批量场景下放大为整块重复）：
-  //   • "port disconnected"：NMH 可能在转发给 App 后才断开；
-  //   • "timeout"：postMessage 已成功（消息已进内核缓冲），NMH 大概率已转发，
-  //     只是 App 处理慢（批量建任务/冷启动）或响应丢失；
-  //   • "app_not_running"：NMH 对「管道读失败」（写已成功 = 消息已送达 App）
-  //     与「压根没连上」回的是同一文案，无法区分——按已送达保守处理，与
-  //     NMH 层「读失败不重发,防重复任务」的架构不变式一致。
-  // "postMessage failed" 不在此列：消息未进内核，重发安全。
-  const maybeDelivered =
+// The agent may start before it can settle the device-routing receipt.
+const DOWNLOAD_RECEIPT_TIMEOUT_MS = 35_000;
+
+async function sendDownloadAction(
+  action: "download" | "batch_download",
+  payload: Record<string, unknown>,
+): Promise<ApiResponse> {
+  let result = await sendMessage(action, payload, DOWNLOAD_RECEIPT_TIMEOUT_MS);
+  if (!result.success && result.deliveryNotSent && result.message === "postMessage failed") {
+    // The browser never wrote this message. Any failure after a successful write is
+    // ambiguous: probe availability separately, never use it to infer admission.
+    recordConnectionDiagnostic({ event: "native.retry", action, detail: result.message });
+    result = await sendMessage(action, payload, DOWNLOAD_RECEIPT_TIMEOUT_MS);
+  }
+  if (!result.success && !result.deliveryNotSent && !result.captureReceipt && (
+    result.message === undefined ||
     result.message === "port disconnected" ||
     result.message === "timeout" ||
-    result.message === "app_not_running";
-  if (maybeDelivered && action !== "ping") {
-    const pingResult = await sendMessage("ping", {}, timeoutMs);
-    if (pingResult.success) {
-      console.log(
-        `[FluxDown NMH] App alive after "${result.message}" — message likely delivered, skipping retry`,
-      );
-      return {
-        success: true,
-        message: "delivered (reconnected after transient failure)",
-      };
-    }
-    // ping 也失败（App 确实不在）→ 消息未被处理，重发安全
-    disconnectPort();
+    result.message === "app_not_running" ||
+    result.message.startsWith("daemon capture create failed:")
+  )) {
+    return { ...result, deliveryUncertain: true };
   }
-
-  return sendMessage(action, payload, timeoutMs);
+  return result;
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -249,10 +262,10 @@ function sanitizeReferrer(referrer: string | undefined): string {
 export async function nmhSendDownloadRequest(
   request: DownloadRequest,
 ): Promise<ApiResponse> {
-  return sendWithRetry("download", {
+  return sendDownloadAction("download", {
     ...request,
     referrer: sanitizeReferrer(request.referrer),
-  } as Record<string, any>);
+  });
 }
 
 // NMH/hub 两端对单帧强制 1MB 上限；留给 action/msg_id 等帧头开销及安全冗余，
@@ -274,14 +287,18 @@ function toBatchWireItem(item: BatchDownloadItem): Record<string, any> {
   const wire: Record<string, any> = { url: item.url };
   if (item.audioUrl) wire.audioUrl = item.audioUrl;
   if (item.filename) wire.filename = item.filename;
+  if (item.nameHints) wire.nameHints = item.nameHints;
+  if (item.browserSource) wire.browserSource = item.browserSource;
   const referrer = sanitizeReferrer(item.referrer);
   if (referrer) wire.referrer = referrer;
   if (item.cookies) wire.cookies = item.cookies;
   if (item.headers && Object.keys(item.headers).length > 0) {
     wire.headers = item.headers;
   }
+  if (item.routingHints) wire.routingHints = item.routingHints;
   if (item.fileSize != null) wire.fileSize = item.fileSize;
   if (item.mimeType) wire.mimeType = item.mimeType;
+  if (item.hlsHint) wire.hlsHint = true;
   if (item.method) wire.method = item.method;
   if (item.body) wire.body = item.body;
   if (item.saveDir) wire.saveDir = item.saveDir;
@@ -331,30 +348,25 @@ function chunkBatchWireItems(
 async function nmhSendBatchDownloadLegacy(
   items: BatchDownloadItem[],
 ): Promise<ApiResponse> {
-  const results = await Promise.allSettled(
-    items.map((item) =>
-      nmhSendDownloadRequest({
-        url: item.url,
-        audioUrl: item.audioUrl,
-        filename: item.filename || "",
-        referrer: item.referrer || "",
-        cookies: item.cookies,
-        headers: item.headers,
-        fileSize: item.fileSize,
-        mimeType: item.mimeType,
-        method: item.method,
-        body: item.body,
-        saveDir: item.saveDir,
-      }),
-    ),
-  );
+  const results = await Promise.allSettled(items.map(nmhSendDownloadRequest));
 
-  const succeeded = results.filter(
-    (r) => r.status === "fulfilled" && r.value.success,
-  ).length;
+  const receipts = new CaptureReceiptBatch(items.length);
+  let quiet = true;
+  let deliveryUncertain: true | undefined;
+  let unsafeToReplay: true | undefined;
+  results.forEach((result, itemIndex) => {
+    const response: ApiResponse = result.status === "fulfilled" ? result.value
+      : { success: false, deliveryUncertain: true };
+    deliveryUncertain ||= response.deliveryUncertain;
+    unsafeToReplay ||= response.unsafeToReplay;
+    quiet &&= hasQuietCaptureReceipt(response.data);
+    receipts.add(response, 1, () => itemIndex);
+  });
+  const { accepted: succeeded, skipped: unattempted } = receipts;
   const failed = results.length - succeeded;
+  const data = receipts.data(quiet);
 
-  if (succeeded === 0) {
+  if (deliveryUncertain || unsafeToReplay || succeeded === 0) {
     const firstError = results.find(
       (r) =>
         (r.status === "fulfilled" && !r.value.success) ||
@@ -366,11 +378,19 @@ async function nmhSendBatchDownloadLegacy(
         : firstError?.status === "rejected"
           ? String(firstError.reason)
           : "All items failed";
-    return { success: false, message: `Batch failed: ${message}` };
+    return {
+      success: false, message: `Batch failed: ${message}`, data, deliveryUncertain,
+      unsafeToReplay: succeeded > 0 ? true : unsafeToReplay,
+      acceptedBatchItems: succeeded || undefined,
+      skippedBatchItems: unattempted || undefined,
+    };
   }
 
   return {
     success: true,
+    acceptedBatchItems: succeeded,
+    skippedBatchItems: unattempted || undefined,
+    data,
     message:
       failed > 0
         ? `${succeeded}/${results.length} items sent (${failed} failed)`
@@ -388,15 +408,8 @@ async function nmhSendBatchDownloadLegacy(
  *
  * 分块：NMH 与 hub 两端都对单帧强制 1MB 上限，因此按条目 JSON 字节数贪心
  * 切块（见 chunkBatchWireItems），单块 ≤ 700KB；典型批量（数十条）落在
- * 一块内。多块时按顺序 sendWithRetry：首块唤起 App 小窗，后续块携带同一
- * 批次的剩余条目，由 App 侧 append 到已打开的窗口，不重复弹窗。
- *
- * Legacy 回退：若某块的失败响应 message 含 "unknown action"，说明连接的是
- * 不认识 batch_download action 的旧版 App——整批切换到
- * nmhSendBatchDownloadLegacy 的逐条 download 循环（保留旧实现原样，包括
- * 其 "x/y items sent (z failed)" 部分成功聚合语义）。其余失败（端口不可达、
- * 超时等）按现有语义直接返回该块的失败 ApiResponse，不做逐条回退——是否
- * 改投远程通道由上层 download-dispatch 决定。
+ * 一块内。多块按序投递；后续失败仍返回此前已入队的回执及原始条目位置。
+ * 仅首块明确回复不支持此动作时，才使用旧版的逐条发送。
  */
 export async function nmhSendBatchDownloadRequest(
   items: BatchDownloadItem[],
@@ -407,36 +420,11 @@ export async function nmhSendBatchDownloadRequest(
 
   const chunks = chunkBatchWireItems(items.map(toBatchWireItem));
 
-  let sentChunks = 0;
-  const transactionIds: string[] = [];
-  for (const chunk of chunks) {
-    const result = await sendWithRetry("batch_download", { items: chunk });
-    if (!result.success) {
-      // 部分成功守卫优先于一切回退：已有分块送达后,无论何种失败都不能
-      // 触发「全量重发」类兜底(legacy 逐条 / 远程改投都会重复已建任务)。
-      if (sentChunks > 0) {
-        return {
-          success: false,
-          message: `partial batch: ${sentChunks}/${chunks.length} chunks sent, then: ${result.message}`,
-        };
-      }
-      if (result.message?.includes("unknown action")) {
-        return nmhSendBatchDownloadLegacy(items);
-      }
-      return result;
-    }
-    sentChunks += 1;
-    const data = result.data;
-    if (data && typeof data === "object" && "transactionIds" in data && Array.isArray(data.transactionIds)) {
-      for (const id of data.transactionIds) if (typeof id === "string") transactionIds.push(id);
-    }
-  }
-
-  return {
-    success: true,
-    message: `${items.length} items sent`,
-    data: transactionIds.length > 0 ? { transactionIds } : undefined,
-  };
+  return sendNmhBatch(
+    chunks,
+    (items) => sendDownloadAction("batch_download", { items }),
+    () => nmhSendBatchDownloadLegacy(items),
+  );
 }
 
 /**
@@ -526,7 +514,7 @@ export async function nmhBrowserDownloadFail(
 /**
  * 拉取任务面板列表：全部非 completed 任务 + 最近完成 10 条。
  *
- * 有意不走 sendWithRetry：这是低频轮询（popup 打开时 + alarm 周期性刷新），
+ * 有意不重试：这是低频轮询（popup 打开时 + alarm 周期性刷新），
  * 单次失败无副作用（不像 download 那样"消息可能已送达但响应丢失"需要谨慎
  * 处理），失败直接视为"未连接"，等下一轮轮询自然恢复即可，避免重试拖长
  * 单次调用耗时。用短超时（3s）保证 UI/alarm 不被无响应的 App 卡住。
@@ -543,27 +531,22 @@ export async function nmhListTasks(): Promise<{
   return { success: true, tasks: result.tasks ?? [] };
 }
 
-/**
- * 任务操作：暂停 / 继续 / 删除。与 download 共用 sendWithRetry 语义——
- * "port disconnected" 时先 ping 确认 App 是否已收到消息，避免盲目重发；
- * 其余瞬态失败（超时/端口断开前的写失败/App 未运行）可安全重发：remove
- * 对已删除任务重发是幂等的，pause/resume 重发到达同一目标状态同样无害。
- */
+/** 任务操作：暂停 / 继续 / 删除。 */
 export async function nmhTaskOp(
   op: "pause" | "resume" | "remove",
   taskId: string,
 ): Promise<ApiResponse> {
-  return sendWithRetry("task_op", { op, taskId });
+  return sendTaskAction("task_op", { op, taskId });
 }
 
-/** 用系统默认程序打开已完成任务的文件。语义同 nmhTaskOp——重发安全。 */
+/** 用系统默认程序打开已完成任务的文件。 */
 export async function nmhOpenFile(taskId: string): Promise<ApiResponse> {
-  return sendWithRetry("open_file", { taskId });
+  return sendTaskAction("open_file", { taskId });
 }
 
-/** 在文件管理器中定位已完成任务的文件。语义同 nmhTaskOp——重发安全。 */
+/** 在文件管理器中定位已完成任务的文件。 */
 export async function nmhRevealFile(taskId: string): Promise<ApiResponse> {
-  return sendWithRetry("reveal_file", { taskId });
+  return sendTaskAction("reveal_file", { taskId });
 }
 
 // 进行中的 warmup 请求（去重：并发下载入口只发一个 warmup）
@@ -576,7 +559,7 @@ let _warmupInFlight: Promise<ApiResponse> | null = null;
  * 下载入口先发 warmup，App 启动（~0.7-1s）与 cookie/认证收集（最多 500ms）
  * 并行进行，而不是串行叠加。App 已运行时 warmup 是 ~1ms 的本地快速应答。
  *
- * 有意用 sendMessage 而非 sendWithRetry：warmup 是纯优化，失败（旧版 NMH
+ * warmup 不重试：这是纯优化，失败（旧版 NMH
  * 不识别、App 未安装）静默忽略，真正的下载发送自带完整重试链。
  * 旧版 NMH 会把 warmup 当普通消息转发给 App（App 回 unknown action），
  * 但转发前同样会 auto-launch——预热效果不变。
@@ -598,14 +581,23 @@ export async function nmhCheckFluxDownAvailable(): Promise<boolean> {
 /**
  * 带一次重连重试的可用性探测。
  *
- * 与 nmhCheckFluxDownAvailable 的区别：首次 ping 失败（超时/端口断开/app_not_running）时，
- * 断开旧端口并以全新 NMH 进程再 ping 一次。用于"是否要熔断"这类需排除瞬态失败的判定：
- * App 冷启动（NMH 拉起 App 最多 ~7.5s）或瞬时繁忙时，单次 ping 可能误报不可达，
- * 重连重试给 App 第二次机会，避免把已安装但临时不可达的 App 误判为不可用（review 发现 #3）。
+ * 用隔离端口探测，避免短超时关闭仍有任务请求在途的共享端口。
+ * App 冷启动或瞬时繁忙时首次探测可能超时，允许一次重试。
  */
 export async function nmhCheckFluxDownAvailableWithRetry(): Promise<boolean> {
-  // 用短超时（PING_TIMEOUT_MS）做重连重试探测：最坏 ~2×4s，而非 2×12s，
-  // 既保留对瞬时断连/陈旧端口的重连第二次机会，又不显著拖慢回退（review #3/#5）。
-  const result = await sendWithRetry("ping", {}, PING_TIMEOUT_MS);
-  return result.success === true;
+  const probe = createSharedChannel(channelOptions);
+  try {
+    let result = await probe.send("ping", {}, PING_TIMEOUT_MS);
+    if (!result.success && (
+      result.message === "port disconnected" || result.message === "postMessage failed" ||
+      result.message === "app_not_running" || result.message === "timeout"
+    )) {
+      recordConnectionDiagnostic({ event: "native.retry", action: "ping", detail: result.message });
+      probe.recycle();
+      result = await probe.send("ping", {}, PING_TIMEOUT_MS);
+    }
+    return result.success === true;
+  } finally {
+    probe.recycle();
+  }
 }

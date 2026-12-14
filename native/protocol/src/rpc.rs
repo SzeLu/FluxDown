@@ -35,8 +35,9 @@ pub const JSONRPC_VERSION: &str = "2.0";
 /// 已整体移除，本 fork 不递增对应版本号；v33 = 高负载自动限速游戏模式
 /// （`daemon.throttle.set`、`agent.gameMode.setManual`、`AgentSnapshot.gameMode`、
 /// `AgentEvent::GameModeChanged`）与浏览器代管 POST 下载（`TaskDto.requestMethod`、
-/// `daemon.task.browser*`）的并集（纯增量）。
-pub const PROTOCOL_VERSION: u32 = 33;
+/// `daemon.task.browser*`）的并集（纯增量）；v34 增加按客户端能力过滤的批量捕获通知
+/// `AgentEvent::CaptureBatchTasksStarted`（纯增量）。
+pub const PROTOCOL_VERSION: u32 = 34;
 /// 旧客户端不能解析 v19 起的协议语义，必须在握手时拒绝混用。
 pub const MIN_PROTOCOL_VERSION: u32 = 19;
 /// 服务收到 `system.shutdown` 而退出时的 WebSocket 关闭原因：客户端据此停止重连与重拉。
@@ -45,6 +46,8 @@ pub const CLOSE_REASON_SERVICE_QUIT: &str = "service-quit";
 /// 重连后服务版本变化即重新加载页面（SPA 内嵌于新二进制）。桌面形态的更新重启仍以
 /// [`CLOSE_REASON_SERVICE_QUIT`] 关闭，由 agent 退出后重新拉起桌面界面。
 pub const CLOSE_REASON_SERVICE_RESTART: &str = "service-restart";
+/// The agent's forwarded daemon capabilities changed; reconnect to negotiate them again.
+pub const CLOSE_REASON_CAPABILITIES_CHANGED: &str = "capabilities-changed";
 /// 客户端接收服务端 WebSocket 消息（含单帧）的上限。快照与整表替换都只带头部、任务表经
 /// `system.taskPage` 分页（每页 ≤ [`crate::TASK_PAGE_MAX_LIMIT`] 行，约 4 MB），任务数再多单帧
 /// 也不随之增长；上限留足日志等大应答的余量，同时让异常大帧尽早失败而不是吃满内存。
@@ -164,15 +167,17 @@ impl ServiceHello {
 
 /// 协商客户端与服务端共同支持的最高协议版本。
 pub fn negotiate_protocol(hello: &ClientHello) -> Result<u32, RpcErrorData> {
-    let minimum = hello.min_protocol_version.max(MIN_PROTOCOL_VERSION);
-    let maximum = hello.max_protocol_version.min(PROTOCOL_VERSION);
+    common_protocol(hello.min_protocol_version, hello.max_protocol_version)
+        .ok_or_else(|| RpcErrorData::new(ApplicationErrorCode::ProtocolIncompatible, false))
+}
+
+fn common_protocol(client_min: u32, client_max: u32) -> Option<u32> {
+    let minimum = client_min.max(MIN_PROTOCOL_VERSION);
+    let maximum = client_max.min(PROTOCOL_VERSION);
     if minimum <= maximum {
-        Ok(maximum)
+        Some(maximum)
     } else {
-        Err(RpcErrorData::new(
-            ApplicationErrorCode::ProtocolIncompatible,
-            false,
-        ))
+        None
     }
 }
 
@@ -348,12 +353,8 @@ fn validate_jsonrpc_version(version: &str) -> Result<(), RpcErrorData> {
 
 fn invalid_rpc_field(field: &str) -> RpcErrorData {
     RpcErrorData {
-        code: ApplicationErrorCode::InvalidArgument,
-        retryable: false,
         field: Some(field.to_owned()),
-        revision: None,
-        reason: None,
-        plugin_detail: None,
+        ..RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
     }
 }
 

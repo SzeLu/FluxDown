@@ -146,17 +146,22 @@ FluxDown は **MCP サーバー** を内蔵しているので、AI エージェ�
 - **認証**：Bearer トークン（`Authorization: Bearer <token>` または `X-FluxDown-Token`）。管理 API と共通です
 - **有効化**：Settings → API Service → *MCP endpoint* をオンにします（トークンは自動で生成されます）。ヘッドレスのサーバーではデフォルトで有効です
 
-### ツール（12）
+### ツール（15）
 
 | ツール | 説明 |
 |---|---|
 | `download_add` | ダウンロードのタスクを作成します（HTTP/HTTPS、FTP、マグネット、BitTorrent） |
 | `download_list` | 進捗/速度/状態とともにタスクを一覧表示します。状態での絞り込みも可能です |
-| `download_get` | ID で 1 つのタスクを取得します |
+| `download_get` | タスクと選択待ちのリクエスト `pendingSelection` を返します。選択待ちでなければ、このフィールドは `null` です |
+| `download_selection_list` | 選択待ちのリクエストを一覧表示します。`taskId` で絞り込めます |
+| `download_selection_resolve` | `taskId` と `requestId` に加え、HLS やメディアのバリエーションには `optionIndex`、BT には `fileIndices` を指定します。BT では省略または `[]` で全ファイルを選択します |
 | `download_pause` / `download_resume` | 1 つのタスクを一時停止 / 再開します |
 | `download_pause_all` / `download_resume_all` | すべてのタスクを一時停止 / 再開します |
 | `download_remove` | タスクを削除します。ダウンロードしたファイルを削除することもできます |
+| `download_verify` | ダウンロード済みファイルのハッシュを期待値と比較します |
 | `queue_list` | 名前付きのキューとその設定を一覧表示します |
+
+無人運用時は `download_add` で `autoSelect: true` を指定すると、ダイアログを開かずに BT の全ファイル、帯域幅が最大の HLS 画質、プラグインの既定値を選択します。既定は `false` です。選択待ちのリクエストは、デスクトップ、Web UI、トレイのいずれかが購読している場合にだけ表示されます。購読者がいない場合は、既定値がすぐに適用されます。
 
 ### クライアントの設定
 

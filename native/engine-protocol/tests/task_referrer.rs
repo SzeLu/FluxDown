@@ -14,6 +14,7 @@ fn task_dto_json_carries_referrer() -> Result<(), serde_json::Error> {
         downloaded_bytes: 10,
         total_bytes: 100,
         error_message: String::new(),
+        offline_failure_revision: 0,
         created_at: "1700000000".to_owned(),
         proxy_url: String::new(),
         queue_id: String::new(),
@@ -21,6 +22,8 @@ fn task_dto_json_carries_referrer() -> Result<(), serde_json::Error> {
         ignore_tls_errors: false,
         file_missing: false,
         file_clear_state: fluxdown_engine::model::FileClearState::None,
+        is_directory: false,
+        duplicate_download: false,
         completed_at: String::new(),
         file_hash: String::new(),
         segments: 0,
@@ -46,6 +49,7 @@ fn task_dto_json_carries_referrer() -> Result<(), serde_json::Error> {
         source_bytes: SourceBytes::default(),
         properties: Default::default(),
         html_only: false,
+        hls_hint: false,
         request_method: String::new(),
     };
     let dto = fluxdown_engine_protocol::task_info_to_dto(info);
@@ -73,6 +77,7 @@ fn task_dto_json_carries_persisted_source_bytes() -> Result<(), serde_json::Erro
         downloaded_bytes: 0,
         total_bytes: 0,
         error_message: String::new(),
+        offline_failure_revision: 0,
         created_at: String::new(),
         proxy_url: String::new(),
         queue_id: String::new(),
@@ -80,6 +85,8 @@ fn task_dto_json_carries_persisted_source_bytes() -> Result<(), serde_json::Erro
         ignore_tls_errors: false,
         file_missing: false,
         file_clear_state: fluxdown_engine::model::FileClearState::None,
+        is_directory: false,
+        duplicate_download: false,
         completed_at: String::new(),
         file_hash: String::new(),
         segments: 0,
@@ -109,6 +116,7 @@ fn task_dto_json_carries_persisted_source_bytes() -> Result<(), serde_json::Erro
         },
         properties: Default::default(),
         html_only: false,
+        hls_hint: false,
         request_method: String::new(),
     };
     let dto = fluxdown_engine_protocol::task_info_to_dto(info);

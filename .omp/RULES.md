@@ -1,6 +1,6 @@
 # FluxDown 粘性红线
 
-每次请求都携带，只收不可逆操作门槛、分支模型与用户拍板的产品决定；其余规范见项目根 AGENTS.md（会话开头加载）与 `.omp/rules/` 路径规则（编辑命中时注入）：
+每次请求遵守。涉及下列主题先读 `.omp/knowledge/README.md`「决定细则」同名条目。维护见 `rule://agent-docs-maintenance`。
 
 - UI 维护边界：PC 默认指 GPUI（`crates/*` 包 `fluxdown_ui_*` + `native/{agent,daemon,protocol}`）；headless Web SPA `web/` 同走 agent `/rpc`。旧 Flutter 工程、hub 与原生移动端客户端已退役，不要求维护或恢复；共享 assets、当前客户端的旧数据/主题/升级兼容与官网旧主题编辑器保留。
 - git 写操作门槛 = 用户授权：用户在本会话要求过（含 `/commit`、「提交」「推一下」「发版」）即视为已授权，核对前置条件后直接做完；未要求而想顺手做 → 先问。授权按动作粒度计（提交 ≠ 推送，打 tag ≠ 发布）。推送 v* tag 在上游会触发全平台发布流水线，不可逆（本 fork 已移除工作流，仍按不可逆对待）。

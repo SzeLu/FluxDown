@@ -392,8 +392,12 @@ impl DhtRadarView {
             },
             torrent_blob_id: None,
             unattended: false,
+            fresh_download: false,
             hint_file_size: None,
+            hls_hint: false,
             name_hint: item.name.clone(),
+            name_is_hint: false,
+            browser_source: None,
             category_route: None,
         };
         cx.spawn(async move |this, cx| {

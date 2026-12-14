@@ -15,28 +15,30 @@ use fluxdown_api::server::ApiServerConfig;
 use fluxdown_api::service::{ApiError, ApiHost};
 use fluxdown_link::{LinkError, PeerAddress};
 use fluxdown_protocol::{
-    AgentSnapshot, CreateTaskRequest, DaemonConfigSnapshot, DaemonSnapshot, DownloadRequest,
-    ErrorReason, LinkAuth, LinkPairConfirmOutcome, LinkPairConfirmRequest, LinkPairHelloRequest,
-    LinkPairHelloResponse, LinkPairRevealRequest, LinkPairRevealResponse, LinkPingInfo, PathStyle,
-    QueueDto, TaskDto,
+    AgentSnapshot, ApplicationErrorCode, CreateTaskRequest, DaemonConfigSnapshot, DaemonSnapshot,
+    DownloadRequest, ErrorReason, LinkAuth, LinkPairConfirmOutcome, LinkPairConfirmRequest,
+    LinkPairHelloRequest, LinkPairHelloResponse, LinkPairRevealRequest, LinkPairRevealResponse,
+    LinkPingInfo, PathStyle, QueueDto, TaskDto,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
 use super::{
-    ErrorContext, LinkNetworkOptions, LinkOpError, LinkService, LinkServiceParts, LinkTaskCreator,
-    lan_base_urls, resolve_receive_dir, rpc_error,
+    DaemonTaskCreator, ErrorContext, LinkNetworkOptions, LinkOpError, LinkService,
+    LinkServiceParts, LinkTaskCreateError, LinkTaskCreator, lan_base_urls, resolve_receive_dir,
+    rpc_error,
 };
 use crate::event_hub::AgentEventHub;
 use crate::state::{AgentState, StateStore};
 
 // ── 测试夹具 ───────────────────────────────────────────────────────────────
 
-/// 记录每次建任务尝试；`reject_with_dir` 时带目录的尝试一律失败（模拟目录不可写）。
+/// 记录建任务尝试；可在记录请求后模拟无法确认结果。
 #[derive(Default)]
 struct RecordingTasks {
     attempts: StdMutex<Vec<CreateTaskRequest>>,
+    names_are_hints: StdMutex<Vec<bool>>,
     routes: StdMutex<Vec<Option<fluxdown_protocol::CategoryRouteDto>>>,
     reject_with_dir: std::sync::atomic::AtomicBool,
 }
@@ -46,17 +48,19 @@ impl LinkTaskCreator for RecordingTasks {
     async fn create_task_with_route(
         &self,
         request: CreateTaskRequest,
+        name_is_hint: bool,
         category_route: Option<fluxdown_protocol::CategoryRouteDto>,
-    ) -> Result<String, ApiError> {
+    ) -> Result<String, LinkTaskCreateError> {
         let mut attempts = self.attempts.lock().unwrap();
         let reject = self
             .reject_with_dir
             .load(std::sync::atomic::Ordering::Relaxed)
             && !request.save_dir.is_empty();
         attempts.push(request);
+        self.names_are_hints.lock().unwrap().push(name_is_hint);
         self.routes.lock().unwrap().push(category_route);
         if reject {
-            return Err(ApiError::Internal("directory not writable".to_owned()));
+            return Err(LinkTaskCreateError::Unconfirmed(ApiError::Unavailable));
         }
         Ok(format!("task-{}", attempts.len()))
     }
@@ -96,7 +100,10 @@ impl ApiHost for LinkOnlyHost {
     async fn list_queues(&self) -> Result<Vec<QueueDto>, ApiError> {
         Ok(Vec::new())
     }
-    async fn submit_external(&self, _req: DownloadRequest) -> Result<(), ApiError> {
+    async fn submit_external(
+        &self,
+        _requests: Vec<DownloadRequest>,
+    ) -> Result<serde_json::Value, ApiError> {
         Err(ApiError::Unavailable)
     }
 
@@ -134,17 +141,17 @@ impl ApiHost for LinkOnlyHost {
 }
 
 /// 一个完整的互联节点：独立状态目录 + 独立身份 + 回环 HTTP 服务。
-struct Node {
+struct Node<T = RecordingTasks> {
     service: Arc<LinkService>,
     events: AgentEventHub,
     state: Arc<Mutex<AgentState>>,
     store: Arc<StateStore>,
-    tasks: Arc<RecordingTasks>,
+    tasks: Arc<T>,
     addr: SocketAddr,
     dir: PathBuf,
 }
 
-impl Drop for Node {
+impl<T> Drop for Node<T> {
     fn drop(&mut self) {
         if let Err(error) = std::fs::remove_dir_all(&self.dir) {
             tracing::warn!(path = %self.dir.display(), %error, "link test node cleanup failed");
@@ -198,6 +205,27 @@ impl Node {
     /// `wildcard`：网关监听通配地址；`advertise`：自报地址覆盖条目。两者独立，才能构造「只监听
     /// 回环、但配置了覆盖地址（反代 / 端口映射）」的节点。
     async fn start_custom(label: &str, wildcard: bool, advertise: Vec<String>) -> Node {
+        Self::start_with_tasks(
+            label,
+            wildcard,
+            advertise,
+            Arc::new(RecordingTasks::default()),
+        )
+        .await
+    }
+
+    fn attempts(&self) -> Vec<CreateTaskRequest> {
+        self.tasks.attempts.lock().unwrap().clone()
+    }
+}
+
+impl<T: LinkTaskCreator + 'static> Node<T> {
+    async fn start_with_tasks(
+        label: &str,
+        wildcard: bool,
+        advertise: Vec<String>,
+        tasks: Arc<T>,
+    ) -> Self {
         let dir = std::env::temp_dir().join(format!(
             "fluxdown-link-test-{label}-{}",
             uuid::Uuid::new_v4().simple()
@@ -222,7 +250,6 @@ impl Node {
             },
             ..DaemonSnapshot::default()
         });
-        let tasks = Arc::new(RecordingTasks::default());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let bound = if wildcard {
@@ -257,7 +284,7 @@ impl Node {
             .await
             .expect("serve link test node");
         });
-        Node {
+        Self {
             service,
             events,
             state,
@@ -275,10 +302,6 @@ impl Node {
     fn fingerprint(&self) -> String {
         self.service.api_ping_info().unwrap().fingerprint
     }
-
-    fn attempts(&self) -> Vec<CreateTaskRequest> {
-        self.tasks.attempts.lock().unwrap().clone()
-    }
 }
 
 async fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
@@ -292,7 +315,7 @@ async fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
 }
 
 /// 完整配对：`initiator` 用 `responder` 展示的码配对，响应端批准。
-async fn pair(responder: &Node, initiator: &Node) {
+async fn pair(responder: &Node<impl LinkTaskCreator + 'static>, initiator: &Node) {
     let code = responder.service.pairing_code().await.unwrap();
     let begin = initiator
         .service
@@ -595,26 +618,42 @@ async fn pairs_over_real_http_exchanges_info_and_dispatches() {
     let dir = local_abs_dir("incoming");
     let task_id = initiator
         .service
-        .dispatch(
-            &target,
-            "https://example.com/big.iso",
-            Some("big.iso"),
-            Some(&dir),
+        .rpc(
+            fluxdown_protocol::method::AGENT_LINK_DISPATCH,
+            Some(serde_json::json!({
+                "fingerprint": target,
+                "url": "https://example.com/big.iso",
+                "fileName": "big.iso",
+                "saveDir": dir,
+                "nameIsHint": true,
+            })),
         )
         .await
         .unwrap();
-    assert_eq!(task_id, "task-1");
+    assert_eq!(task_id["taskId"], "task-1");
     let default_dir_id = initiator
         .service
-        .dispatch(&target, "https://example.com/other.bin", None, None)
+        .rpc(
+            fluxdown_protocol::method::AGENT_LINK_DISPATCH,
+            Some(serde_json::json!({
+                "fingerprint": target,
+                "url": "https://example.com/other.bin",
+                "fileName": "chosen.bin",
+            })),
+        )
         .await
         .unwrap();
-    assert_eq!(default_dir_id, "task-2");
+    assert_eq!(default_dir_id["taskId"], "task-2");
     let attempts = responder.attempts();
     assert_eq!(attempts[0].url, "https://example.com/big.iso");
     assert_eq!(attempts[0].file_name, "big.iso");
     assert_eq!(attempts[0].save_dir, dir);
     assert_eq!(attempts[1].save_dir, "");
+    assert_eq!(attempts[1].file_name, "chosen.bin");
+    assert_eq!(
+        *responder.tasks.names_are_hints.lock().unwrap(),
+        [true, false]
+    );
 
     // 发起端按对端上报的路径风格校验目录：外来风格路径在发送前就被拒绝。
     let error = initiator
@@ -624,6 +663,7 @@ async fn pairs_over_real_http_exchanges_info_and_dispatches() {
             "https://example.com/x",
             None,
             Some(&foreign_abs_dir("x")),
+            false,
         )
         .await
         .unwrap_err();
@@ -647,7 +687,7 @@ async fn pairs_over_real_http_exchanges_info_and_dispatches() {
 }
 
 #[tokio::test]
-async fn receiver_falls_back_to_default_dir_and_retries_without_dir() {
+async fn receiver_uses_default_for_foreign_paths_but_never_replays_after_uncertain_creation() {
     let responder = Node::start("nas").await;
     let initiator = Node::start("laptop").await;
     pair(&responder, &initiator).await;
@@ -661,6 +701,7 @@ async fn receiver_falls_back_to_default_dir_and_retries_without_dir() {
             "https://example.com/a.bin",
             Some(&foreign_abs_dir("nope")),
             None,
+            false,
         )
         .await
         .unwrap();
@@ -674,31 +715,105 @@ async fn receiver_falls_back_to_default_dir_and_retries_without_dir() {
         );
     }
 
-    // 带目录建任务失败 → 去掉目录重试一次，任务仍然建成。
+    // daemon 可能已完成第一次请求；不能换目录再发。
     responder
         .tasks
         .reject_with_dir
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let dir = local_abs_dir("readonly");
-    let task_id = initiator
+    let mut may_have_sent = false;
+    let error = initiator
         .service
-        .dispatch(&target, "https://example.com/b.bin", None, Some(&dir))
+        .dispatch_with_delivery(
+            &target,
+            "https://example.com/b.bin",
+            Some("browser.bin"),
+            Some(&dir),
+            true,
+            Some(&mut may_have_sent),
+        )
         .await
-        .unwrap();
-    assert_eq!(task_id, "task-3");
+        .unwrap_err();
+    assert_eq!(
+        rpc_error(&error, ErrorContext::Peer).reason,
+        Some(ErrorReason::DispatchDeliveryUncertain),
+    );
+    assert!(may_have_sent, "the receiver attempted task creation");
     let attempts = responder.attempts();
-    assert_eq!(attempts.len(), 3);
+    assert_eq!(attempts.len(), 2, "exactly one call for each request");
     assert_eq!(attempts[1].save_dir, dir);
-    assert_eq!(attempts[2].save_dir, "");
+    assert_eq!(attempts[1].file_name, "browser.bin");
+    assert_eq!(
+        *responder.tasks.names_are_hints.lock().unwrap(),
+        [false, true]
+    );
     let routes = responder.tasks.routes.lock().unwrap();
     assert!(
         routes[1].is_none(),
         "explicit usable directory disables routing"
     );
+}
+
+#[tokio::test]
+async fn authenticated_link_validation_refusal_proves_no_task_was_created() {
+    let responder = Node::start("nas").await;
+    let initiator = Node::start("laptop").await;
+    pair(&responder, &initiator).await;
+    let target = responder.fingerprint();
+    // Bypass the sender's checks to exercise the authenticated receiving validator.
+    let error = initiator
+        .service
+        .manager()
+        .unwrap()
+        .dispatch(
+            &target,
+            "https://example.com/a.bin",
+            None,
+            Some("../invalid"),
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LinkError::BadPayload(message) if message == "invalid fileName"));
+    assert!(responder.attempts().is_empty());
+}
+
+#[tokio::test]
+async fn paired_receiver_seals_a_disconnected_daemon_refusal() {
+    let daemon = Arc::new(crate::daemon_client::DaemonClient::disconnected());
+    let responder = Node::start_with_tasks(
+        "nas",
+        false,
+        Vec::new(),
+        Arc::new(DaemonTaskCreator::new(daemon)),
+    )
+    .await;
+    let initiator = Node::start("laptop").await;
+    pair(&responder, &initiator).await;
+    let mut may_have_sent = false;
+    let error = initiator
+        .service
+        .dispatch_with_delivery(
+            &responder.fingerprint(),
+            "https://example.com/a.bin",
+            Some("browser.bin"),
+            None,
+            true,
+            Some(&mut may_have_sent),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        &error,
+        LinkOpError::Link(LinkError::DispatchNotDelivered)
+    ));
     assert!(
-        routes[2].is_some(),
-        "unavailable directory fallback enables routing"
+        !may_have_sent,
+        "the authenticated reply proved non-delivery"
     );
+    let data = rpc_error(&error, ErrorContext::Peer);
+    assert_eq!(data.code, ApplicationErrorCode::Unavailable);
+    assert!(!data.is_dispatch_delivery_uncertain());
 }
 
 #[tokio::test]
@@ -968,6 +1083,31 @@ async fn rpc_dispatch_maps_methods_and_errors() {
 // ── 纯函数 ─────────────────────────────────────────────────────────────────
 
 #[test]
+fn dispatch_distinguishes_offline_preflight_from_lost_receipt() {
+    use fluxdown_protocol::ApplicationErrorCode;
+
+    let offline = rpc_error(
+        &LinkOpError::Link(LinkError::Unreachable),
+        ErrorContext::Peer,
+    )
+    .confirm_dispatch_rejection();
+    assert_eq!(offline.code, ApplicationErrorCode::Unavailable);
+    assert_eq!(offline.reason, Some(ErrorReason::PeerOffline));
+    assert!(offline.dispatch_not_delivered);
+
+    let lost_receipt = rpc_error(
+        &LinkOpError::Link(LinkError::DispatchDeliveryUncertain(Box::new(
+            LinkError::Io("lost task response".into()),
+        ))),
+        ErrorContext::Peer,
+    )
+    .confirm_dispatch_rejection();
+    assert_eq!(lost_receipt.code, ApplicationErrorCode::Unavailable);
+    assert!(lost_receipt.is_dispatch_delivery_uncertain());
+    assert!(!lost_receipt.dispatch_not_delivered);
+}
+
+#[test]
 fn receive_dir_only_accepts_local_style_absolute_paths() {
     assert_eq!(resolve_receive_dir(""), None);
     assert_eq!(resolve_receive_dir("   "), None);
@@ -1229,7 +1369,7 @@ async fn peers_with_an_older_data_plane_surface_as_peer_outdated() {
 
     let error = initiator
         .service
-        .dispatch(&target, "https://example.com/x", None, None)
+        .dispatch(&target, "https://example.com/x", None, None, false)
         .await
         .unwrap_err();
     assert!(
@@ -1354,14 +1494,14 @@ async fn two_devices_pair_dispatch_follow_identity_changes_and_unpair() {
     // 下发（双向）：alpha 配对时自报了回连地址，所以 bravo 也能反向下发。
     let id = alpha
         .service
-        .dispatch(&bravo_fp, "https://example.com/a.bin", None, None)
+        .dispatch(&bravo_fp, "https://example.com/a.bin", None, None, false)
         .await
         .unwrap();
     assert_eq!(id, "task-1");
     assert_eq!(bravo.attempts()[0].url, "https://example.com/a.bin");
     let id = bravo
         .service
-        .dispatch(&alpha_fp, "https://example.com/b.bin", None, None)
+        .dispatch(&alpha_fp, "https://example.com/b.bin", None, None, false)
         .await
         .unwrap();
     assert_eq!(id, "task-1");
@@ -1408,7 +1548,7 @@ async fn two_devices_pair_dispatch_follow_identity_changes_and_unpair() {
     // 新地址没人监听：拨号先失败再回退到旧地址，下发照常成功。
     bravo
         .service
-        .dispatch(&alpha_fp, "https://example.com/c.bin", None, None)
+        .dispatch(&alpha_fp, "https://example.com/c.bin", None, None, false)
         .await
         .unwrap();
 
@@ -1450,7 +1590,7 @@ async fn two_devices_pair_dispatch_follow_identity_changes_and_unpair() {
     let before = alpha.attempts().len();
     let error = bravo
         .service
-        .dispatch(&alpha_fp, "https://example.com/d.bin", None, None)
+        .dispatch(&alpha_fp, "https://example.com/d.bin", None, None, false)
         .await
         .unwrap_err();
     assert_eq!(
@@ -1478,7 +1618,7 @@ async fn two_devices_pair_dispatch_follow_identity_changes_and_unpair() {
     .await;
     bravo
         .service
-        .dispatch(&alpha_fp, "https://example.com/e.bin", None, None)
+        .dispatch(&alpha_fp, "https://example.com/e.bin", None, None, false)
         .await
         .unwrap();
 }

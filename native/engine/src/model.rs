@@ -148,6 +148,7 @@ pub struct TaskInfo {
     pub downloaded_bytes: i64,
     pub total_bytes: i64,
     pub error_message: String,
+    pub offline_failure_revision: i64,
     /// Unix seconds 时间戳
     pub created_at: String,
     /// 单任务代理 URL(空 = 使用全局代理)。
@@ -163,6 +164,10 @@ pub struct TaskInfo {
     /// 仅对 status=3 语义有效，默认 false。
     pub file_missing: bool,
     pub file_clear_state: FileClearState,
+    /// Whether the completed primary artifact is a directory, as observed by the engine.
+    pub is_directory: bool,
+    /// The completed task points to a verified existing file.
+    pub duplicate_download: bool,
     /// 任务结束时间，Unix seconds 时间戳（空 = 尚未完成）。
     /// 记录下载真正完成（status→3）的时刻，不含插件 hook 后处理耗时。
     pub completed_at: String,
@@ -229,6 +234,8 @@ pub struct TaskInfo {
     pub properties: crate::task_edit::TaskProperties,
     /// Explicit save-as-HTML task; never a candidate for ordinary URL deduplication.
     pub html_only: bool,
+    /// 捕获方识别或换源后经正文确认的 HLS 清单标记，只对当前来源有效。
+    pub hls_hint: bool,
     /// 浏览器捕获的非 GET 请求方法（如 `POST`）；空串 = 普通 GET。
     /// 请求体不落库，前端据此在重试 / 恢复前提示用户可能重复提交表单。
     pub request_method: String,

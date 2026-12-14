@@ -37,13 +37,14 @@ import { compileBundled, createClassifier } from "@/rules/engine";
 import { createFloatButton, type FloatButtonController } from "@/ui/features/FloatButton";
 import { createDownloadNotice } from "@/ui/features/DownloadNotice";
 import { normalizeDashManifest, parseDashManifestText } from "@/utils/dash-manifest";
+import { afterDownloadClickDispatch, MAX_DOWNLOAD_HINT_URL_LENGTH, normalizeDownloadNameHints } from "@/utils/download-name-hints";
 import { isHttpUrl } from "@/utils/media-sniff";
 import { isMediaFragment } from "@/utils/media-candidates";
 import { installErrorCapture } from "@/utils/error-log";
 import { sendAction } from "@/utils/messaging";
 import { isPageChange } from "@/utils/page-nav";
 import { normalizeHlsPlaylist } from "@/utils/hls-playlist";
-import type { ResourceMessagePayload } from "@/utils/resource-types";
+import { acceptResourceReport, type ResourceMessagePayload } from "@/utils/resource-types";
 import { normalizeSniffMaxResources } from "@/utils/sniff-limit";
 
 const REPORT_BATCH_MS = 200;
@@ -149,7 +150,7 @@ export default defineContentScript({
     }
 
     // ===== 资源上报（合批 + 单页上限） =====
-    const reportedUrls = new Set<string>();
+    const reportedUrls = new Map<string, boolean>();
     let reportedCount = 0;
     /** 上限随配置变化：调高后 applyConfig → refreshSniffState 重新扫描并接上观察。 */
     const capReached = (): boolean => reportedCount >= resourceLimit();
@@ -170,8 +171,7 @@ export default defineContentScript({
         // 上限只计 DOM 来源；fetch/XHR 嗅探到的媒体不应被首屏 a[href] 挤掉
         const fromHook = r.detectedBy === "fetch-intercept" || r.detectedBy === "xhr-intercept";
         if (!fromHook && capReached()) continue;
-        if (reportedUrls.has(r.url)) continue;
-        reportedUrls.add(r.url);
+        if (!acceptResourceReport(reportedUrls, r.url, r.mimeType)) continue;
         // 整体清空防 SPA 长时间运行内存增长；background 有基于 dedupeKey 的去重兜底。
         // 阈值须高于上限，否则清空后重扫到的同一批链接会被重复计数、提前触顶。
         if (reportedUrls.size > Math.max(500, resourceLimit() * 2)) reportedUrls.clear();
@@ -500,7 +500,9 @@ export default defineContentScript({
         case "hls": {
           const playlist = normalizeHlsPlaylist(detail.playlist);
           if (!isHttpUrl(detail.url) || !playlist) return;
-          swallow(sendAction({ action: "hlsObserved", url: detail.url, playlist, pageUrl: location.href }));
+          swallow(sendAction({
+            action: "hlsObserved", url: detail.url, playlist, pageUrl: location.href, via: detail.via,
+          }));
           return;
         }
         case "preempt":
@@ -651,6 +653,28 @@ export default defineContentScript({
       swallow(sendAction({ action: "linkPress", href, download: link.hasAttribute("download") }));
     }
 
+    let downloadClickSequence = 0;
+    function onDownloadLinkClick(e: MouseEvent): void {
+      if (config?.captureDownloadNameHints !== true || !e.isTrusted || e.defaultPrevented ||
+          e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const link = e.composedPath().find((node): node is HTMLAnchorElement =>
+        node instanceof HTMLAnchorElement && node.hasAttribute("href"),
+      );
+      if (!link) return;
+      // New browsing contexts don't reliably expose the source tab in download events.
+      const target = (link.target || document.querySelector<HTMLBaseElement>("base[target]")?.target)?.toLowerCase();
+      if (target && target !== "_self") return;
+      const href = link.href;
+      if (href.length > MAX_DOWNLOAD_HINT_URL_LENGTH ||
+          (!href.startsWith("http:") && !href.startsWith("https:"))) return;
+      const hints = normalizeDownloadNameHints(link.innerText, document.title);
+      const clickId = `${tracker.sid}:${++downloadClickSequence}`;
+      swallow(sendAction({ action: "downloadLinkClick", href, clickId, ...hints }));
+      afterDownloadClickDispatch(e, (canceled) => {
+        swallow(sendAction({ action: "downloadLinkClickFinished", clickId, canceled }));
+      });
+    }
+
     function onVisibility(): void {
       if (document.visibilityState === "hidden") reportBypassKey(false);
     }
@@ -659,6 +683,7 @@ export default defineContentScript({
     window.addEventListener("keyup", onBypassKey, true);
     window.addEventListener("pointerdown", onBypassPointer, true);
     window.addEventListener("pointerdown", onLinkPress, true);
+    window.addEventListener("click", onDownloadLinkClick, true);
     window.addEventListener("blur", onBypassRelease);
     document.addEventListener("visibilitychange", onVisibility);
 
@@ -676,14 +701,10 @@ export default defineContentScript({
       if (!href || !href.toLowerCase().startsWith("magnet:")) return;
       e.preventDefault();
       e.stopPropagation();
-      sendAction({ action: "interceptMagnet", url: href, referrer: location.href })
-        .then((res) => {
-          // 未被 FluxDown 接管（被拒绝 / 后台无响应）时交还系统处理程序，避免点击变死链
-          if (!res || res.success === false) location.href = href;
-        })
-        .catch(() => {
-          location.href = href;
-        });
+      swallow(sendAction({ action: "interceptMagnet", url: href, referrer: location.href }).then((res) => {
+        // 只有明确拒绝才交还系统；后台回复丢失时也可能已成功投递。
+        if (res?.success === false && !res.deliveryUncertain) location.href = href;
+      }));
     }
     document.addEventListener("click", onClick, true);
 
@@ -705,6 +726,7 @@ export default defineContentScript({
       window.removeEventListener("keyup", onBypassKey, true);
       window.removeEventListener("pointerdown", onBypassPointer, true);
       window.removeEventListener("pointerdown", onLinkPress, true);
+      window.removeEventListener("click", onDownloadLinkClick, true);
       window.removeEventListener("blur", onBypassRelease);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pageshow", onPageShow);

@@ -165,17 +165,22 @@ FluxDown ships a built-in **MCP server** so AI agents (Claude Desktop, Cursor, C
 - **Auth**: Bearer token (`Authorization: Bearer <token>` or `X-FluxDown-Token`), shared with the management API
 - **Enable**: Settings → API Service → toggle *MCP endpoint* (a token is generated automatically); the headless server enables it by default
 
-### Tools (12)
+### Tools (15)
 
 | Tool | Description |
 |---|---|
 | `download_add` | Create a download task (HTTP/HTTPS, FTP, magnet, BitTorrent) |
 | `download_list` | List tasks with progress/speed/status, optional status filter |
-| `download_get` | Get a single task by ID |
+| `download_get` | Return the task and its `pendingSelection`, or `null` for that field when no choice is pending |
+| `download_selection_list` | List pending choices, optionally filtered by `taskId` |
+| `download_selection_resolve` | Send `taskId` and `requestId` with an `optionIndex` for HLS or variants, or `fileIndices` for BitTorrent (omit or pass `[]` for all files) |
 | `download_pause` / `download_resume` | Pause / resume one task |
 | `download_pause_all` / `download_resume_all` | Pause / resume all tasks |
 | `download_remove` | Remove a task, optionally deleting downloaded files |
+| `download_verify` | Compare a completed file with an expected digest |
 | `queue_list` | List named queues and their configuration |
+
+For headless downloads, set `autoSelect: true` on `download_add` to select all torrent files, the highest-bandwidth HLS stream and plugin defaults without prompts. The default is `false`. Pending choices appear only while a desktop, web or tray client is listening for them. Otherwise FluxDown applies defaults immediately.
 
 ### Client configuration
 

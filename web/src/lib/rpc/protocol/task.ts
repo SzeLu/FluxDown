@@ -20,10 +20,21 @@ export interface TaskEditCapabilities {
   schedule: boolean;
 }
 
+/** `daemon.task.editInfo` with `browserSourceOnly` set. */
+export interface TaskRedownloadInfo {
+  browserSource?: BrowserSource | null;
+  nameExplicit?: boolean | null;
+  /** HLS intent for playback of the original URL. */
+  hlsHint?: boolean;
+  /** Current task URL when it is known to be HLS. */
+  currentHlsUrl?: string | null;
+}
+
 /** Edit snapshot never returns cookie values; secret headers are represented by ********. */
 export interface TaskEditSnapshot {
   taskId: string;
   url: string;
+  browserSource?: BrowserSource | null;
   revision: string;
   saveDir: string;
   fileName: string;
@@ -99,9 +110,12 @@ export interface TaskDto {
   saveDir: string;
   /** 0 待处理 / 1 下载中 / 2 已暂停 / 3 已完成 / 4 出错 / 5 准备中，见 {@link TASK_STATUS}。 */
   status: number;
+  /** 自动 SHA-256 去重复用了已有文件；缺省 false，任务仍为已完成。 */
+  duplicateDownload: boolean;
   downloadedBytes: number;
   totalBytes: number;
   errorMessage: string;
+  offlineFailureRevision?: number;
   /** Unix 秒级时间戳（字符串）。 */
   createdAt: string;
   /** Optional on old daemon versions. */
@@ -115,6 +129,8 @@ export interface TaskDto {
   ignoreTlsErrors: boolean;
   /** 已完成任务的目标文件是否已被删除/移动。 */
   fileMissing: boolean;
+  /** True only when the engine has confirmed a directory product; absent on older hosts = false. */
+  isDirectory: boolean;
   /** 下载完成时刻 Unix 秒（字符串，空 = 尚未完成）。 */
   completedAt: string;
   /** 落盘文件哈希，格式 `algo=hex`（小写；空 = 尚未计算）。只对 status=3 有意义。 */
@@ -284,10 +300,15 @@ export interface DaemonCreateTaskParams {
   /** 一次性 blob 引用（与 `request.torrentB64` 互斥）。 */
   torrentBlobId?: string | null;
   unattended?: boolean;
+  /** Explicit re-download bypasses duplicate URLs and existing-file adoption. */
+  freshDownload?: boolean;
   /** 已知文件大小（字节，>0 才生效）。 */
   hintFileSize?: number | null;
+  hlsHint?: boolean;
   /** 参照文件名（浏览器捕获的原始名）：显式名缺扩展名时借它的扩展名补全。 */
   nameHint?: string | null;
+  nameIsHint?: boolean;
+  browserSource?: BrowserSource | null;
   /** 分类目录路由：`request.saveDir` 为未命中时的基准目录，引擎按初始名与完成时的最终文件名定落点。 */
   categoryRoute?: CategoryRouteDto | null;
 }
@@ -338,12 +359,16 @@ export interface TaskVerifyResult {
 export interface DaemonTaskHashParams {
   taskId: string;
   algorithm: string;
+  /** 提供时主机重新读盘核对。裸十六进制；长度取决于所选算法。 */
+  expectedHex?: string;
 }
 
 /** `daemon.task.hash` 结果。 */
 export interface TaskHashResult {
   /** 记入任务的哈希，格式同 `TaskDto.fileHash`。 */
   fileHash: string;
+  /** 仅核对模式有值；false 表示已成功读盘但摘要不一致。 */
+  matches?: boolean;
 }
 
 /** `daemon.task.createMany` 单次调用的条目上限（`CREATE_TASKS_MAX_ITEMS`）；更大的导入须按块拆分。 */
@@ -376,8 +401,12 @@ export interface CreateTaskItem {
   url: string;
   /** 空 = 从 URL / Content-Disposition 推断；允许 `子目录/文件名`。 */
   fileName?: string;
+  nameHint?: string | null;
+  nameIsHint?: boolean;
   /** `algo=hexhash`（空 = 跳过校验）。 */
   checksum?: string;
+  /** 仅此链接由浏览器识别为 HLS 媒体；缺省沿用 URL 判断。 */
+  hlsHint?: boolean;
 }
 
 /** `daemon.task.createMany` 结果：`results` 与请求 `items` 逐条同序对应。 */
@@ -391,11 +420,24 @@ export interface CreateTaskOutcome {
   error?: RpcErrorData;
 }
 
+/** Captured browser navigation, independent of the request's referrer. */
+export interface BrowserSource {
+  pageUrl?: string | null;
+  firstUrl?: string | null;
+}
+
+export interface CaptureNameHints {
+  pageTitle?: string | null;
+  linkText?: string | null;
+}
+
 /** `agent.capture.submit` 的外部下载请求载荷（DownloadRequest）。除 `url` 外全部可省略。 */
 export interface DownloadRequest {
   /** 多行 = 批量（按换行拆成多条）。 */
   url: string;
   filename?: string;
+  nameHints?: CaptureNameHints | null;
+  browserSource?: BrowserSource | null;
   /** 空 = 由宿主按分类匹配 / 默认目录决定。 */
   saveDir?: string;
   referrer?: string;
@@ -404,6 +446,7 @@ export interface DownloadRequest {
   /** >0 已知大小；-1 未知但确认是下载资源（跳过 probe）；0/null 正常 probe。 */
   fileSize?: number | null;
   mimeType?: string | null;
+  hlsHint?: boolean;
   method?: string | null;
   body?: RequestBody | null;
   audioUrl?: string | null;

@@ -1,11 +1,56 @@
 use std::sync::Arc;
 
 use base64::Engine as _;
-use fluxdown_protocol::method;
-use fluxdown_ui_downloads::{DownloadsCommand, DownloadsPort, DownloadsResult, PortFuture};
+use fluxdown_protocol::{
+    CreateTaskRequest, DaemonCreateTaskParams,
+    daemon::{BrowserSource, TaskRestartFileOutcome},
+    method,
+};
+use fluxdown_ui_downloads::{
+    BrowserRecoverySource, DownloadsCommand, DownloadsPort, DownloadsResult, PortFuture,
+};
 use serde_json::{Value, json};
 
 use crate::agent_client::AgentClient;
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RedownloadProjection {
+    name_explicit: Option<bool>,
+    browser_source: Option<BrowserSource>,
+    #[serde(default)]
+    hls_hint: bool,
+}
+
+impl RedownloadProjection {
+    fn recreate(self, request: CreateTaskRequest) -> DaemonCreateTaskParams {
+        DaemonCreateTaskParams {
+            request,
+            torrent_blob_id: None,
+            unattended: false,
+            fresh_download: true,
+            hint_file_size: None,
+            hls_hint: self.hls_hint,
+            name_hint: None,
+            // Older daemons only report browserSource; keep their prior behavior.
+            name_is_hint: self.name_explicit == Some(false),
+            browser_source: self.browser_source,
+            category_route: None,
+        }
+    }
+}
+
+async fn load_redownload_projection(
+    client: &AgentClient,
+    task_id: &str,
+) -> Result<RedownloadProjection, fluxdown_protocol::RpcErrorData> {
+    client
+        .call(
+            method::DAEMON_TASK_EDIT_INFO,
+            Some(json!({ "taskId": task_id, "browserSourceOnly": true })),
+        )
+        .await
+}
 
 pub struct AgentDownloadsPort {
     client: Arc<AgentClient>,
@@ -24,10 +69,12 @@ pub(crate) struct SubmissionGate {
     state: tokio::sync::watch::Sender<SubmissionState>,
     boundary: Arc<tokio::sync::Mutex<()>>,
     controls: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
-    pub(crate) interruption: tokio::sync::watch::Sender<Option<String>>,
-    /// 系统打开 / 拖入的链接或种子文件被 agent 拒绝（分享链接解析失败、不支持等）：
-    /// 界面据此提示用户，而不是静默什么都不发生。每次发送都会唤醒订阅者。
-    pub(crate) capture_failure: tokio::sync::watch::Sender<Option<fluxdown_protocol::RpcErrorData>>,
+    pub(crate) interruption: tokio::sync::watch::Sender<Option<SubmissionInterruption>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SubmissionInterruption {
+    pub(crate) url: Option<String>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -59,7 +106,6 @@ impl Default for SubmissionGate {
             boundary: Arc::new(tokio::sync::Mutex::new(())),
             controls: std::sync::Mutex::new(None),
             interruption: tokio::sync::watch::channel(None).0,
-            capture_failure: tokio::sync::watch::channel(None).0,
         }
     }
 }
@@ -117,6 +163,15 @@ impl SubmissionGate {
         revision
     }
 
+    pub(crate) fn interrupt(&self, url: Option<String>) {
+        self.pause();
+        self.interruption
+            .send_replace(Some(SubmissionInterruption { url }));
+        log::warn!(
+            "download import suspended after an uncertain result; the command will not be retried"
+        );
+    }
+
     #[cfg(test)]
     fn resume(&self, revision: ControlRevision) {
         self.complete_control(revision, true, true);
@@ -159,19 +214,6 @@ impl SubmissionGate {
     }
 }
 
-/// 失败后结果不确定的提交：服务端可能已落库，重发会造成重复，所以结果不确定时暂停整条导入。
-/// `CreateMany` 按 `batchId` 幂等，调用方可原样重发，不属于此类。
-fn is_non_idempotent_submission(command: &DownloadsCommand) -> bool {
-    matches!(
-        command,
-        DownloadsCommand::Create(_)
-            | DownloadsCommand::CreateGroup { .. }
-            | DownloadsCommand::SubmitTorrentFile { .. }
-            | DownloadsCommand::SeedLocal(_)
-            | DownloadsCommand::Redownload(..)
-    ) || matches!(command, DownloadsCommand::CaptureResolve(params) if params.accepted)
-}
-
 fn queue_fields(fields: &fluxdown_ui_downloads::QueueFields) -> Value {
     json!({
         "name": fields.name,
@@ -186,13 +228,12 @@ fn queue_fields(fields: &fluxdown_ui_downloads::QueueFields) -> Value {
 
 impl DownloadsPort for AgentDownloadsPort {
     fn execute(&self, command: DownloadsCommand) -> PortFuture<DownloadsResult> {
-        let submission = is_non_idempotent_submission(&command);
+        // Capture confirmations pause in transport, even if the caller cancels.
+        // CreateMany can be resent idempotently with the same batchId.
+        let torrent = matches!(&command, DownloadsCommand::SubmitTorrentFile { .. });
         let source = match &command {
             DownloadsCommand::Create(params) => Some(params.request.url.clone()),
             DownloadsCommand::CreateGroup { context, .. } => Some(context.url.clone()),
-            DownloadsCommand::CaptureResolve(params) => {
-                params.request.as_ref().map(|request| request.url.clone())
-            }
             DownloadsCommand::SubmitTorrentFile { path, .. } => Some(path.clone()),
             DownloadsCommand::SeedLocal(params) => Some(params.path.clone()),
             DownloadsCommand::Redownload(request, _) => Some(request.url.clone()),
@@ -204,7 +245,6 @@ impl DownloadsPort for AgentDownloadsPort {
         let revision = (pause || resume).then(|| self.client.submissions.begin_control(pause));
         let turn = revision.map(|_| self.client.submissions.control_turn());
         let client = self.client.clone();
-        let operation = self.execute_rpc(command);
         Box::pin(async move {
             let done = if let Some((previous, done)) = turn {
                 if let Some(previous) = previous
@@ -221,28 +261,40 @@ impl DownloadsPort for AgentDownloadsPort {
             } else {
                 None
             };
-            let result = operation.await;
+            // Read naming intent and provenance before restartFile can delete the original.
+            // A lookup failure cannot have submitted a download, so don't suspend imports.
+            let projection = if let DownloadsCommand::Redownload(_, task_id) = &command {
+                load_redownload_projection(&client, task_id).await?
+            } else {
+                RedownloadProjection::default()
+            };
+            let result = Self::execute_rpc(client.clone(), command, projection).await;
             if let Some(revision) = revision {
                 client
                     .submissions
                     .complete_control(revision, resume, result.is_ok());
             }
-            if submission
-                && result.as_ref().is_err_and(|error| {
-                    matches!(
-                        error.code,
-                        fluxdown_protocol::ApplicationErrorCode::Unavailable
-                            | fluxdown_protocol::ApplicationErrorCode::Timeout
-                    )
+            if let Some(source) = source
+                && result.as_ref().is_err_and(|error| match error.reason {
+                    Some(
+                        fluxdown_protocol::ErrorReason::RpcRequestNotSubmitted
+                        | fluxdown_protocol::ErrorReason::RpcCapabilitiesRefreshing,
+                    ) => false,
+                    // Transport already interrupted a torrent file with a lost reply.
+                    Some(fluxdown_protocol::ErrorReason::RpcReplyLost) => !torrent,
+                    _ => {
+                        !error.dispatch_not_delivered
+                            && matches!(
+                                error.code,
+                                fluxdown_protocol::ApplicationErrorCode::Unavailable
+                                    | fluxdown_protocol::ApplicationErrorCode::Timeout
+                            )
+                    }
                 })
             {
                 // The server may have committed this command. Never retry it;
                 // retain the remaining list until explicit ResumeAll after reconnect.
-                client.submissions.pause();
-                client.submissions.interruption.send_replace(source);
-                log::warn!(
-                    "download import suspended after an unavailable response; the uncertain command will not be retried"
-                );
+                client.submissions.interrupt(Some(source));
             }
             if let Some(done) = done
                 && done.send(()).is_err()
@@ -254,18 +306,66 @@ impl DownloadsPort for AgentDownloadsPort {
     }
 }
 
+async fn persisted_task(
+    client: &AgentClient,
+    task_id: String,
+) -> Result<fluxdown_protocol::TaskDto, fluxdown_protocol::RpcErrorData> {
+    client
+        .call(
+            method::DAEMON_TASK_GET,
+            Some(json!({ "taskId": task_id, "persisted": true })),
+        )
+        .await
+}
+
+#[cfg(any(windows, test))]
+pub(crate) async fn shell_task_args(
+    client: &AgentClient,
+    task_id: String,
+    reveal: bool,
+) -> Result<[String; 3], fluxdown_protocol::RpcErrorData> {
+    use fluxdown_protocol::shell_open::{OPEN_TASK_ARG, REVEAL_TASK_ARG};
+
+    let task = persisted_task(client, task_id).await?;
+    let flag = if reveal {
+        REVEAL_TASK_ARG
+    } else {
+        OPEN_TASK_ARG
+    };
+    Ok([flag.to_owned(), task.save_dir, task.file_name])
+}
+
 impl AgentDownloadsPort {
-    fn execute_rpc(&self, command: DownloadsCommand) -> PortFuture<DownloadsResult> {
-        let client = self.client.clone();
+    fn execute_rpc(
+        client: Arc<AgentClient>,
+        command: DownloadsCommand,
+        projection: RedownloadProjection,
+    ) -> PortFuture<DownloadsResult> {
         Box::pin(async move {
+            let mut capture_boundary = None;
             let (method, params) = match command {
-                DownloadsCommand::TaskEditInfo { task_id } => {
+                DownloadsCommand::ReadPersistedTask { task_id } => {
+                    let task = persisted_task(&client, task_id).await?;
+                    return Ok(DownloadsResult::PersistedTask(Box::new(task)));
+                }
+                DownloadsCommand::TaskEditInfo { ref task_id }
+                | DownloadsCommand::TaskRecoverySource { ref task_id } => {
                     let snapshot: fluxdown_protocol::TaskEditSnapshot = client
                         .call(
                             method::DAEMON_TASK_EDIT_INFO,
                             Some(json!({ "taskId": task_id })),
                         )
                         .await?;
+                    if matches!(command, DownloadsCommand::TaskRecoverySource { .. }) {
+                        let source = if snapshot.task_id == *task_id {
+                            snapshot
+                                .browser_source
+                                .and_then(|source| recovery_source(snapshot.url, source))
+                        } else {
+                            None
+                        };
+                        return Ok(DownloadsResult::TaskRecoverySource(source));
+                    }
                     return Ok(DownloadsResult::TaskEditInfo(Box::new(snapshot)));
                 }
                 DownloadsCommand::EditTask(params) => {
@@ -425,11 +525,19 @@ impl AgentDownloadsPort {
                         .await?;
                     return Ok(DownloadsResult::TaskVerify(result));
                 }
-                DownloadsCommand::HashTask { task_id, algorithm } => {
+                DownloadsCommand::HashTask {
+                    task_id,
+                    algorithm,
+                    expected_hex,
+                } => {
                     let result = client
                         .call(
                             method::DAEMON_TASK_HASH,
-                            Some(json!({ "taskId": task_id, "algorithm": algorithm })),
+                            Some(serialize(fluxdown_protocol::DaemonTaskHashParams {
+                                task_id,
+                                algorithm,
+                                expected_hex,
+                            })?),
                         )
                         .await?;
                     return Ok(DownloadsResult::TaskHash(result));
@@ -460,6 +568,10 @@ impl AgentDownloadsPort {
                         },
                     ));
                 }
+                DownloadsCommand::CreateFromTorrent { task_id } => (
+                    method::DAEMON_TASK_CREATE_FROM_TORRENT,
+                    json!({ "taskId": task_id }),
+                ),
                 DownloadsCommand::SeedLocal(params) => {
                     (method::DAEMON_TASK_SEED_LOCAL, serialize(*params)?)
                 }
@@ -511,25 +623,18 @@ impl AgentDownloadsPort {
                     (method::DAEMON_QUEUE_BOOST, json!({ "id": task_id }))
                 }
                 DownloadsCommand::Redownload(request, task_id) => {
-                    let recreate: bool = client
+                    let outcome: TaskRestartFileOutcome = client
                         .call(
                             method::DAEMON_TASK_RESTART_FILE,
                             Some(json!({ "taskId": task_id, "recreateIfPresent": true })),
                         )
                         .await?;
-                    if !recreate {
-                        return Ok(DownloadsResult::Unit);
+                    if outcome == TaskRestartFileOutcome::RestartedInPlace {
+                        return Ok(DownloadsResult::RestartedInPlace);
                     }
                     (
                         method::DAEMON_TASK_CREATE,
-                        serialize(fluxdown_protocol::DaemonCreateTaskParams {
-                            request: *request,
-                            torrent_blob_id: None,
-                            unattended: false,
-                            hint_file_size: None,
-                            name_hint: None,
-                            category_route: None,
-                        })?,
+                        serialize(projection.recreate(*request))?,
                     )
                 }
                 DownloadsCommand::MoveToQueue { task_id, queue_id } => (
@@ -605,7 +710,8 @@ impl AgentDownloadsPort {
                 DownloadsCommand::ResolveSelection(params) => {
                     (method::DAEMON_SELECTION_RESOLVE, serialize(params)?)
                 }
-                DownloadsCommand::CaptureResolve(params) => {
+                DownloadsCommand::CaptureResolve(params, boundary) => {
+                    capture_boundary = boundary;
                     (method::AGENT_CAPTURE_RESOLVE, serialize(params)?)
                 }
                 DownloadsCommand::ResolvePreview {
@@ -684,6 +790,15 @@ impl AgentDownloadsPort {
                     method::DAEMON_FS_DEFAULT_FILE_EXISTS,
                     json!({ "fileName": file_name }),
                 ),
+                DownloadsCommand::PreflightCreate(params) => {
+                    let result = client
+                        .call(method::DAEMON_TASK_PREFLIGHT_CREATE, Some(params))
+                        .await?;
+                    return Ok(DownloadsResult::CreatePreflight(result));
+                }
+                DownloadsCommand::LinkDispatch(params) => {
+                    (method::AGENT_LINK_DISPATCH, serialize(params)?)
+                }
                 // Windows 由前台界面进程拉起一次性 agent 打开，系统才会把窗口置前（见 shell_open）。
                 #[cfg(windows)]
                 DownloadsCommand::OpenTask { task_id } => {
@@ -761,13 +876,109 @@ impl AgentDownloadsPort {
                     return Err(last_conflict.unwrap_or_else(internal_error));
                 }
             };
-            let value: Value = client.call(method, Some(params)).await?;
+            let value: Value = client
+                .call_with_capture_boundary(method, Some(params), capture_boundary)
+                .await?;
             Ok(if value == json!({ "ok": true }) {
                 DownloadsResult::Unit
             } else {
                 DownloadsResult::Value(value)
             })
         })
+    }
+}
+
+fn recovery_source(
+    task_url: String,
+    source: fluxdown_protocol::daemon::BrowserSource,
+) -> Option<BrowserRecoverySource> {
+    for (url, first_request) in [(source.page_url, false), (source.first_url, true)] {
+        if let Some(url) = url
+            && let Some(origin) = browser_source_origin(&url)
+        {
+            return Some(BrowserRecoverySource {
+                task_url,
+                url,
+                origin,
+                first_request,
+            });
+        }
+    }
+    None
+}
+
+fn browser_source_origin(url: &str) -> Option<String> {
+    // Reject ambiguous authority/userinfo before the URL parser can normalize it away.
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || authority.is_empty()
+        || authority.contains('@')
+        || url.contains(|c: char| c == '\\' || c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(url).ok()?;
+    Some(parsed.origin().ascii_serialization())
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::recovery_source;
+    use fluxdown_protocol::daemon::BrowserSource;
+
+    #[test]
+    fn only_display_the_canonical_origin_of_the_preferred_page() {
+        let page = "https://BÜCHER.example:8443/secret-path?token=abc#private";
+        let selected = recovery_source(
+            "https://download.example/item".into(),
+            BrowserSource {
+                page_url: Some(page.into()),
+                first_url: Some("https://cdn.example/file".into()),
+            },
+        )
+        .expect("valid browser page");
+        assert!(!selected.first_request);
+        assert_eq!(selected.url, page);
+        assert_eq!(selected.origin, "https://xn--bcher-kva.example:8443");
+    }
+
+    #[test]
+    fn skip_invalid_sources_and_fall_back_to_a_valid_first_request() {
+        for invalid in [
+            "",
+            "javascript:alert(1)",
+            "https:///host",
+            "https://user:password@private.example/",
+            "https://@private.example/",
+            "https://private.example\\@other.example",
+            "https://[invalid]/",
+            "https://private.example:70000/",
+            "https://some.example/\nsecret",
+            "https://invalid.example\0/",
+            "https://999.999.999.999/",
+        ] {
+            let selected = recovery_source(
+                "https://download.example/item".into(),
+                BrowserSource {
+                    page_url: Some(invalid.into()),
+                    first_url: Some("http://[::1]:8080/file?signature=my-token".into()),
+                },
+            )
+            .expect("valid first request");
+            assert!(selected.first_request);
+            assert_eq!(selected.origin, "http://[::1]:8080");
+        }
+        assert!(
+            recovery_source(
+                "https://download.example/item".into(),
+                BrowserSource {
+                    page_url: None,
+                    first_url: Some("file:///private".into()),
+                },
+            )
+            .is_none()
+        );
     }
 }
 
@@ -930,6 +1141,57 @@ mod tests {
     fn torrent_without_form_options_omits_them() {
         let params = torrent_file_params("/tmp/a.torrent".to_owned(), true, None, None, None);
         assert_eq!(params, json!({ "path": "/tmp/a.torrent", "silent": true }));
+    }
+
+    #[test]
+    fn redownload_recreates_with_the_stored_name_intent_and_provenance() {
+        let page_url = "https://example.test/page";
+        for (explicit, name_is_hint) in [(Some(false), true), (Some(true), false), (None, false)] {
+            let mut response = json!({"browserSource": {"pageUrl": page_url}});
+            if let Some(explicit) = explicit {
+                response["nameExplicit"] = json!(explicit);
+            }
+            let projection: super::RedownloadProjection =
+                serde_json::from_value(response).expect("redownload metadata");
+            let request = serde_json::from_value(json!({
+                "url": "https://example.test/file",
+                "fileName": "Saved file.zip",
+                "saveDir": "/archive",
+            }))
+            .expect("saved task request");
+            let params = projection.recreate(request);
+            assert_eq!(params.request.file_name, "Saved file.zip");
+            assert_eq!(params.request.save_dir, "/archive");
+            assert!(params.fresh_download);
+            assert!(params.category_route.is_none());
+            assert_eq!(params.name_is_hint, name_is_hint);
+            assert_eq!(
+                params
+                    .browser_source
+                    .expect("original provenance")
+                    .page_url
+                    .as_deref(),
+                Some(page_url)
+            );
+        }
+    }
+
+    #[test]
+    fn redownload_preserves_hls_intent_for_an_extensionless_signed_url() {
+        let url = "https://cdn.example.test/play?signature=a%2Fb";
+        for response in [json!({"hlsHint": true}), json!({})] {
+            let expected = response.get("hlsHint").cloned();
+            let projection: super::RedownloadProjection =
+                serde_json::from_value(response).expect("redownload metadata");
+            let request = serde_json::from_value(json!({
+                "url": url,
+                "fileName": "Saved clip.mp4",
+            }))
+            .expect("saved task request");
+            let params = super::serialize(projection.recreate(request)).expect("create params");
+            assert_eq!(params["request"]["url"], url);
+            assert_eq!(params.get("hlsHint"), expected.as_ref());
+        }
     }
 }
 

@@ -911,6 +911,7 @@ function applyNonDaemonAgentEvent(snapshot: AgentSnapshot, event: Exclude<AgentE
     case 'gameModeChanged':
       return { ...snapshot, gameMode: event.data }
     case 'captureTasksStarted':
+    case 'captureBatchTasksStarted':
     case 'captureTasksResumed':
       return snapshot
   }

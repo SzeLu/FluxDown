@@ -15,6 +15,8 @@ pub mod bt_config;
 /// BitTorrent 会话与下载实现（librqbit）。仅 `bt` feature 下编译。
 #[cfg(feature = "bt")]
 pub mod bt_downloader;
+#[cfg(feature = "bt")]
+pub(crate) mod bt_durability;
 /// BT 防吸血（peer 行为检测 / 封禁账本 / 云名单应用）。与 `bt` feature 同门控。
 #[cfg(feature = "bt")]
 pub mod bt_guard;
@@ -74,6 +76,7 @@ pub mod geoip;
 pub mod hls_downloader;
 /// 下载请求发送：逐跳跟随重定向，每跳按凭据作用域重建请求头。
 pub(crate) mod http_request;
+mod http_resume;
 pub mod intercept;
 pub mod logger;
 /// 下载来源标记（Windows Zone.Identifier / macOS quarantine）。
@@ -350,6 +353,9 @@ impl Engine {
         // 空 queue_id 任务——必须先于宿主的 `manager.load_queues()`。
         db.seed_builtin_queues().await?;
         download_manager::recover_pending_file_clears(&db).await?;
+        if let Err(error) = db.recover_deleted_remux_scratch().await {
+            logger::report_warning("engine", "recover deleted remux scratch", &error);
+        }
         // 组 GC：清理无成员的孤儿组行（重启后一次性清理；无事件——首次
         // send_all_groups 由宿主主动调用触发，此处不广播）。
         if let Err(error) = db.gc_empty_groups().await {

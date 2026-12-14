@@ -7,7 +7,7 @@ use base64::Engine as _;
 use fluxdown_engine::Engine;
 use fluxdown_engine::download_manager::{
     BT_DISABLED_MESSAGE, BatchItemOutcome, BoostError, CreateGroupSpec, CreateRejection,
-    FileExistsBehavior, NewTaskSpec, TaskDone, UNSUPPORTED_PROTOCOL_MESSAGE,
+    FileExistsBehavior, NewTaskSpec, OfflineRenewalOutcome, TaskDone, UNSUPPORTED_PROTOCOL_MESSAGE,
     rejects_unsupported_protocol,
 };
 #[cfg(feature = "plugins")]
@@ -74,9 +74,13 @@ pub enum ActorOperation {
         request: Box<CreateTaskRequest>,
         torrent_file_bytes: Vec<u8>,
         hint_file_size: i64,
+        hls_hint: bool,
         /// 参照文件名（浏览器捕获的原始名），见 `DaemonCreateTaskParams::name_hint`。
         name_hint: String,
+        name_is_hint: bool,
+        browser_source: Option<fluxdown_protocol::daemon::BrowserSource>,
         unattended: bool,
+        fresh_download: bool,
         /// 分类目录路由，见 `DaemonCreateTaskParams::category_route`。
         category_route: Option<fluxdown_protocol::CategoryRouteDto>,
     },
@@ -170,6 +174,7 @@ pub enum ActorOperation {
         url: String,
         audio_url: Option<String>,
     },
+    RenewOfflineTask(Box<fluxdown_protocol::daemon::RenewOfflineTaskParams>),
     SetTaskSegments {
         task_id: String,
         segments: i32,
@@ -242,6 +247,7 @@ pub enum ActorOperation {
     HashTask {
         task_id: String,
         algorithm: fluxdown_engine::file_hash::HashAlgorithm,
+        expected_hex: Option<String>,
     },
     CreateQueue {
         name: String,
@@ -385,6 +391,7 @@ pub enum ActorResult {
     Unit,
     CleanedUnfinished(usize),
     Created(String),
+    ExistingTask(String),
     /// 清单建组：多条目为组，单条目为普通任务。
     GroupCreated(fluxdown_engine::download_manager::GroupCreation),
     /// 与 `CreateTasks` 的 `items` 逐条同序的结果。
@@ -444,6 +451,21 @@ pub enum ActorError {
         "Restore the original save location and retry Delete File Only before editing the path"
     )]
     TaskFileClearPending,
+    #[error(
+        "{}",
+        fluxdown_engine::download_manager::CHANGE_URL_CREDENTIAL_ORIGIN_ERROR
+    )]
+    ChangeUrlCredentialOrigin,
+    #[error("{}", fluxdown_engine::download_manager::CHANGE_URL_CHECKPOINT_ERROR)]
+    ChangeUrlCheckpoint,
+    #[error("Offline delivery was not changed: file operations are busy")]
+    OfflinePublicationBusy,
+    #[error("Offline delivery was not changed: the previous task operation is still finishing")]
+    OfflineTaskBusy,
+    #[error(
+        "Offline delivery was not changed: the retained video no longer matches the renewal target"
+    )]
+    OfflineTargetChanged,
     /// 删除被拒：任务文件删不掉，任务记录已保留（`in_use` = 文件正被其他程序占用）。
     #[error("{message}")]
     TaskFilesKept { in_use: bool, message: String },
@@ -509,6 +531,10 @@ pub enum MaintenanceEvent {
         ack: oneshot::Sender<Result<ActorResult, ActorError>>,
     },
     TaskEditWait(Box<task_edit::PendingEdit>),
+    TaskEditSettled {
+        settled: Box<fluxdown_engine::download_manager::SettledTaskEdit>,
+        ack: oneshot::Sender<Result<ActorResult, ActorError>>,
+    },
     TaskEditDone {
         outcome: Box<fluxdown_engine::download_manager::TaskEditOutcome>,
         ack: oneshot::Sender<Result<ActorResult, ActorError>>,
@@ -720,7 +746,7 @@ async fn run_actor(
             event = next_worker_event(&mut receivers.done, &mut redownload_timers) => match event {
                 WorkerEvent::Done(done) => {
                     arm_db_memory_trim(db_memory_trim.as_mut(), &mut db_memory_trim_armed);
-                    let request = if done.phase == fluxdown_engine::download_manager::TaskDonePhase::Finished
+                    let request = if matches!(done.phase, fluxdown_engine::download_manager::TaskDonePhase::Finished)
                         && redownloads.get(&done.task_id)
                             .is_some_and(|request| request.generation == done.generation)
                     {
@@ -1232,8 +1258,16 @@ async fn dispatch_operation(
                 }
             }
         }
-        ActorOperation::HashTask { task_id, algorithm } => {
-            match engine.manager.file_hash_future(&task_id, algorithm).await {
+        ActorOperation::HashTask {
+            task_id,
+            algorithm,
+            expected_hex,
+        } => {
+            match engine
+                .manager
+                .file_hash_future(&task_id, algorithm, expected_hex.as_deref())
+                .await
+            {
                 Ok(future) => {
                     let maintenance_tx = maintenance_tx.clone();
                     tokio::spawn(async move {
@@ -1363,8 +1397,12 @@ async fn execute_operation(
             request,
             mut torrent_file_bytes,
             hint_file_size,
+            hls_hint,
             name_hint,
+            name_is_hint,
+            browser_source,
             unattended,
+            fresh_download,
             category_route,
         } => {
             let request = *request;
@@ -1386,9 +1424,9 @@ async fn execute_operation(
             }
             let save_dir = resolve_save_dir(&engine.db, request.save_dir).await?;
             let queue_id = resolve_queue_id(&engine.db, request.queue_id).await?;
-            let task_id = engine
+            let (task_id, inserted) = engine
                 .manager
-                .create_task(NewTaskSpec {
+                .create_task_with_receipt(NewTaskSpec {
                     url: request.url,
                     save_dir,
                     file_name: request.file_name,
@@ -1396,7 +1434,15 @@ async fn execute_operation(
                     cookies: request.cookies,
                     referrer: request.referrer,
                     hint_file_size,
+                    hls_hint,
                     name_hint,
+                    name_is_hint,
+                    browser_source: browser_source.and_then(|source| {
+                        fluxdown_engine::task_edit::BrowserSource::from_urls(
+                            source.page_url.as_deref(),
+                            source.first_url.as_deref(),
+                        )
+                    }),
                     torrent_file_bytes,
                     proxy_url: request.proxy_url,
                     user_agent: request.user_agent,
@@ -1414,13 +1460,18 @@ async fn execute_operation(
                     http_password: request.http_password,
                     save_site_auth: request.save_site_auth,
                     unattended_selection: unattended,
+                    fresh_download,
                     category_route: category_route
                         .map(fluxdown_engine_protocol::category_route_to_engine),
                     ..Default::default()
                 })
                 .await
                 .ok_or_else(|| ActorError::Operation("failed to persist task".to_owned()))?;
-            return Ok(ActorResult::Created(task_id));
+            return Ok(if inserted {
+                ActorResult::Created(task_id)
+            } else {
+                ActorResult::ExistingTask(task_id)
+            });
         }
         ActorOperation::BrowserDownloadStart { params } => {
             let params = *params;
@@ -1788,6 +1839,8 @@ async fn execute_operation(
                     url: item.url,
                     save_dir: save_dir.clone(),
                     file_name: item.file_name,
+                    name_hint: item.name_hint.unwrap_or_default(),
+                    name_is_hint: item.name_is_hint,
                     segments: common.segments,
                     cookies: common.cookies.clone(),
                     referrer: common.referrer.clone(),
@@ -1795,6 +1848,7 @@ async fn execute_operation(
                     user_agent: common.user_agent.clone(),
                     queue_id: queue_id.clone(),
                     checksum: item.checksum,
+                    hls_hint: item.hls_hint,
                     ignore_tls_errors: common.ignore_tls_errors,
                     extra_headers: extra_headers.clone(),
                     start_paused: common.start_paused,
@@ -1858,7 +1912,51 @@ async fn execute_operation(
             .manager
             .change_task_url(&task_id, &url, audio_url.as_deref())
             .await
-            .map_err(ActorError::Operation)?,
+            .map_err(|error| match error.as_str() {
+                fluxdown_engine::download_manager::CHANGE_URL_CREDENTIAL_ORIGIN_ERROR => {
+                    ActorError::ChangeUrlCredentialOrigin
+                }
+                fluxdown_engine::download_manager::CHANGE_URL_CHECKPOINT_ERROR => {
+                    ActorError::ChangeUrlCheckpoint
+                }
+                _ => ActorError::Operation(error),
+            })?,
+        ActorOperation::RenewOfflineTask(params) => {
+            fn source(
+                source: fluxdown_protocol::daemon::OfflineDeliverySource,
+            ) -> fluxdown_engine::downloader::OfflineDeliverySource {
+                fluxdown_engine::downloader::OfflineDeliverySource {
+                    url: source.url,
+                    headers: source.headers,
+                    domain: source.domain.map(|domain| {
+                        fluxdown_engine::downloader::OfflineDeliveryDomain { id: domain.id }
+                    }),
+                }
+            }
+            let params = *params;
+            let outcome = engine
+                .manager
+                .renew_offline_delivery(
+                    &params.task_id,
+                    params.expected_failure_revision.ok_or_else(|| {
+                        ActorError::Operation("offline-failure-revision-required".into())
+                    })?,
+                    params.primary.map(source),
+                    params.audio.map(source),
+                )
+                .await
+                .map_err(ActorError::Operation)?;
+            match outcome {
+                OfflineRenewalOutcome::Renewed => {}
+                OfflineRenewalOutcome::PublicationBusy => {
+                    return Err(ActorError::OfflinePublicationBusy);
+                }
+                OfflineRenewalOutcome::TaskBusy => return Err(ActorError::OfflineTaskBusy),
+                OfflineRenewalOutcome::TargetChanged => {
+                    return Err(ActorError::OfflineTargetChanged);
+                }
+            }
+        }
         ActorOperation::SetTaskSegments { task_id, segments } => {
             let updated = engine
                 .manager
@@ -2454,8 +2552,11 @@ async fn commit_maintenance(
                 .manager
                 .commit_file_hash(outcome)
                 .await
-                .map(|file_hash| {
-                    ActorResult::TaskHash(fluxdown_protocol::TaskHashResult { file_hash })
+                .map(|result| {
+                    ActorResult::TaskHash(fluxdown_protocol::TaskHashResult {
+                        file_hash: result.file_hash,
+                        matches: result.matches,
+                    })
                 })
                 .map_err(file_hash_error);
             if ack.send(result).is_err() {
@@ -2493,9 +2594,26 @@ async fn commit_maintenance(
             task_edit::step(result, ack, deadline, engine, maintenance_tx).await;
         }
         MaintenanceEvent::TaskEditDone { outcome, ack } => {
+            match engine.manager.commit_task_relocation(*outcome).await {
+                Ok(cleanup) => {
+                    let tx = maintenance_tx.clone();
+                    tokio::spawn(async move {
+                        let settled = Box::new(cleanup.await);
+                        if tx
+                            .send(MaintenanceEvent::TaskEditSettled { settled, ack })
+                            .is_err()
+                        {
+                            tracing::debug!("daemon closed after task edit cleanup");
+                        }
+                    });
+                }
+                Err(error) => task_edit::reply(ack, Err(task_edit::edit_error(error))),
+            }
+        }
+        MaintenanceEvent::TaskEditSettled { settled, ack } => {
             let result = engine
                 .manager
-                .finish_task_edit(*outcome)
+                .complete_task_edit(*settled)
                 .await
                 .map(|()| ActorResult::Unit)
                 .map_err(task_edit::edit_error);
@@ -2856,7 +2974,9 @@ fn file_hash_error(error: fluxdown_engine::file_hash::FileHashError) -> ActorErr
     use fluxdown_engine::file_hash::FileHashError;
     match error {
         FileHashError::NotFound => ActorError::NotFound,
-        FileHashError::NotEligible => ActorError::InvalidArgument(error.to_string()),
+        FileHashError::NotEligible | FileHashError::InvalidExpectedHash(_) => {
+            ActorError::InvalidArgument(error.to_string())
+        }
         FileHashError::Busy => ActorError::Conflict(error.to_string()),
         // 取消只来自删除 / 重新下载 / 关停：对调用方即「任务已变化」，不是计算失败。
         FileHashError::Stale | FileHashError::Cancelled => {
@@ -2886,7 +3006,7 @@ fn log_auto_file_hash_error(task_id: &str, error: &fluxdown_engine::file_hash::F
         | FileHashError::NotEligible => {
             tracing::debug!(task_id, %error, "auto file hash discarded");
         }
-        FileHashError::Busy | FileHashError::Failed(_) => {
+        FileHashError::Busy | FileHashError::InvalidExpectedHash(_) | FileHashError::Failed(_) => {
             tracing::warn!(task_id, %error, "auto file hash failed");
         }
     }
@@ -3515,7 +3635,7 @@ async fn resolve_queue_id(
 }
 
 /// 请求未指定保存目录时依次套用设置项 `default_save_dir` 与系统下载目录。
-async fn resolve_save_dir(
+pub(crate) async fn resolve_save_dir(
     db: &fluxdown_engine::db::Db,
     requested: String,
 ) -> Result<String, ActorError> {
@@ -3538,10 +3658,12 @@ async fn resolve_save_dir(
 /// `field` 指向出问题的条目字段；`RpcErrorData` 不带文案，细节只进日志。
 fn create_task_outcome(outcome: BatchItemOutcome) -> CreateTaskOutcome {
     match outcome {
-        BatchItemOutcome::Created(task_id) => CreateTaskOutcome {
-            task_id: Some(task_id),
-            error: None,
-        },
+        BatchItemOutcome::Created(task_id) | BatchItemOutcome::Existing(task_id) => {
+            CreateTaskOutcome {
+                task_id: Some(task_id),
+                error: None,
+            }
+        }
         BatchItemOutcome::Rejected(rejection) => {
             let field = match rejection {
                 CreateRejection::BtDisabled
@@ -3553,12 +3675,8 @@ fn create_task_outcome(outcome: BatchItemOutcome) -> CreateTaskOutcome {
             CreateTaskOutcome {
                 task_id: None,
                 error: Some(RpcErrorData {
-                    code: ApplicationErrorCode::InvalidArgument,
-                    retryable: false,
                     field: Some(field.to_owned()),
-                    revision: None,
-                    plugin_detail: None,
-                    reason: None,
+                    ..RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
                 }),
             }
         }
@@ -3808,6 +3926,10 @@ fn batch_delete_result(
     >,
 ) -> Result<usize, ActorError> {
     match result {
+        Ok(outcome) if outcome.shared_outputs_failed > 0 => Err(ActorError::Operation(format!(
+            "{} task record(s) deleted, {} task(s) kept, and {} shared output(s) could not be removed",
+            outcome.deleted, outcome.failed, outcome.shared_outputs_failed
+        ))),
         Ok(outcome) if outcome.failed == 0 => Ok(outcome.deleted),
         Ok(outcome) => Err(ActorError::TaskFilesKept {
             in_use: outcome.files_in_use,
@@ -4308,8 +4430,12 @@ mod tests {
             ),
             torrent_file_bytes: torrent,
             hint_file_size: 0,
+            hls_hint: false,
             name_hint: String::new(),
+            name_is_hint: false,
+            browser_source: None,
             unattended: false,
+            fresh_download: false,
             category_route: None,
         };
         let reason = |result: Result<super::ActorResult, ActorError>| match result {
@@ -4947,6 +5073,79 @@ mod tests {
         desktop_redownload_while_worker_is_finishing(true).await;
     }
 
+    #[tokio::test]
+    async fn desktop_redownload_keeps_shared_file_owned_by_another_task() {
+        use std::sync::Arc;
+
+        use fluxdown_engine::{Engine, EngineConfig, NoopSelection, NoopSink};
+
+        let dir = std::env::temp_dir().join(format!("fluxdown_shared_{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir(&dir).await.unwrap();
+        let save_dir = dir.to_string_lossy().into_owned();
+        let mut engine = Engine::new(
+            EngineConfig {
+                max_concurrent: 1,
+                speed_limit_bps: 0,
+                upload_limit_bps: 0,
+                default_save_dir: save_dir.clone(),
+                app_data_dir: save_dir.clone(),
+                bt_config: Default::default(),
+                proxy_config: Default::default(),
+                user_agent: String::new(),
+                data_dir_override: Some(dir.clone()),
+                database_url: None,
+            },
+            Arc::new(NoopSink),
+            Arc::new(NoopSelection),
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/shared.bin", listener.local_addr().unwrap());
+        let original = dir.join("shared.bin");
+        tokio::fs::write(&original, b"original").await.unwrap();
+        for task_id in ["owner", "duplicate"] {
+            engine
+                .db
+                .insert_task(task_id, &url, "shared.bin", &save_dir, 1, 8, "", "", "", 3)
+                .await
+                .unwrap();
+        }
+        engine
+            .db
+            .set_exists_decision("duplicate", "sha256-reuse")
+            .await
+            .unwrap();
+        let events = crate::event_hub::DaemonEventHub::new(Default::default(), 32);
+        let result = super::execute_operation(
+            ActorOperation::RestartMissingFile {
+                task_id: "duplicate".into(),
+                recreate_if_present: true,
+            },
+            &mut engine,
+            &events,
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(result, super::ActorResult::Boolean(false)));
+        assert!(
+            engine
+                .db
+                .load_task_by_id("duplicate")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let owner = engine.db.load_task_by_id("owner").await.unwrap().unwrap();
+        assert_eq!((owner.status, owner.file_name.as_str()), (3, "shared.bin"));
+        assert_eq!(tokio::fs::read(&original).await.unwrap(), b"original");
+        engine.manager.shutdown().await;
+        engine.db.close().await;
+        drop(engine);
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
     async fn desktop_redownload_while_worker_is_finishing(worker_finishes: bool) {
         use std::{sync::Arc, time::Duration};
 
@@ -5131,6 +5330,196 @@ mod tests {
         assert_eq!(segments.len(), 1, "keep original checkpoint");
     }
 
+    #[cfg(feature = "bt")]
+    #[tokio::test]
+    async fn completed_torrent_rpc_verifies_artifact_and_requests_file_selection() {
+        use std::{sync::Arc, time::Duration};
+
+        use fluxdown_engine::{
+            Engine, EngineConfig,
+            bt_config::BtConfig,
+            bt_local_seed::{TorrentBuildOptions, build_torrent},
+        };
+        use fluxdown_protocol::{
+            DaemonEvent, RequestId, RpcRequest, RpcResponse, SelectionKind, ServiceEvent, method,
+        };
+        use serde_json::json;
+
+        let dir =
+            std::env::temp_dir().join(format!("fluxdown-import-rpc-{}", uuid::Uuid::new_v4()));
+        let files = dir.join("payload");
+        tokio::fs::create_dir_all(&files).await.unwrap();
+        for name in ["first.txt", "second.txt"] {
+            tokio::fs::write(files.join(name), name).await.unwrap();
+        }
+        let torrent = build_torrent(
+            &files,
+            &TorrentBuildOptions {
+                private: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        tokio::fs::remove_dir_all(files).await.unwrap();
+        tokio::fs::write(dir.join("downloaded.torrent"), &torrent)
+            .await
+            .unwrap();
+        let save_dir = dir.to_string_lossy().into_owned();
+        let address = std::net::TcpListener::bind(("::", 0)).unwrap();
+        let port = address.local_addr().unwrap().port();
+        drop(address);
+        let events = crate::event_hub::DaemonEventHub::new(Default::default(), 32);
+        let mut frames = events.subscribe();
+        let selections = crate::selection::DaemonSelection::new(events.clone());
+        selections.subscribe("artifact-test".into());
+        let mut engine = Engine::new(
+            EngineConfig {
+                max_concurrent: 1,
+                speed_limit_bps: 0,
+                upload_limit_bps: 0,
+                default_save_dir: save_dir.clone(),
+                app_data_dir: save_dir.clone(),
+                bt_config: BtConfig {
+                    enable_dht: false,
+                    enable_upnp: false,
+                    enable_utp: false,
+                    enable_lsd: false,
+                    port_start: port,
+                    port_end: port,
+                    ..Default::default()
+                },
+                proxy_config: Default::default(),
+                user_agent: String::new(),
+                data_dir_override: Some(dir.clone()),
+                database_url: None,
+            },
+            Arc::new(crate::event_hub::DaemonEngineEventSink(events.clone())),
+            Arc::new(selections.clone()),
+        )
+        .await
+        .unwrap();
+        let db = engine.db.clone();
+        let original_checksum = format!("md5={:032x}", 1);
+        db.insert_task(
+            "artifact",
+            "https://example.invalid/downloaded.torrent",
+            "downloaded.torrent",
+            &save_dir,
+            1,
+            i64::try_from(torrent.len()).unwrap(),
+            "",
+            "",
+            &original_checksum,
+            1,
+        )
+        .await
+        .unwrap();
+        db.update_task_status("artifact", 3, "").await.unwrap();
+        let source = db.load_task_by_id("artifact").await.unwrap().unwrap();
+        events.publish(DaemonEvent::TaskChanged(Box::new(
+            fluxdown_engine_protocol::task_info_to_dto(source),
+        )));
+        let receivers = crate::runtime::take_engine_receivers(&mut engine).unwrap();
+        let (actor, actor_task) = super::spawn_actor(
+            engine,
+            receivers,
+            selections.clone(),
+            events.clone(),
+            tokio_util::sync::CancellationToken::new(),
+        );
+        let blobs = Arc::new(
+            crate::blob_store::BlobStore::open(dir.join("blobs"))
+                .await
+                .unwrap(),
+        );
+        let service = crate::service::DaemonService::new(
+            crate::service_hello("artifact-test", Vec::new()),
+            events,
+            selections.clone(),
+            blobs,
+            actor.clone(),
+            db.clone(),
+            dir.clone(),
+            #[cfg(feature = "plugins")]
+            None,
+        );
+        let call = |method, params| {
+            service.call(
+                "artifact-test",
+                true,
+                RpcRequest::new(RequestId::Integer(1), method, Some(params)),
+            )
+        };
+        let artifact = dir.join("downloaded.torrent");
+        tokio::fs::write(&artifact, b"<html>Download authorization expired</html>")
+            .await
+            .unwrap();
+        let rejected = call(
+            method::DAEMON_TASK_CREATE_FROM_TORRENT,
+            json!({ "taskId": "artifact" }),
+        )
+        .await;
+        let tasks_after_rejection = db.load_all_tasks().await.unwrap();
+        tokio::fs::write(&artifact, &torrent).await.unwrap();
+
+        let imported = call(
+            method::DAEMON_TASK_CREATE_FROM_TORRENT,
+            json!({
+                "taskId": "artifact",
+            }),
+        )
+        .await;
+        let selection = if matches!(&imported, RpcResponse::Success(_)) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Ok(frame) = frames.recv().await {
+                    if let ServiceEvent::Daemon(DaemonEvent::SelectionPending(selection)) =
+                        &frame.event
+                    {
+                        return Some(selection.clone());
+                    }
+                }
+                None
+            })
+            .await
+            .expect("wait for file selection")
+        } else {
+            None
+        };
+        actor.shutdown().await.unwrap();
+        actor_task.await.unwrap();
+        drop(service);
+        db.close().await;
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+
+        let RpcResponse::Failure(rejected) = rejected else {
+            panic!("invalid torrent metainfo should fail before creating a task: {rejected:?}");
+        };
+        let data = rejected.error.data.unwrap();
+        assert_eq!(
+            data.code,
+            fluxdown_protocol::ApplicationErrorCode::InvalidArgument
+        );
+        assert_eq!(data.field.as_deref(), Some("taskId"));
+        assert_eq!(tasks_after_rejection.len(), 1);
+        assert_eq!(tasks_after_rejection[0].task_id, "artifact");
+
+        let RpcResponse::Success(imported) = imported else {
+            panic!("completed torrent should be imported: {imported:?}");
+        };
+        let selection = selection.expect("selection event");
+        assert_eq!(imported.result["taskId"], selection.task_id);
+        let SelectionKind::Bt {
+            files,
+            save_dir: selected_dir,
+        } = selection.kind
+        else {
+            panic!("import should offer BitTorrent file selection");
+        };
+        assert_eq!(selected_dir, save_dir);
+        assert_eq!(files.len(), 2);
+    }
+
     /// `daemon.task.delete`：文件删不掉时回报「任务已保留」而不是成功，任务记录与文件都在
     /// （#986：此前单任务删除吞掉清理失败，客户端误以为已删除）。
     #[tokio::test]
@@ -5207,6 +5596,42 @@ mod tests {
                 .is_some(),
             "task record is kept"
         );
+        assert!(dir.join("locked.bin").join("payload").exists());
+
+        // With all references selected, shared cleanup takes place after the
+        // record transaction. A failed unlink must not claim either row survived.
+        engine
+            .db
+            .insert_task(
+                "duplicate",
+                "https://example.invalid/duplicate.bin",
+                "locked.bin",
+                &dir_text,
+                8,
+                0,
+                "",
+                "",
+                "",
+                3,
+            )
+            .await
+            .expect("insert duplicate");
+        let result = execute_operation(
+            ActorOperation::DeleteTasks {
+                task_ids: vec!["done".to_owned(), "duplicate".to_owned()],
+                delete_files: true,
+            },
+            &mut engine,
+            &events,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(ActorError::Operation(message)) if message.contains("2 task record(s) deleted")
+        ));
+        for id in ["done", "duplicate"] {
+            assert!(engine.db.load_task_by_id(id).await.unwrap().is_none());
+        }
         assert!(dir.join("locked.bin").join("payload").exists());
 
         drop(engine);
@@ -5625,6 +6050,18 @@ mod tests {
             !dir.join("disc.iso").exists(),
             "source removed after commit"
         );
+        tokio::fs::remove_file(target.join("disc.iso"))
+            .await
+            .expect("simulate file removed after task completed");
+        let next_target = dir.join("another destination");
+        let result = move_to(&next_target).await;
+        assert!(
+            matches!(result, Err(ActorError::TaskStateConflict(message))
+                if message.contains("Restore it to its original location")),
+            "missing source should require restoring the file, not changing the destination"
+        );
+        assert!(!next_target.exists());
+
         let task = engine
             .db
             .load_task_by_id("ed2k")
@@ -5713,6 +6150,7 @@ mod tests {
             ActorOperation::HashTask {
                 task_id: "done".to_owned(),
                 algorithm: sha256,
+                expected_hex: None,
             },
             ack,
             &mut engine,
@@ -5728,7 +6166,10 @@ mod tests {
         let expected =
             "sha256=2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".to_owned();
         match response.await.expect("hash acknowledged") {
-            Ok(super::ActorResult::TaskHash(result)) => assert_eq!(result.file_hash, expected),
+            Ok(super::ActorResult::TaskHash(result)) => {
+                assert_eq!(result.file_hash, expected);
+                assert_eq!(result.matches, None, "legacy requests only compute");
+            }
             _ => panic!("completed single-file task must be hashed"),
         }
         let done = engine
@@ -5739,10 +6180,48 @@ mod tests {
             .expect("done exists");
         assert_eq!(done.file_hash, expected);
 
+        // Matching the previous hash is not enough: explicit verification reads the file again.
+        tokio::fs::write(dir.join("hello.txt"), b"world")
+            .await
+            .expect("replace landed bytes");
+        let (ack, response) = tokio::sync::oneshot::channel();
+        super::dispatch_operation(
+            ActorOperation::HashTask {
+                task_id: "done".to_owned(),
+                algorithm: sha256,
+                expected_hex: Some(expected.strip_prefix("sha256=").unwrap().to_uppercase()),
+            },
+            ack,
+            &mut engine,
+            &events,
+            &maintenance_tx,
+        )
+        .await;
+        let event = maintenance_rx.recv().await.expect("verification result");
+        super::commit_maintenance(event, &mut engine, &events, &maintenance_tx).await;
+        let Ok(super::ActorResult::TaskHash(result)) =
+            response.await.expect("verification acknowledged")
+        else {
+            panic!("a mismatch is a successful verification");
+        };
+        assert_eq!(result.matches, Some(false));
+        assert_eq!(
+            result.file_hash,
+            "sha256=486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7"
+        );
+        let verified = engine
+            .db
+            .load_task_by_id("done")
+            .await
+            .expect("load verified task")
+            .expect("verified task exists");
+        assert_eq!(verified.file_hash, result.file_hash);
+        assert_eq!(verified.checksum, done.checksum);
+
         // 计算期间任务被重新下载：结果作废，不写回。
         let job = engine
             .manager
-            .file_hash_future("again", sha256)
+            .file_hash_future("again", sha256, None)
             .await
             .expect("eligible");
         engine
@@ -5775,6 +6254,7 @@ mod tests {
                 ActorOperation::HashTask {
                     task_id: task_id.to_owned(),
                     algorithm: sha256,
+                    expected_hex: None,
                 },
                 ack,
                 &mut engine,
@@ -5840,7 +6320,10 @@ mod tests {
         let item = |url: &str, checksum: &str| fluxdown_protocol::CreateTaskItem {
             url: url.to_owned(),
             file_name: String::new(),
+            name_hint: None,
+            name_is_hint: false,
             checksum: checksum.to_owned(),
+            hls_hint: false,
         };
         let operation = || ActorOperation::CreateTasks {
             batch_id: "batch-1".to_owned(),
@@ -5953,7 +6436,10 @@ mod tests {
         let item = |url: &str| fluxdown_protocol::CreateTaskItem {
             url: url.to_owned(),
             file_name: String::new(),
+            name_hint: None,
+            name_is_hint: false,
             checksum: String::new(),
+            hls_hint: false,
         };
         let operation = ActorOperation::CreateTasks {
             batch_id: "route-batch".to_owned(),
@@ -5968,6 +6454,12 @@ mod tests {
             items: vec![
                 item("http://127.0.0.1:1/photo.jpg"),
                 item("http://127.0.0.1:1/notes.txt"),
+                fluxdown_protocol::CreateTaskItem {
+                    url: "http://127.0.0.1:1/download?response-content-disposition=attachment%3B%20filename%3Da.zip".to_owned(),
+                    file_name: "Invoice".to_owned(),
+                    name_hint: Some("observed.jpg".to_owned()),
+                    ..Default::default()
+                },
             ],
             category_route: Some(fluxdown_protocol::CategoryRouteDto {
                 rules: vec![fluxdown_protocol::CategoryRuleDto {
@@ -5992,7 +6484,7 @@ mod tests {
                 .all(|r| r.task_id.is_some() && r.error.is_none())
         );
         let stored = engine.db.load_all_tasks().await.expect("load tasks");
-        assert_eq!(stored.len(), 2);
+        assert_eq!(stored.len(), 3);
         let save_dir_of = |url_tail: &str| {
             stored
                 .iter()
@@ -6007,6 +6499,12 @@ mod tests {
             save_dir_of("notes.txt").as_deref(),
             Some(base_text.as_str())
         );
+        let invoice = stored
+            .iter()
+            .find(|task| task.url.contains("response-content-disposition="))
+            .expect("Invoice task");
+        assert_eq!(invoice.file_name, "Invoice.jpg");
+        assert_eq!(invoice.save_dir, images_text);
 
         drop(engine);
         if let Err(error) = tokio::fs::remove_dir_all(dir).await {

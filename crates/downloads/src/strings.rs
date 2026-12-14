@@ -18,6 +18,7 @@ pub(crate) enum GroupCountTone {
 #[derive(Clone)]
 pub(crate) struct DownloadStrings {
     pub(crate) task_edit_title: SharedString,
+    pub(crate) create_from_torrent: SharedString,
     pub(crate) category_archive: SharedString,
     pub(crate) category_audio: SharedString,
     pub(crate) category_document: SharedString,
@@ -79,12 +80,15 @@ pub(crate) struct DownloadStrings {
     pub(crate) main_queue: SharedString,
     pub(crate) open_file: SharedString,
     pub(crate) open_folder: SharedString,
+    /// 右键「复制文件」：产物以文件写入系统剪贴板。
+    pub(crate) copy_file: SharedString,
     pub(crate) directory_default: SharedString,
     pub(crate) directory_external: SharedString,
     pub(crate) directory_unknown: SharedString,
     pub(crate) sidebar_queues: SharedString,
     pub(crate) status_all: SharedString,
     pub(crate) status_completed: SharedString,
+    status_duplicate_download: SharedString,
     pub(crate) status_downloading: SharedString,
     pub(crate) status_error: SharedString,
     pub(crate) task_error_post_only_endpoint: SharedString,
@@ -93,6 +97,9 @@ pub(crate) struct DownloadStrings {
     pub(crate) task_error_browser_handoff_source_missing: SharedString,
     task_error_unexpected_html: SharedString,
     task_error_html_changed: SharedString,
+    task_error_unverified_source: SharedString,
+    task_error_hls_replacement_invalid: SharedString,
+    task_error_hls_replacement_too_large: SharedString,
     pub(crate) status_incomplete: SharedString,
     pub(crate) status_paused: SharedString,
     pub(crate) status_seeding: SharedString,
@@ -204,6 +211,7 @@ pub(crate) struct DownloadStrings {
 impl DownloadStrings {
     pub(crate) fn from_translator(translator: &Translator) -> Self {
         Self {
+            create_from_torrent: shared(translator.text("createFromTorrentAction")),
             category_archive: shared(translator.text(keys::CATEGORY_ARCHIVE)),
             category_audio: shared(translator.text(keys::CATEGORY_AUDIO)),
             category_document: shared(translator.text(keys::CATEGORY_DOCUMENT)),
@@ -275,12 +283,14 @@ impl DownloadStrings {
             resume_all_queue_stopped: shared(translator.text("resumeAllQueueStopped")),
             open_file: shared(translator.text("openFile")),
             open_folder: shared(translator.text("openFolder")),
+            copy_file: shared(translator.text("copyFileAction")),
             directory_default: shared(translator.text("viewDirectoryDefault")),
             directory_external: shared(translator.text("viewDirectoryExternal")),
             directory_unknown: shared(translator.text("viewDirectoryUnknown")),
             sidebar_queues: shared(translator.text(keys::SIDEBAR_QUEUES)),
             status_all: shared(translator.text(keys::TAB_ALL)),
             status_completed: shared(translator.text(keys::STATUS_COMPLETED)),
+            status_duplicate_download: shared(translator.text("statusDuplicateDownload")),
             status_downloading: shared(translator.text(keys::STATUS_DOWNLOADING)),
             status_error: shared(translator.text(keys::STATUS_ERROR)),
             task_error_post_only_endpoint: shared(translator.text("taskErrorPostOnlyEndpoint")),
@@ -291,6 +301,13 @@ impl DownloadStrings {
             ),
             task_error_unexpected_html: shared(translator.text("taskErrorUnexpectedHtml")),
             task_error_html_changed: shared(translator.text("taskErrorHtmlChanged")),
+            task_error_unverified_source: shared(translator.text("taskErrorUnverifiedSource")),
+            task_error_hls_replacement_invalid: shared(
+                translator.text("taskErrorHlsReplacementInvalid"),
+            ),
+            task_error_hls_replacement_too_large: shared(
+                translator.text("taskErrorHlsReplacementTooLarge"),
+            ),
             status_incomplete: shared(translator.text("tabDownloading")),
             status_paused: shared(translator.text(keys::STATUS_PAUSED)),
             status_seeding: shared(translator.text("statusSeeding")),
@@ -535,6 +552,8 @@ impl DownloadStrings {
             } else {
                 self.status_seeding.clone()
             }
+        } else if task.state == crate::model::TaskState::Completed && task.duplicate_download {
+            self.status_duplicate_download.clone()
         } else {
             self.state_label(task.state)
         }
@@ -733,6 +752,7 @@ pub(crate) struct NewDownloadStrings {
     pub(crate) threads_custom_hint: SharedString,
     pub(crate) rename: SharedString,
     pub(crate) rename_placeholder: SharedString,
+    pub(crate) preflight_file_exists: SharedString,
     pub(crate) advanced: SharedString,
     pub(crate) http_auth: SharedString,
     pub(crate) http_auth_desc: SharedString,
@@ -782,6 +802,24 @@ pub(crate) struct NewDownloadStrings {
     start_tooltip: SharedString,
     pub(crate) main_queue: SharedString,
     pub(crate) later_queue: SharedString,
+    pub(crate) download_to: SharedString,
+    pub(crate) download_to_hint: SharedString,
+    pub(crate) this_device: SharedString,
+    pub(crate) device_online: SharedString,
+    pub(crate) device_offline: SharedString,
+    pub(crate) device_presence_unknown: SharedString,
+    pub(crate) device_lan_tag: SharedString,
+    pub(crate) target_paired_offline_hint: SharedString,
+    pub(crate) remote_options_hint: SharedString,
+    pub(crate) remote_dir_hint: SharedString,
+    remote_dir_default: SharedString,
+    pub(crate) remote_dir_use_default: SharedString,
+    path_invalid: SharedString,
+    dispatched: SharedString,
+    dispatched_offline: SharedString,
+    link_dispatched: SharedString,
+    dispatch_partial: SharedString,
+    pub(crate) dispatch_failed: SharedString,
     import_cancelled: SharedString,
     import_partial: SharedString,
 }
@@ -838,6 +876,7 @@ impl NewDownloadStrings {
             )),
             rename: shared(translator.text("renameOptional")),
             rename_placeholder: shared(translator.text("autoDetectFilename")),
+            preflight_file_exists: shared(translator.text("downloadPreflightFileExists")),
             advanced: shared(translator.text("taskProxyAdvanced")),
             http_auth: shared(translator.text("taskHttpAuth")),
             http_auth_desc: shared(translator.text("taskHttpAuthDesc")),
@@ -887,6 +926,24 @@ impl NewDownloadStrings {
             start_tooltip: shared(translator.text("startIntoQueueTooltip")),
             main_queue: shared(translator.text(keys::MAIN_QUEUE)),
             later_queue: shared(translator.text(keys::LATER_QUEUE)),
+            download_to: shared(translator.text("downloadTo")),
+            download_to_hint: shared(translator.text("downloadToHint")),
+            this_device: shared(translator.text("thisDevice")),
+            device_online: shared(translator.text("deviceOnline")),
+            device_offline: shared(translator.text("deviceOffline")),
+            device_presence_unknown: shared(translator.text("devicePresenceUnknown")),
+            device_lan_tag: shared(translator.text("deviceLocalTag")),
+            target_paired_offline_hint: shared(translator.text("errReasonPeerOffline")),
+            remote_options_hint: shared(translator.text("downloadToRemoteOptionsIgnored")),
+            remote_dir_hint: shared(translator.text("downloadToRemoteDirHint")),
+            remote_dir_default: shared(translator.text("downloadToRemoteDirDefault")),
+            remote_dir_use_default: shared(translator.text("downloadToRemoteDirUseDefault")),
+            path_invalid: shared(translator.text("downloadToPathInvalid")),
+            dispatched: shared(translator.text("downloadToDispatched")),
+            dispatched_offline: shared(translator.text("downloadToDispatchedOffline")),
+            link_dispatched: shared(translator.text("linkDispatchedToDevice")),
+            dispatch_partial: shared(translator.text("downloadToPartial")),
+            dispatch_failed: shared(translator.text("dispatchFailed")),
             import_cancelled: shared(translator.text("importCancelled")),
             import_partial: shared(translator.text("importPartial")),
         }
@@ -971,6 +1028,56 @@ impl NewDownloadStrings {
         }
     }
 
+    /// 远端保存目录输入框占位：目标设备自报的默认目录（无则「目标设备默认目录」）。
+    pub(crate) fn remote_dir_placeholder(&self, default_dir: Option<&str>) -> SharedString {
+        match default_dir {
+            Some(dir) => SharedString::from(self.remote_dir_default.replace("{dir}", dir)),
+            None => self.remote_dir_use_default.clone(),
+        }
+    }
+
+    /// 保存目录不是目标路径风格的绝对路径时的错误提示（带该风格的示例）。
+    pub(crate) fn path_invalid_text(
+        &self,
+        style: Option<fluxdown_protocol::PathStyle>,
+    ) -> SharedString {
+        let example = match style {
+            Some(fluxdown_protocol::PathStyle::Windows) => r"C:\Downloads",
+            _ => "/home/user/Downloads",
+        };
+        SharedString::from(self.path_invalid.replace("{example}", example))
+    }
+
+    /// 下发成功提示；目标离线（云设备）时说明上线后才执行；直连下发是一次性投递，
+    /// 提示进度要在目标设备上查看。
+    pub(crate) fn format_dispatched(
+        &self,
+        count: usize,
+        device: &str,
+        offline: bool,
+        direct: bool,
+    ) -> String {
+        if direct {
+            return self.link_dispatched.replace("{device}", device);
+        }
+        let template = if offline {
+            &self.dispatched_offline
+        } else {
+            &self.dispatched
+        };
+        template
+            .replace("{count}", &count.to_string())
+            .replace("{device}", device)
+    }
+
+    /// 部分成功 / 部分失败提示。
+    pub(crate) fn format_partial(&self, ok: usize, failed: usize, device: &str) -> String {
+        self.dispatch_partial
+            .replace("{ok}", &ok.to_string())
+            .replace("{failed}", &failed.to_string())
+            .replace("{device}", device)
+    }
+
     /// 已取消导入：`已取消导入：已添加 {added} / 共 {total}`。
     pub(crate) fn format_import_cancelled(&self, added: usize, total: usize) -> String {
         self.import_cancelled
@@ -999,11 +1106,15 @@ pub(crate) fn error_text(
 ) -> String {
     use fluxdown_protocol::{ApplicationErrorCode, ErrorReason};
     let reason_key = error.reason.and_then(|reason| match reason {
+        ErrorReason::TargetDeviceOffline => Some("errReasonTargetDeviceOffline"),
+        ErrorReason::DispatchDeliveryUncertain => Some("dispatchDeliveryUncertain"),
         ErrorReason::TaskStateConflict => Some("errReasonTaskStateConflict"),
         ErrorReason::SaveDirUnavailable => Some("errReasonSaveDirUnavailable"),
         ErrorReason::TaskFilesInUse => Some("errReasonTaskFilesInUse"),
         ErrorReason::TaskFilesNotDeleted => Some("errReasonTaskFilesNotDeleted"),
         ErrorReason::TaskFileClearPending => Some("errReasonTaskFileClearPending"),
+        ErrorReason::ChangeUrlCredentialOrigin => Some("errReasonChangeUrlCredentialOrigin"),
+        ErrorReason::ChangeUrlCheckpoint => Some("errReasonChangeUrlCheckpoint"),
         ErrorReason::BrowserRequestRequired => Some("taskErrorPostOnlyResume"),
         ErrorReason::TaskRestartTimeout => Some("errReasonTaskRestartTimeout"),
         ErrorReason::SessionExpired => Some("errReasonSessionExpired"),
@@ -1083,6 +1194,11 @@ impl DownloadStrings {
                 &self.task_error_browser_handoff_source_missing
             }
             HTML_RESPONSE_CHANGED_MESSAGE => &self.task_error_html_changed,
+            fluxdown_protocol::daemon::UNVERIFIED_SOURCE_ERROR => {
+                &self.task_error_unverified_source
+            }
+            HLS_REPLACEMENT_INVALID => &self.task_error_hls_replacement_invalid,
+            HLS_REPLACEMENT_TOO_LARGE => &self.task_error_hls_replacement_too_large,
             _ => raw,
         }
     }
@@ -1103,6 +1219,11 @@ const BROWSER_HANDOFF_SOURCE_MISSING_MESSAGE: &str =
 const UNEXPECTED_HTML_PREFIX: &str = "server returned HTML page (Content-Type: ";
 const HTML_RESPONSE_CHANGED_MESSAGE: &str =
     "the server did not return a complete HTML page; nothing was saved";
+
+// Exact diagnostics persisted by hls_downloader/root.rs::inspect_replacement.
+const HLS_REPLACEMENT_INVALID: &str =
+    "replacement URL did not return an HLS playlist or a recognizable file";
+const HLS_REPLACEMENT_TOO_LARGE: &str = "replacement HLS playlist exceeds 16 MiB";
 
 pub(crate) fn is_unexpected_html(error: &str) -> bool {
     error.starts_with(UNEXPECTED_HTML_PREFIX)
@@ -1204,7 +1325,33 @@ mod tests {
     }
 
     #[test]
-    fn post_only_errors_are_localized_and_others_pass_through()
+    fn hls_replacement_errors_use_the_active_locale() -> Result<(), fluxdown_ui_i18n::I18nError> {
+        let catalog = fluxdown_ui_i18n::I18nCatalog::load_embedded()?;
+        for locale in ["en", "zh"] {
+            let translator = catalog.translator(locale);
+            let strings = DownloadStrings::from_translator(&translator);
+            for (raw, key) in [
+                (
+                    super::HLS_REPLACEMENT_INVALID,
+                    "taskErrorHlsReplacementInvalid",
+                ),
+                (
+                    super::HLS_REPLACEMENT_TOO_LARGE,
+                    "taskErrorHlsReplacementTooLarge",
+                ),
+            ] {
+                let localized = strings.task_error_text(&format!(" {raw}\n")).to_owned();
+                assert_eq!(localized, translator.text(key));
+                assert_ne!(localized, raw);
+                let extended = format!("{raw} (extra detail)");
+                assert_eq!(strings.task_error_text(&extended), extended);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn known_task_errors_are_localized_and_others_pass_through()
     -> Result<(), fluxdown_ui_i18n::I18nError> {
         let catalog = fluxdown_ui_i18n::I18nCatalog::load_embedded()?;
         let translator = catalog.translator("en");
@@ -1233,6 +1380,10 @@ mod tests {
         assert_eq!(
             super::error_text(&translator, &error),
             translator.text("taskErrorPostOnlyResume")
+        );
+        assert_eq!(
+            strings.task_error_text(fluxdown_protocol::daemon::UNVERIFIED_SOURCE_ERROR),
+            translator.text("taskErrorUnverifiedSource")
         );
         assert_eq!(strings.task_error_text("disk full"), "disk full");
         Ok(())

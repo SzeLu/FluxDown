@@ -3,7 +3,7 @@
 
 import type { JsonValue } from './common';
 import type { CreateGroupRequest } from './queue';
-import type { CreateTaskRequest } from './task';
+import type { CaptureNameHints, CreateTaskRequest } from './task';
 
 // ── 局域网直连路径风格 ──
 
@@ -278,15 +278,21 @@ export interface PendingCaptureDto {
   transactionId: string;
   url: string;
   fileName: string;
+  nameHints?: CaptureNameHints | null;
+  /** 缺省时无法断定原请求等同于普通 GET。 */
+  plainGet?: boolean;
   createdAtUnixMs: number;
   /** 捕获方声明的文件大小（字节，0 = 未知）。 */
   fileSize: number;
   referrer: string;
-  /** 空 = 未指定。 */
+  /** 确认表单的目录预填，可能来自捕获方或自动分类。 */
   saveDir: string;
+  saveDirExplicit?: boolean;
   hasCookies: boolean;
   /** 携带的请求头名（不含值）。 */
   headerNames: string[];
+  suggestedTarget?: string;
+  routingError?: 'captureRoutingContextRequired' | 'captureRoutingTargetUnavailable' | 'captureRoutingDispatchFailed';
 }
 
 /** 只读捕获预解析；不消费事务，原 URL/method/body/audioUrl 不可被表单覆盖。 */

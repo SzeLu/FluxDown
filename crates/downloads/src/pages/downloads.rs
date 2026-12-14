@@ -44,7 +44,7 @@ use crate::{
     pages::task_detail::TaskDetailView,
     strings::{DownloadStrings, error_text},
     submission::{
-        CancelToken, NewDownloadSubmission, SubmissionHooks, SubmissionProgress, SubmitNotice,
+        CancelToken, NewDownloadSubmission, SubmissionHooks, SubmissionProgress, SubmissionReport,
         run_submission,
     },
 };
@@ -107,6 +107,8 @@ pub type PlainOpener = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type CategoryEditorOpener = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 /// 单任务交互式开始的生命周期。新建成功直接通知；已有任务须在执行命令前通知 Requested。
 pub type UserStartHook = Rc<dyn Fn(UserStartIntent, &mut App)>;
+/// Whether the connected host can import finished torrent artifacts.
+pub type TorrentImportSupport = Rc<dyn Fn(&App) -> bool>;
 /// 执行插件命令：`(identity, command, task_ids)`。
 pub type PluginCommandRunner = Rc<dyn Fn(String, String, Vec<String>, &mut Window, &mut App)>;
 /// 构造插件详情 tab 视图：`(tab, task_id)`；宿主按 tab 的 `(identity, view)` 定位贡献，
@@ -155,6 +157,7 @@ pub struct DownloadHostActions {
     pub game_mode: Option<crate::model::game_mode::GameModePort>,
     /// 单任务交互式开始回调（批量操作不回调）。
     pub on_user_started: Option<UserStartHook>,
+    pub supports_create_from_torrent: Option<TorrentImportSupport>,
     /// 点击插件任务右键命令：`(插件 identity, 命令 id, 任务 id 列表)`。
     pub run_plugin_command: Option<PluginCommandRunner>,
     /// 取插件详情 tab 内容：`(tab, 任务 id)`；同一 `(tab 下标, 任务)` 的视图由详情面板缓存，
@@ -589,6 +592,7 @@ impl DownloadView {
             controller.preferences(),
             controller.queues(),
             selected_queue,
+            controller.other_devices(),
         )
     }
 
@@ -614,12 +618,12 @@ impl DownloadView {
     /// 按表单提交创建任务 / 确认外部捕获 / 下发到其他设备；对话框确认后由宿主调用。
     ///
     /// 命令逐条执行，任一失败即在页面横幅提示（按错误 `reason` 给出原因）；同时把本次
-    /// 保存目录 / 下载目标记入本机偏好（尽力而为）。返回的 task 在全部完成后给出汇总提示。
+    /// 保存目录 / 下载目标记入本机偏好（尽力而为）。返回的 task 在全部完成后给出提交结果。
     pub fn create_download(
         &mut self,
         submission: NewDownloadSubmission,
         cx: &mut Context<Self>,
-    ) -> gpui::Task<SubmitNotice> {
+    ) -> gpui::Task<SubmissionReport> {
         let starts_immediately = submission.starts_immediately();
         let port = Arc::clone(&self.port);
         let on_user_started = self.host.on_user_started.clone();
@@ -665,22 +669,17 @@ impl DownloadView {
             {
                 cx.update(|cx| hook(UserStartIntent::Created(task_id.clone()), cx));
             }
-            let fallback = SubmitNotice {
-                ok: !report.failed(),
-                message: String::new(),
-            };
             this.update(cx, |this, cx| {
                 if let Some(id) = job {
                     this.imports.retain(|import| import.id != id);
                 }
-                let notice = report.notice(this.translator.read(cx));
                 this.last_error = report
                     .failed()
-                    .then(|| SharedString::from(notice.message.clone()));
+                    .then(|| SharedString::from(report.notice(this.translator.read(cx)).message));
                 cx.notify();
-                notice
             })
-            .unwrap_or(fallback)
+            .unwrap_or(());
+            report
         })
     }
 
@@ -1236,6 +1235,15 @@ impl DownloadView {
         self.refresh_tasks(cx);
     }
 
+    /// Open the existing Failed filter without a stale search from another view.
+    pub fn show_failed_downloads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_search(window, cx);
+        self.select_sidebar_item(
+            SidebarSelection::Download(DownloadFilter::status(DownloadStatusFilter::Failed)),
+            cx,
+        );
+    }
+
     fn set_strings(&mut self, strings: DownloadStrings, cx: &mut Context<Self>) {
         self.strings = strings.clone();
         self.table_state.update(cx, |table, cx| {
@@ -1393,7 +1401,7 @@ impl DownloadView {
         match self.detail.clone() {
             Some(detail) if detail.read(cx).task_id() == task_id => return,
             Some(detail) => {
-                detail.update(cx, |detail, cx| detail.set_task(task_id, cx));
+                detail.update(cx, |detail, cx| detail.set_task(task_id, window, cx));
             }
             None => {
                 let plugin_tabs = self.plugin_tabs.clone();
@@ -1615,6 +1623,10 @@ impl DownloadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_search(window, cx);
+    }
+
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.table_state.update(cx, |table, cx| {
@@ -2215,21 +2227,18 @@ impl DownloadView {
         self.execute_commands(commands, cx);
     }
 
-    /// 选中集合中可重新下载的本地任务（完成 / 失败且非 `torrent-file://` 哨兵）。
+    /// Selected local completed/failed tasks with a replayable URL.
     pub(crate) fn redownload_commands(&self, cx: &Context<Self>) -> Vec<DownloadsCommand> {
         let selected = self.table_state.read(cx).delegate().selected_keys();
         selected
             .iter()
-            .filter(|key| key.is_local())
             .filter_map(|key| {
-                let task_id = key.task_id();
-                let row = self.controller.store().get(key)?;
-                if !matches!(row.state, TaskState::Completed | TaskState::Failed)
-                    || row.url.starts_with("torrent-file://")
-                {
+                let facts = task_menu_facts_for(self.controller.store(), key)?;
+                if !facts.can_redownload() {
                     return None;
                 }
-                if row.is_file_missing() && !crate::components::task_table::is_bt_url(&row.url) {
+                let task_id = key.task_id();
+                if facts.file_missing && !facts.is_bt {
                     return Some(DownloadsCommand::RestartMissingFile {
                         task_id: task_id.to_owned(),
                     });
@@ -2768,6 +2777,7 @@ impl Render for DownloadView {
             .on_action(cx.listener(Self::on_copy_selected_url))
             .on_action(cx.listener(Self::on_copy_magnet_selected))
             .on_action(cx.listener(Self::on_export_torrent_selected))
+            .on_action(cx.listener(Self::on_create_from_torrent_selected))
             .on_action(cx.listener(Self::on_redownload_selected))
             .on_action(cx.listener(Self::on_clear_selected_task_file))
             .on_action(cx.listener(Self::on_clean_stale_selected))

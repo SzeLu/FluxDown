@@ -78,6 +78,7 @@ pub enum AgentStartError {
 /// 运行中的嵌入式 agent。
 pub struct EmbeddedAgent {
     service: Arc<GatewayService>,
+    events: AgentEventHub,
     /// 宿主自身下载（App 自更新）经它取 daemon 的统一出口方案。
     daemon: Arc<DaemonClient>,
     cancel: CancellationToken,
@@ -162,6 +163,7 @@ pub async fn start_embedded(
             daemon.clone(),
             supervisor,
             engine_data_dir.clone(),
+            events.clone(),
         )
         .with_shutdown_config(daemon_config.clone()),
     );
@@ -213,11 +215,10 @@ pub async fn start_embedded(
         ));
     }
 
-    let capture = Arc::new(crate::capture::CaptureService::new(
-        daemon.clone(),
-        events.clone(),
-        shell.clone(),
-    ));
+    let capture = Arc::new(
+        crate::capture::CaptureService::new(daemon.clone(), events.clone(), shell.clone())
+            .with_dispatch(link.clone()),
+    );
     // 兼容 API 不存在：开关恒关、令牌为空，诊断省略网关 / 兼容 API / 硬盘休眠检查。
     let api_switches = Arc::new(fluxdown_api::server::ApiRuntimeSwitches::new(
         false, false, false, false, false,
@@ -288,6 +289,7 @@ pub async fn start_embedded(
 
     let agent = EmbeddedAgent {
         service,
+        events: events.clone(),
         daemon,
         cancel,
         tasks,
@@ -331,12 +333,14 @@ impl EmbeddedAgent {
     pub async fn shutdown(self) {
         let Self {
             service,
+            events,
             daemon,
             cancel,
             tasks,
             store,
         } = self;
         drop(daemon);
+        events.close_captures().await;
         cancel.cancel();
         for (task, handle) in tasks {
             match handle.await {

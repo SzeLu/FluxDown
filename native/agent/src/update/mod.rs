@@ -829,14 +829,21 @@ impl UpdateService {
             self.fail(UpdateFailure::Storage, format!("{error:#}"));
             return;
         }
-        if let Some(automatic) = &automatic
-            && (automatic.cancel.is_cancelled() || !self.silent_update_allowed(&automatic.shell))
-        {
+        let captures = match &automatic {
+            Some(automatic) => self.host.events.try_pause_captures().filter(|_| {
+                !automatic.cancel.is_cancelled()
+                    && self.silent_update_ready(&automatic.shell, &self.host.events)
+            }),
+            None => self.host.events.pause_captures().await,
+        };
+        let Some(captures) = captures else {
             self.remove_pending().await;
             self.mutate(|core| core.status.phase = UpdatePhase::Ready);
             return;
-        }
-        match install::apply(&self.target, &package, &work_dir).await {
+        };
+        let applied = install::apply(&self.target, &package, &work_dir).await;
+        drop(captures);
+        match applied {
             Ok(plan) => {
                 let plan = if let Some(automatic) = automatic {
                     // The portable worker already holds the startup gate. If

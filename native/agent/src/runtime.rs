@@ -121,11 +121,13 @@ pub(crate) async fn run_with(
 }
 
 async fn run_agent(
-    cancel: CancellationToken,
+    shutdown: CancellationToken,
     host: ShellHost,
     server: Option<ServerRuntime>,
     report: Option<&StartupReport>,
 ) -> AgentResult {
+    let cancel = CancellationToken::new();
+    let _cancel_on_exit = cancel.clone().drop_guard();
     let server_config = server.as_ref().map(|server| &server.config);
     let paths = AgentPaths::resolve()?;
     let store = match StateStore::open(paths.agent_data_dir.clone()).await {
@@ -256,9 +258,23 @@ async fn run_agent(
             daemon.clone(),
             supervisor.clone(),
             paths.daemon_data_dir.clone(),
+            events.clone(),
         )
         .with_shutdown_config(daemon_config.clone()),
     );
+    {
+        let events = events.clone();
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = shutdown.cancelled() => {
+                    events.close_captures().await;
+                    cancel.cancel();
+                }
+                () = cancel.cancelled() => {}
+            }
+        });
+    }
     if let Some(server) = &server {
         // SIGTERM / SIGINT → 与 `system.shutdown` 同一条完全退出路径（先关停 daemon）。
         let quit = server.quit.clone();
@@ -317,6 +333,7 @@ async fn run_agent(
         Some(failure_rx) => effects.with_failure_notices(failure_rx),
         None => effects,
     };
+    let effects = effects.with_quiet_batches(shell.quiet_batches());
     let effects_task = tokio::spawn(effects.run(cancel.clone()));
 
     let shared_state = Arc::new(tokio::sync::Mutex::new(state));
@@ -577,7 +594,7 @@ async fn run_agent(
     };
     let api_host = Arc::new(AgentApiHost::new(
         daemon,
-        events,
+        events.clone(),
         capture,
         blobs.clone(),
         link.clone(),
@@ -601,6 +618,7 @@ async fn run_agent(
     )
     .await
     .map_err(Into::into);
+    events.close_captures().await;
     cancel.cancel();
     // 所有后台任务都收尾：保留 Gateway / readiness 的首错，同时记录其他故障。
     let mut result = result;

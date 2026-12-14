@@ -21,10 +21,14 @@ use axum::extract::{ConnectInfo, Path as AxumPath, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use fluxdown_protocol::capture_link::{
+    SYSTEM_OPEN_BATCH_LIMIT, batch_urls, system_open_link_count,
+};
 use fluxdown_protocol::method;
 use fluxdown_protocol::{
-    ApplicationErrorCode, ClientHello, EventFrame, RpcErrorData, RpcErrorObject, RpcRequest,
-    RpcResponse, ServiceHello, ServiceRole, validate_first_request,
+    ApplicationErrorCode, CLOSE_REASON_CAPABILITIES_CHANGED, ClientHello, ErrorReason, EventFrame,
+    RpcErrorData, RpcErrorObject, RpcRequest, RpcResponse, ServiceHello, ServiceRole,
+    validate_first_request,
 };
 use futures_util::StreamExt;
 use tokio::net::TcpListener;
@@ -32,12 +36,15 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::api_host::AgentApiHost;
-use crate::capture::{BlobError, BlobKind, CaptureError, CaptureService, DaemonBlobClient};
+use crate::capture::{
+    BlobError, BlobKind, CaptureError, CaptureOrigin, CaptureService, DaemonBlobClient,
+    capture_deadline,
+};
 use crate::daemon_client::DaemonClient;
 use crate::diagnostics::{DiagnosticsError, DiagnosticsService};
 use crate::event_hub::AgentEventHub;
 use crate::event_pump::{
-    EventPump, MAX_PENDING_FRAMES, OUTBOX_CAPACITY, finish_writer, run_writer,
+    EventPump, MAX_PENDING_FRAMES, OUTBOX_CAPACITY, WriterMessage, finish_writer, run_writer,
 };
 use crate::game_mode::GameModeService;
 use crate::lifecycle::Lifecycle;
@@ -46,7 +53,7 @@ use crate::platform::PlatformError;
 use crate::power::PowerService;
 use crate::preferences::LocalPreferences;
 use crate::server_mode::{AuthThrottle, ServerHandle};
-use crate::shell::ShellState;
+use crate::shell::{DesktopLaunchGate, ShellState, TaskWindowOwner};
 use crate::update::{UpdateError, UpdateService};
 
 /// daemon `/blobs/*` 请求体上限（与 `fluxdown_daemon::http::REQUEST_BODY_LIMIT` 一致）。
@@ -185,6 +192,15 @@ impl GatewayService {
         }
     }
 
+    pub(crate) fn notify_system_open_issue(&self, key: &'static str) {
+        let locale = self
+            .events
+            .inspect(crate::background_effects::locale_preference);
+        let body = crate::notification::NoticeText.text(key, locale.as_deref());
+        let notifier = Arc::clone(&self.local.notifier);
+        tokio::task::spawn_blocking(move || notifier.show("FluxDown", &body));
+    }
+
     /// agent 内部组件（托盘、剪贴板监听）复用与 UI 相同的 RPC 分发入口。
     pub async fn dispatch_local(
         &self,
@@ -197,6 +213,26 @@ impl GatewayService {
             Some(params),
         ))
         .await
+    }
+
+    pub(crate) fn notify_system_open_batch_issues(&self, not_added: u64, unknown: bool) {
+        let locale = self
+            .events
+            .inspect(crate::background_effects::locale_preference);
+        let text = |key| crate::notification::NoticeText.text(key, locale.as_deref());
+        let title = text("newDownload");
+        let mut body = String::new();
+        if not_added != 0 {
+            body = text("quietBatchNotAdded").replace("{count}", &not_added.to_string());
+        }
+        if unknown {
+            if !body.is_empty() {
+                body.push('\n');
+            }
+            body.push_str(&text("captureBatchResultUnknown"));
+        }
+        let notifier = Arc::clone(&self.local.notifier);
+        tokio::task::spawn_blocking(move || notifier.show(&title, &body));
     }
 
     /// agent 内部调用方（托盘、剪贴板监听、NMH）的入口：桌面宿主里它们就是本机，可用桌面集成；
@@ -301,12 +337,39 @@ impl GatewayService {
                 self.preferences_patch(params_or_empty(request.params))
                     .await
             }
+            method::AGENT_LINK_PAIRING_CODE
+            | method::AGENT_LINK_STOP_PAIRING
+            | method::AGENT_LINK_DISCOVERY_SET
+            | method::AGENT_LINK_PROBE
+            | method::AGENT_LINK_PAIR_BEGIN
+            | method::AGENT_LINK_PAIR_FINISH
+            | method::AGENT_LINK_APPROVE
+            | method::AGENT_LINK_REMOVE
+            | method::AGENT_LINK_RENAME
+            | method::AGENT_LINK_REFRESH
+            | method::AGENT_LINK_CONTROL_CREDENTIAL
+            | method::AGENT_LINK_DISPATCH => match &self.link {
+                Some(link) => link.rpc(&request.method, request.params).await,
+                // 互联服务未装配（如精简测试网关）：明确报不支持，不做假成功。
+                None => Err(RpcErrorData::new(ApplicationErrorCode::Unsupported, false)),
+            },
             method::AGENT_CAPTURE_SUBMIT => {
-                self.capture_submit(params_or_empty(request.params)).await
+                let params = params_or_empty(request.params);
+                if params.get("items").is_some() {
+                    if !self.permits_system_open_batch(session.allow_local_platform) {
+                        return Err(RpcErrorData::new(ApplicationErrorCode::Unsupported, false));
+                    }
+                    self.capture_submit_batch(params).await
+                } else {
+                    self.capture_submit(params).await
+                }
             }
             method::AGENT_CAPTURE_SUBMIT_TORRENT_FILE => {
-                self.capture_submit_torrent_file(params_or_empty(request.params))
-                    .await
+                self.capture_submit_torrent_file(
+                    params_or_empty(request.params),
+                    capture_deadline(),
+                )
+                .await
             }
             method::AGENT_CAPTURE_LIST => serde_json::to_value(self.capture.list().await)
                 .map_err(|error| internal_error("capture list", error)),
@@ -746,15 +809,7 @@ impl GatewayService {
         if self.open_associations.intercept(&params)? {
             return Ok(ignored_capture());
         }
-        let request_value = params
-            .get("request")
-            .cloned()
-            .unwrap_or_else(|| params.clone());
-        let request = serde_json::from_value::<fluxdown_protocol::DownloadRequest>(request_value)
-            .map_err(|error| {
-            tracing::debug!(error = %error, "rejected capture request");
-            RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
-        })?;
+        let request = capture_request(&params)?;
         // 本机调用方：`silent=true` 是系统打开的链接（桌面 / 外壳交来），按「免打扰下载」偏好
         // 直接建任务或排入确认队列（`SystemOpen`）；否则（剪贴板监听）恒请用户确认。外部接管走
         // HTTP / NMH，由 `CaptureOrigin::External` 分流。
@@ -763,11 +818,208 @@ impl GatewayService {
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
         let origin = if silent {
-            crate::capture::CaptureOrigin::SystemOpen
+            if batch_urls(&request.url)
+                .nth(SYSTEM_OPEN_BATCH_LIMIT)
+                .is_some()
+            {
+                return Err(invalid_field("request"));
+            }
+            system_open_origin(&params)
         } else {
-            crate::capture::CaptureOrigin::Prompt
+            CaptureOrigin::Prompt
         };
         capture_value(self.capture.submit(request, origin).await)
+    }
+
+    /// One system-open batch may contain URLs and, on a local desktop, torrent paths.
+    async fn capture_submit_batch(
+        &self,
+        mut params: serde_json::Value,
+    ) -> Result<serde_json::Value, RpcErrorData> {
+        use crate::capture::SystemOpenBatchPolicy;
+        use serde_json::{Value, json};
+        let Value::Array(items) = params["items"].take() else {
+            return Err(invalid_field("items"));
+        };
+        if !(1..=SYSTEM_OPEN_BATCH_LIMIT).contains(&items.len())
+            || params.get("silent").and_then(Value::as_bool) != Some(true)
+        {
+            return Err(invalid_field("items"));
+        }
+        // A link wrapper can expand into multiple downloads. Check the whole
+        // batch before creating tasks, queuing confirmations, or importing files.
+        let mut remaining = SYSTEM_OPEN_BATCH_LIMIT;
+        for item in &items {
+            remaining = remaining
+                .checked_sub(system_open_item_count(item))
+                .ok_or_else(|| invalid_field("items"))?;
+        }
+        let deadline = capture_deadline();
+        let mut task_ids = Vec::new();
+        let mut transaction_ids = Vec::new();
+        let (mut dispatched, mut pending) = (0, 0);
+        let policy = self.capture.system_open_batch_policy();
+        let mut confirmations = Vec::new();
+        let (mut rejected, mut unknown, mut unattempted) = (0, 0, 0);
+        let (mut quiet_requested, mut quiet_accepted) = (0, 0);
+        let mut creation_unknown = 0;
+        let (mut quiet_rejected, mut quiet_unattempted) = (0, 0);
+        let mut items = items.into_iter();
+        for mut item in items.by_ref() {
+            if tokio::time::Instant::now() >= deadline {
+                unattempted += system_open_item_count(&item);
+                break;
+            }
+            if item.get("path").is_none() {
+                let request = match self.open_associations.intercept(&item).and_then(|ignored| {
+                    if ignored {
+                        Ok(None)
+                    } else {
+                        capture_request(&item).map(Some)
+                    }
+                }) {
+                    Ok(Some(request)) => request,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        tracing::debug!(code = ?error.code, "system-open batch item rejected");
+                        rejected += system_open_item_count(&item);
+                        continue;
+                    }
+                };
+                let origin = system_open_origin(&item);
+                let SystemOpenBatchPolicy::Quiet { skip_selection } = &policy else {
+                    confirmations.push((request, origin));
+                    continue;
+                };
+                let receipt = match self
+                    .capture
+                    .submit_quiet_system_open_batch_link(request, origin, *skip_selection, deadline)
+                    .await
+                {
+                    Ok(receipt) => receipt,
+                    Err(error) if error.outcome_unknown(true) => {
+                        tracing::warn!(%error, "system-open link outcome unknown");
+                        unknown += system_open_item_count(&item);
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "system-open batch link rejected");
+                        rejected += system_open_item_count(&item);
+                        continue;
+                    }
+                };
+                quiet_requested += receipt.accepted - receipt.creation_unknown
+                    + receipt.rejected
+                    + receipt.unattempted;
+                quiet_accepted += receipt.created_count;
+                creation_unknown += receipt.creation_unknown;
+                quiet_rejected += receipt.rejected;
+                quiet_unattempted += receipt.unattempted;
+                task_ids.extend(receipt.task_ids.into_iter().flatten());
+                transaction_ids.extend(receipt.transaction_ids.into_iter().flatten().flatten());
+                dispatched += receipt.dispatched_count;
+                pending += receipt.pending_count;
+                rejected += receipt.rejected;
+                unknown += receipt.unknown;
+                unattempted += receipt.unattempted;
+                if receipt.unknown != 0 {
+                    break;
+                }
+                continue;
+            }
+            let quiet;
+            let result = if self.server_mode {
+                quiet = false;
+                Err(RpcErrorData::new(ApplicationErrorCode::Unsupported, false))
+            } else {
+                quiet = matches!(&policy, SystemOpenBatchPolicy::Quiet { .. });
+                item["silent"] = Value::Bool(true);
+                self.capture_submit_torrent_file(item, deadline).await
+            };
+            match result {
+                Ok(mut value)
+                    if !value
+                        .get("ignored")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false) =>
+                {
+                    let created = value["created"].as_bool();
+                    if let Value::String(id) = value["taskId"].take() {
+                        task_ids.push(id);
+                        if quiet {
+                            match created {
+                                Some(created) => {
+                                    quiet_requested += 1;
+                                    quiet_accepted += usize::from(created);
+                                }
+                                None => creation_unknown += 1,
+                            }
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) if error.reason == Some(ErrorReason::RpcReplyLost) => {
+                    tracing::debug!(
+                        "system-open batch item outcome unknown after daemon disconnect"
+                    );
+                    unknown += 1;
+                    break;
+                }
+                Err(error) => {
+                    tracing::debug!(code = ?error.code, "system-open batch item rejected");
+                    rejected += 1;
+                    if quiet {
+                        quiet_requested += 1;
+                        quiet_rejected += 1;
+                    }
+                }
+            }
+        }
+        // No later wrapper was submitted. Count its full expansion, without
+        // attributing it to the tray's receipt for attempted wrappers.
+        unattempted += items
+            .map(|item| system_open_item_count(&item))
+            .sum::<usize>();
+        if let SystemOpenBatchPolicy::Confirm(route) = policy {
+            let count = confirmations
+                .iter()
+                .map(|(request, _)| system_open_link_count(&request.url))
+                .sum::<usize>();
+            match self
+                .capture
+                .enqueue_system_open_batch(confirmations, route.as_ref())
+                .await
+            {
+                Ok((ids, queue_rejected)) => {
+                    rejected += queue_rejected;
+                    pending += ids.len();
+                    transaction_ids.extend(ids);
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "system-open confirmation queue unavailable");
+                    rejected += count;
+                }
+            }
+        }
+        let recorded = self
+            .local
+            .shell
+            .record_quiet_batch(quiet_requested, quiet_accepted);
+        Ok(json!({
+            "taskIds": task_ids,
+            "transactionIds": transaction_ids,
+            "dispatchedCount": dispatched,
+            "failedCount": rejected,
+            "uncertainCount": unknown,
+            "pendingCount": pending,
+            "rejected": rejected,
+            "unknown": unknown,
+            "creationUnknown": creation_unknown,
+            "unattempted": unattempted,
+            "unreportedRejected": if recorded { rejected - quiet_rejected } else { rejected },
+            "unreportedUnattempted": if recorded { unattempted - quiet_unattempted } else { unattempted },
+            "quiet": recorded && quiet_rejected == rejected && quiet_unattempted == unattempted,
+        }))
     }
 
     async fn capture_resolve(
@@ -778,17 +1030,39 @@ impl GatewayService {
             .map_err(|error| {
                 tracing::debug!(error = %error, "rejected capture resolve params");
                 RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
+                    .confirm_dispatch_rejection()
             })?;
-        capture_value(
+        let result = if params.accepted
+            && let Some(target) = params.route_target
+        {
+            self.capture
+                .resolve_routed(
+                    &params.transaction_id,
+                    target,
+                    params.request,
+                    params.file_name_explicit,
+                )
+                .await
+        } else {
             self.capture
                 .resolve(
                     &params.transaction_id,
                     params.accepted,
+                    params.failed,
                     params.disable_category_route,
+                    params.file_name_explicit,
                     params.request,
                 )
-                .await,
-        )
+                .await
+        };
+        match result {
+            Err(CaptureError::NotDelivered | CaptureError::Stopping) => {
+                Err(RpcErrorData::new(ApplicationErrorCode::Conflict, false)
+                    .with_reason(ErrorReason::RpcRequestNotSubmitted)
+                    .confirm_dispatch_rejection())
+            }
+            other => capture_value(other),
+        }
     }
 
     async fn capture_preview(
@@ -828,6 +1102,7 @@ impl GatewayService {
     async fn capture_submit_torrent_file(
         &self,
         params: serde_json::Value,
+        deadline: tokio::time::Instant,
     ) -> Result<serde_json::Value, RpcErrorData> {
         if self.open_associations.intercept(&params)? {
             return Ok(ignored_capture());
@@ -837,8 +1112,15 @@ impl GatewayService {
         let params =
             parse_params::<fluxdown_protocol::agent::CaptureSubmitTorrentFileParams>(Some(params))?;
         let path = PathBuf::from(&params.path);
-        let bytes = read_upload_file(&path).await?;
-        let blob_id = blob_value(self.blobs.upload(BlobKind::Torrent, bytes).await)?;
+        let blob_id = tokio::time::timeout_at(deadline, async {
+            let bytes = read_upload_file(&path).await?;
+            blob_value(self.blobs.upload(BlobKind::Torrent, bytes).await)
+        })
+        .await
+        .map_err(|_| {
+            RpcErrorData::new(ApplicationErrorCode::Timeout, true)
+                .with_reason(ErrorReason::RpcRequestNotSubmitted)
+        })??;
         let file_name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -850,6 +1132,8 @@ impl GatewayService {
         let request = fluxdown_protocol::DownloadRequest {
             url: format!("torrent-file://{file_name}"),
             filename,
+            name_hints: None,
+            browser_source: None,
             save_dir: params
                 .save_dir
                 .filter(|dir| !dir.trim().is_empty())
@@ -859,16 +1143,22 @@ impl GatewayService {
             headers: None,
             file_size: None,
             mime_type: None,
+            hls_hint: false,
             method: None,
             body: None,
             audio_url: None,
+            routing_hints: None,
         };
         let options = crate::capture::TorrentCreateOptions {
             unattended: params.silent,
             queue_id: params.queue_id.filter(|id| !id.trim().is_empty()),
             start_paused: params.start_paused.unwrap_or(false),
         };
-        capture_value(self.capture.create_torrent(request, blob_id, options).await)
+        capture_value(
+            self.capture
+                .create_torrent(request, blob_id, options, deadline)
+                .await,
+        )
     }
 
     /// 读取本机插件包，上传 daemon blob 后转 `daemon.plugin.install`。
@@ -912,19 +1202,25 @@ impl GatewayService {
             .and_then(to_value)
     }
 
+    async fn persisted_artifact_task(
+        &self,
+        task_id: String,
+    ) -> Result<fluxdown_protocol::TaskDto, RpcErrorData> {
+        self.daemon
+            .call(
+                fluxdown_protocol::method::DAEMON_TASK_GET,
+                Some(serde_json::json!({ "taskId": task_id, "persisted": true })),
+            )
+            .await
+    }
+
     async fn platform_task(
         &self,
         params: serde_json::Value,
         reveal: bool,
     ) -> Result<serde_json::Value, RpcErrorData> {
         let task_id = required_string(&params, "taskId")?;
-        let task: fluxdown_protocol::TaskDto = self
-            .daemon
-            .call(
-                fluxdown_protocol::method::DAEMON_TASK_GET,
-                Some(serde_json::json!({ "taskId": task_id })),
-            )
-            .await?;
+        let task = self.persisted_artifact_task(task_id).await?;
         platform_blocking(move || {
             if reveal {
                 crate::platform::reveal_task(&task)
@@ -957,14 +1253,7 @@ impl GatewayService {
         task_ids.dedup();
         let mut tasks = Vec::with_capacity(task_ids.len());
         for task_id in task_ids {
-            let task: fluxdown_protocol::TaskDto = self
-                .daemon
-                .call(
-                    fluxdown_protocol::method::DAEMON_TASK_GET,
-                    Some(serde_json::json!({ "taskId": task_id })),
-                )
-                .await?;
-            tasks.push(task);
+            tasks.push(self.persisted_artifact_task(task_id).await?);
         }
         platform_blocking(move || crate::platform::copy_task_files(&tasks))
             .await
@@ -1066,9 +1355,45 @@ impl GatewayService {
         self.local.shell.ui_connected().await;
     }
 
-    async fn ui_disconnected(&self, was_ready: bool) {
-        self.local.shell.ui_disconnected(was_ready).await;
+    async fn ui_disconnected(&self) {
+        self.local.shell.ui_disconnected().await;
     }
+}
+
+fn capture_request_value(params: &serde_json::Value) -> &serde_json::Value {
+    params.get("request").unwrap_or(params)
+}
+
+fn system_open_origin(params: &serde_json::Value) -> CaptureOrigin {
+    if params
+        .get("contextUnknown")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        CaptureOrigin::SystemOpenUnknownContext
+    } else {
+        CaptureOrigin::SystemOpen
+    }
+}
+
+fn system_open_item_count(item: &serde_json::Value) -> usize {
+    if item.get("path").is_some() {
+        1
+    } else {
+        capture_request_value(item)
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .map_or(1, system_open_link_count)
+    }
+}
+
+fn capture_request(
+    params: &serde_json::Value,
+) -> Result<fluxdown_protocol::DownloadRequest, RpcErrorData> {
+    serde_json::from_value(capture_request_value(params).clone()).map_err(|error| {
+        tracing::debug!(error = %error, "rejected capture request");
+        RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
+    })
 }
 
 fn required_string(params: &serde_json::Value, field: &str) -> Result<String, RpcErrorData> {
@@ -1119,12 +1444,8 @@ fn sound_preview_error(error: crate::sound::PreviewError) -> RpcErrorData {
 
 fn invalid_field(field: &str) -> RpcErrorData {
     RpcErrorData {
-        code: ApplicationErrorCode::InvalidArgument,
-        retryable: false,
         field: Some(field.to_owned()),
-        revision: None,
-        plugin_detail: None,
-        reason: None,
+        ..RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
     }
 }
 
@@ -1135,15 +1456,27 @@ fn capture_value<T: serde::Serialize>(
         Ok(value) => {
             serde_json::to_value(value).map_err(|error| internal_error("capture result", error))
         }
-        Err(CaptureError::Full) => Err(RpcErrorData::new(ApplicationErrorCode::Unavailable, true)),
+        Err(CaptureError::Full | CaptureError::Stopping | CaptureError::NotDelivered) => {
+            Err(RpcErrorData::new(ApplicationErrorCode::Unavailable, true)
+                .with_reason(ErrorReason::RpcRequestNotSubmitted))
+        }
         Err(CaptureError::NotFound) => {
             Err(RpcErrorData::new(ApplicationErrorCode::NotFound, false))
         }
         Err(CaptureError::Busy) => Err(RpcErrorData::new(ApplicationErrorCode::Conflict, true)),
-        Err(CaptureError::InvalidGroup) => Err(RpcErrorData::new(
+        Err(
+            CaptureError::InvalidGroup
+            | CaptureError::InvalidBatchContext
+            | CaptureError::LocalContextRequired,
+        ) => Err(RpcErrorData::new(
             ApplicationErrorCode::InvalidArgument,
             false,
         )),
+        Err(CaptureError::Daemon(error))
+            if error.reason == Some(ErrorReason::DispatchDeliveryUncertain) =>
+        {
+            Err(error.with_reason(ErrorReason::RpcReplyLost))
+        }
         Err(CaptureError::Daemon(error)) => Err(error),
         Err(CaptureError::Json(_)) => Err(RpcErrorData::new(
             ApplicationErrorCode::InvalidArgument,
@@ -1610,15 +1943,26 @@ async fn run_socket(
 ) {
     let mut ready = false;
     let mut ui_client = false;
-    let mut ui_snapshot_ready = false;
+    let mut ui_snapshot_sent = false;
+    let mut launch_owner = None;
+    let mut legacy_desktop = false;
+    let mut legacy_snapshot_ready = None;
+    let mut legacy_pending_page = None;
+    let mut ui_acknowledges_bootstrap = false;
+    let mut torrent_import = service.daemon.torrent_import_support();
+    let mut advertised_torrent_import = false;
     let (sink, mut incoming_frames) = socket.split();
-    let (out, outbox) = tokio::sync::mpsc::channel::<Message>(OUTBOX_CAPACITY);
+    let (out, outbox) = tokio::sync::mpsc::channel(OUTBOX_CAPACITY);
     let mut events = EventPump::new();
     let writer = tokio::spawn(run_writer(sink, outbox, events.reader()));
     // 请求按「通道」并发处理：同一通道内严格按到达顺序，慢的云端 RPC 不再阻塞事件转发
     // 与 daemon 命令。
     let mut lanes: Option<RequestLanes> = None;
     let mut responses: Option<tokio::sync::mpsc::Receiver<RpcResponse>> = None;
+    let mut pending_responses = 0;
+    let mut refreshing_capabilities = false;
+    let mut refresh_rejections = Vec::new();
+    let lifecycle = &service.local.lifecycle;
     // 撤销订阅：访问密钥被改 / 名册里设备记录变化之后重新校验本会话的凭据。
     let mut key_changes = matches!(session.auth.credential(), RpcCredential::AccessKey(_))
         .then(|| service.access_key_epoch.subscribe());
@@ -1638,18 +1982,93 @@ async fn run_socket(
         return;
     }
     loop {
+        // Daemon shutdown also changes the forwarded capabilities. An orderly
+        // quit or restart owns the terminal frame and sends it after lease release.
+        if refreshing_capabilities && pending_responses == 0 && !lifecycle.quit_requested() {
+            // A page failure makes some clients tear down immediately. The writer's
+            // FIFO must put admitted replies on the wire before any refresh failure.
+            for (response, legacy_page) in refresh_rejections {
+                let sent = if legacy_page {
+                    send_legacy_page_rejection(&out, &response).await
+                } else {
+                    send_json(&out, &response).await
+                };
+                if sent.is_err() {
+                    break;
+                }
+            }
+            send_close(&out, 1001, CLOSE_REASON_CAPABILITIES_CHANGED).await;
+            break;
+        }
         tokio::select! {
             _ = cancel.cancelled() => {
                 // 完全退出时客户端必须停止重连 / 重拉；仅 agent 退出（SIGTERM）时允许重拉；
                 // headless 服务器为更新重启时浏览器保持重连（见 `Lifecycle::close_reason`）。
-                send_close(&out, 1001, service.local.lifecycle.close_reason()).await;
+                send_close(&out, 1001, lifecycle.close_reason()).await;
                 break;
             }
             // 写端已退出（写失败或 4009 已发出）：连接结束。
             () = out.closed() => break,
+            // Stop admitting work, but keep reading the remote heartbeat.
+            () = wait_torrent_import_change(&mut torrent_import, advertised_torrent_import), if ready && (!ui_client || ui_snapshot_sent) && !refreshing_capabilities && !lifecycle.quit_requested() => {
+                // Quit can start while the watch is waiting for the daemon to stop.
+                if lifecycle.quit_requested() { continue; }
+                refreshing_capabilities = true;
+                let gate = (ui_acknowledges_bootstrap || legacy_desktop).then(|| events.desktop_launch_gate());
+                if start_capability_drain(&out, &mut launch_owner, gate).await.is_err() { break; }
+            }
+            written = wait_legacy_snapshot(&mut legacy_snapshot_ready), if !refreshing_capabilities => {
+                legacy_snapshot_ready = None;
+                if written && finish_legacy_bootstrap(
+                    &out, &service.local.shell, &torrent_import, advertised_torrent_import,
+                    &mut launch_owner, &mut refreshing_capabilities,
+                    events.desktop_launch_gate(),
+                ).await.is_err() { break; }
+            }
             incoming = incoming_frames.next() => {
-                let Some(Ok(Message::Text(text))) = incoming else { break; };
-                let request = match serde_json::from_str::<RpcRequest>(&text) {
+                let text = match incoming {
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => break,
+                };
+                let request = serde_json::from_str::<RpcRequest>(&text);
+                // The socket and the watch can become ready in the same select turn.
+                if refreshing_capabilities
+                    || (ready && (!ui_client || ui_snapshot_sent) && !lifecycle.quit_requested()
+                        && *torrent_import.borrow() != advertised_torrent_import)
+                {
+                    if !refreshing_capabilities {
+                        refreshing_capabilities = true;
+                        let gate = (ui_acknowledges_bootstrap || legacy_desktop).then(|| events.desktop_launch_gate());
+                        if start_capability_drain(&out, &mut launch_owner, gate).await.is_err() { break; }
+                    }
+                    let rejection = match request {
+                        Ok(request)
+                            if request.method == method::SYSTEM_PING
+                                && request.validate().is_ok()
+                                && request.params.as_ref().is_none_or(|params| {
+                                    params.as_object().is_some_and(serde_json::Map::is_empty)
+                                }) =>
+                        {
+                            // Remote mobile heartbeats must not time out while an
+                            // admitted call finishes. This does not admit UI readiness.
+                            let response = service.call_with(&session, request).await;
+                            if send_json(&out, &response).await.is_err() { break; }
+                            continue;
+                        }
+                        // Excess work was not admitted. The capability close fails it
+                        // after admitted replies drain, without blocking heartbeat intake.
+                        _ if refresh_rejections.len() >= OUTBOX_CAPACITY => continue,
+                        Ok(request) => {
+                            let legacy_page = legacy_desktop && request.method == method::SYSTEM_TASK_PAGE;
+                            (not_submitted(request, fluxdown_protocol::ErrorReason::RpcCapabilitiesRefreshing), legacy_page)
+                        }
+                        Err(error) => (RpcResponse::parse_failure(error.to_string()), false),
+                    };
+                    refresh_rejections.push(rejection);
+                    continue;
+                }
+                let request = match request {
                     Ok(request) => request,
                     Err(error) => {
                         let response = RpcResponse::parse_failure(error.to_string());
@@ -1673,16 +2092,39 @@ async fn run_socket(
                         Ok(hello) => {
                             ready = true;
                             ui_client = declares_selection_ui(&hello);
+                            let batch_notices = hello.capabilities.iter().any(|capability|
+                                capability == method::CAPABILITY_CLIENT_CAPTURE_BATCH_NOTICES);
+                            ui_acknowledges_bootstrap = session.allow_local_platform && ui_client
+                                && hello.capabilities.iter()
+                                    .any(|capability| capability == method::CAPABILITY_CLIENT_UI_READY);
+                            // Selection-only peers include mobile and web. Only the known
+                            // legacy desktop client expects launch replay after its snapshot.
+                            legacy_desktop = session.allow_local_platform && ui_client
+                                && !ui_acknowledges_bootstrap
+                                && hello.client_name == "fluxdown-desktop";
                             if ui_client { service.ui_connected().await; }
                             let (receiver, session_lanes, response_rx) = service.open_session(&session);
-                            events.attach(receiver, MAX_PENDING_FRAMES);
                             lanes = Some(session_lanes);
                             responses = Some(response_rx);
-                            let result = match serde_json::to_value(service.session_hello(session.allow_local_platform)) {
+                            advertised_torrent_import = *torrent_import.borrow_and_update();
+                            let mut hello = service.session_hello(session.allow_local_platform, advertised_torrent_import);
+                            if ui_acknowledges_bootstrap {
+                                events.desktop_launch_gate().begin_bootstrap();
+                                hello.capabilities.push(method::CAPABILITY_CLIENT_UI_READY.to_owned());
+                            }
+                            let result = match serde_json::to_value(hello) {
                                 Ok(result) => result,
                                 Err(_) => break,
                             };
-                            if send_json(&out, &RpcResponse::success(id, result)).await.is_err() { break; }
+                            let response = RpcResponse::success(id, result);
+                            if legacy_desktop {
+                                let Ok(text) = serde_json::to_string(&response) else { break; };
+                                if out.send(WriterMessage::LegacyHello {
+                                    frame: Message::Text(text.into()),
+                                    pending: service.local.shell.pending_task_windows(),
+                                }).await.is_err() { break; }
+                            } else if send_json(&out, &response).await.is_err() { break; }
+                            events.attach(receiver, MAX_PENDING_FRAMES, batch_notices);
                         }
                         Err(data) => {
                             let response = RpcResponse::failure(id, RpcErrorObject::application("hello rejected", data));
@@ -1691,31 +2133,101 @@ async fn run_socket(
                     }
                     continue;
                 }
-                // CaptureTasksStarted 是不进快照的瞬时事件。官方 UI 已订阅后，先成功应答
-                // 首个快照，再补投冷启动意图；提前在 hello 时发布会被快照的 sequence 吞掉。
-                if ui_client && !ui_snapshot_ready && request.method == method::SYSTEM_SNAPSHOT {
+                // Track selection UI snapshots independently of launch ownership, which
+                // paged desktops acquire only after the last required table page.
+                if ui_client && (!ui_snapshot_sent || (legacy_desktop && launch_owner.is_none()))
+                    && request.method == method::SYSTEM_SNAPSHOT
+                {
                     let response = service.call_with(&session, request).await;
-                    let succeeded = matches!(&response, RpcResponse::Success(_));
-                    if send_json(&out, &response).await.is_err() { break; }
-                    if succeeded {
-                        service.local.shell.ui_snapshot_ready();
-                        ui_snapshot_ready = true;
-                    }
+                    if legacy_desktop && let RpcResponse::Success(snapshot) = &response {
+                        let Ok(text) = serde_json::to_string(&response) else { break; };
+                        let (ready, received) = tokio::sync::oneshot::channel();
+                        legacy_snapshot_ready = Some(received);
+                        let daemon = &snapshot.result["body"]["snapshot"]["daemon"];
+                        let msg = WriterMessage::LegacySnapshot {
+                            frame: Message::Text(text.into()),
+                            sequence: snapshot.result["sequence"].as_u64().unwrap_or_default(),
+                            tasks: daemon["taskTotal"].is_u64(),
+                            queue: daemon["queueTotal"].is_u64(),
+                            ready,
+                        };
+                        if out.send(msg).await.is_err() { break; }
+                    } else if send_json(&out, &response).await.is_err() { break; }
+                    ui_snapshot_sent |= matches!(response, RpcResponse::Success(_));
                     continue;
                 }
-                if let Some(lanes) = &lanes
-                    && let Some(rejected) = lanes.submit(request)
-                    && send_json(&out, &rejected).await.is_err()
+                if ui_acknowledges_bootstrap && request.method == method::SYSTEM_PING
+                    && request.params.as_ref().and_then(|params| params.get("uiReady"))
+                        .and_then(serde_json::Value::as_bool) == Some(true)
                 {
-                    break;
+                    let validation = request.validate().and_then(|()| {
+                        if ui_snapshot_sent {
+                            Ok(())
+                        } else {
+                            Err(RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false))
+                        }
+                    });
+                    if let Err(data) = validation {
+                        let response = RpcResponse::failure(
+                            request.id, RpcErrorObject::application("UI readiness rejected", data),
+                        );
+                        if send_json(&out, &response).await.is_err() { break; }
+                        continue;
+                    }
+                    let Ok(slot) = out.reserve().await else { break; };
+                    {
+                        let current = torrent_import.borrow();
+                        if *current == advertised_torrent_import {
+                            if send_ui_ready(
+                                slot, &service.local.shell, request.id, &mut launch_owner,
+                                events.desktop_launch_gate(),
+                            ).is_err() { break; }
+                            continue;
+                        }
+                    }
+                    // Readiness may have raced the watch while waiting for outbox
+                    // space. Retire ownership and defer the rejection as usual.
+                    drop(slot);
+                    refreshing_capabilities = true;
+                    if start_capability_drain(
+                        &out, &mut launch_owner, Some(events.desktop_launch_gate()),
+                    ).await.is_err() { break; }
+                    refresh_rejections.push((
+                        not_submitted(request, fluxdown_protocol::ErrorReason::RpcCapabilitiesRefreshing),
+                        false,
+                    ));
+                    continue;
+                }
+                if let Some(lanes) = &lanes {
+                    let page = if legacy_desktop && legacy_pending_page.is_none()
+                        && request.method == method::SYSTEM_TASK_PAGE
+                    {
+                        legacy_page_request(&request)
+                    } else {
+                        None
+                    };
+                    if let Some(rejected) = lanes.submit(request) {
+                        if send_json(&out, &rejected).await.is_err() { break; }
+                    } else {
+                        pending_responses += 1;
+                        if page.is_some() {
+                            legacy_pending_page = page;
+                        }
+                    }
                 }
             }
             response = receive_response(&mut responses), if responses.is_some() => {
-                if let Some(response) = response
-                    && send_json(&out, &response).await.is_err()
+                let Some(response) = response else { break; };
+                let page = legacy_pending_page.take_if(|(id, _)| match &response {
+                    RpcResponse::Success(success) => success.id == *id,
+                    RpcResponse::Failure(failure) => failure.id.as_ref() == Some(&*id),
+                });
+                if send_legacy_page_or_reply(&out, &response, page.map(|(_, request)| request))
+                    .await.is_err()
                 {
                     break;
                 }
+                pending_responses -= 1;
             }
             () = wait_changed(&mut key_changes), if key_changes.is_some() => {
                 if !service.session_still_valid(&session.auth).await {
@@ -1739,10 +2251,15 @@ async fn run_socket(
             }
         }
     }
+    if let Some(owner) = launch_owner {
+        let gate =
+            (ui_acknowledges_bootstrap || legacy_desktop).then(|| events.desktop_launch_gate());
+        let _ = owner.stop(gate);
+    }
     finish_writer(out, writer).await;
     drop(events);
     if ui_client {
-        service.ui_disconnected(ui_snapshot_ready).await;
+        service.ui_disconnected().await;
     }
     drop(responses);
     if let Some(lanes) = lanes {
@@ -1750,23 +2267,182 @@ async fn run_socket(
     }
 }
 
+fn send_ui_ready(
+    slot: tokio::sync::mpsc::Permit<'_, WriterMessage>,
+    shell: &Arc<ShellState>,
+    id: fluxdown_protocol::RequestId,
+    launch_owner: &mut Option<TaskWindowOwner>,
+    gate: &DesktopLaunchGate,
+) -> Result<(), serde_json::Error> {
+    if launch_owner.is_some() {
+        let response =
+            RpcResponse::success(id, serde_json::json!({"ok": true, "taskWindowIds": []}));
+        slot.send(WriterMessage::Frame(Message::Text(
+            serde_json::to_string(&response)?.into(),
+        )));
+    } else {
+        let (owner, pending) = shell.ui_bootstrap_ready(Some(gate));
+        *launch_owner = Some(owner);
+        // The claim is recoverable until the writer flushes the reply.
+        slot.send(WriterMessage::UiReady { id, pending });
+    }
+    Ok(())
+}
+
+async fn wait_legacy_snapshot(ready: &mut Option<tokio::sync::oneshot::Receiver<()>>) -> bool {
+    match ready {
+        Some(ready) => ready.await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
+fn legacy_page_request(
+    request: &RpcRequest,
+) -> Option<(
+    fluxdown_protocol::RequestId,
+    fluxdown_protocol::TablePageParams,
+)> {
+    let params = serde::Deserialize::deserialize(request.params.as_ref()?).ok()?;
+    Some((request.id.clone(), params))
+}
+
+async fn send_legacy_page_or_reply(
+    out: &tokio::sync::mpsc::Sender<WriterMessage>,
+    response: &RpcResponse,
+    request: Option<fluxdown_protocol::TablePageParams>,
+) -> Result<(), ()> {
+    if request.is_some() && matches!(response, RpcResponse::Failure(_)) {
+        return send_legacy_page_rejection(out, response).await;
+    }
+    if let (Some(request), RpcResponse::Success(success)) = (request, response) {
+        let section = match request.section {
+            fluxdown_protocol::TableSection::Tasks => "tasks",
+            fluxdown_protocol::TableSection::Queue => "queue",
+        };
+        if success.result["section"].as_str() == Some(section)
+            && let Some(sequence) = success.result["sequence"].as_u64()
+        {
+            let text = serde_json::to_string(response).map_err(|_| ())?;
+            return out
+                .send(WriterMessage::LegacyPage {
+                    frame: Message::Text(text.into()),
+                    request,
+                    sequence,
+                    next: success.result["nextCursor"].as_str().map(str::to_owned),
+                })
+                .await
+                .map_err(|_| ());
+        }
+    }
+    send_json(out, response).await
+}
+
+async fn send_legacy_page_rejection(
+    out: &tokio::sync::mpsc::Sender<WriterMessage>,
+    response: &RpcResponse,
+) -> Result<(), ()> {
+    let text = serde_json::to_string(response).map_err(|_| ())?;
+    out.send(WriterMessage::LegacyPageRejected(Message::Text(
+        text.into(),
+    )))
+    .await
+    .map_err(|_| ())
+}
+
+async fn finish_legacy_bootstrap(
+    out: &tokio::sync::mpsc::Sender<WriterMessage>,
+    shell: &Arc<ShellState>,
+    torrent_import: &tokio::sync::watch::Receiver<bool>,
+    advertised_torrent_import: bool,
+    launch_owner: &mut Option<TaskWindowOwner>,
+    refreshing_capabilities: &mut bool,
+    gate: &DesktopLaunchGate,
+) -> Result<(), ()> {
+    let replay = {
+        let current = torrent_import.borrow();
+        if *current != advertised_torrent_import {
+            *refreshing_capabilities = true;
+        }
+        if *refreshing_capabilities {
+            None
+        } else {
+            let (owner, replay) = shell.ui_snapshot_ready();
+            *launch_owner = Some(owner);
+            replay
+        }
+    };
+    if *refreshing_capabilities {
+        return start_capability_drain(out, launch_owner, Some(gate)).await;
+    }
+    out.send(WriterMessage::LegacyReady(replay))
+        .await
+        .map_err(|_| ())
+}
+
+async fn start_capability_drain(
+    out: &tokio::sync::mpsc::Sender<WriterMessage>,
+    launch_owner: &mut Option<TaskWindowOwner>,
+    gate: Option<&DesktopLaunchGate>,
+) -> Result<(), ()> {
+    // Retire synchronously before waiting for space. Captures that relied on
+    // this connection before retirement must precede refresh rejections and close.
+    let through = if let Some(owner) = launch_owner.take() {
+        owner.stop(gate)
+    } else {
+        if let Some(gate) = gate {
+            gate.retire_through(0);
+        }
+        None
+    };
+    out.send(WriterMessage::CapabilityDrain(through))
+        .await
+        .map_err(|_| ())
+}
+
 /// 应答序列化后放进出站通道；写端已退出时返回 `Err`。
 async fn send_json<T: serde::Serialize>(
-    out: &tokio::sync::mpsc::Sender<Message>,
+    out: &tokio::sync::mpsc::Sender<WriterMessage>,
     value: &T,
 ) -> Result<(), ()> {
     let text = serde_json::to_string(value).map_err(|_| ())?;
-    out.send(Message::Text(text.into())).await.map_err(|_| ())
+    out.send(WriterMessage::Frame(Message::Text(text.into())))
+        .await
+        .map_err(|_| ())
 }
 
-async fn send_close(out: &tokio::sync::mpsc::Sender<Message>, code: u16, reason: &'static str) {
+async fn send_close(
+    out: &tokio::sync::mpsc::Sender<WriterMessage>,
+    code: u16,
+    reason: &'static str,
+) {
     let close = Message::Close(Some(CloseFrame {
         code,
         reason: reason.into(),
     }));
-    if out.send(close).await.is_err() {
+    if out.send(WriterMessage::Frame(close)).await.is_err() {
         tracing::debug!(close_code = code, "gateway peer closed before close frame");
     }
+}
+
+fn not_submitted(request: RpcRequest, reason: fluxdown_protocol::ErrorReason) -> RpcResponse {
+    let mut data = RpcErrorData::new(ApplicationErrorCode::Unavailable, true).with_reason(reason);
+    if method::dispatch_task_id_pointer(&request.method).is_some()
+        || request.method == method::AGENT_CAPTURE_RESOLVE
+    {
+        data = data.confirm_dispatch_rejection();
+    }
+    RpcResponse::failure(
+        request.id,
+        RpcErrorObject::application("agent RPC request not submitted", data),
+    )
+}
+
+async fn wait_torrent_import_change(
+    support: &mut tokio::sync::watch::Receiver<bool>,
+    advertised: bool,
+) {
+    // The owning GatewayService keeps the sender alive for this connection.
+    let _changed = support.wait_for(|supported| *supported != advertised).await;
 }
 
 async fn receive_response(
@@ -1823,12 +2499,26 @@ impl GatewayService {
         }
     }
 
+    fn permits_system_open_batch(&self, allow_local_platform: bool) -> bool {
+        self.server_mode || allow_local_platform
+    }
+
     /// 本连接的 `system.hello` 应答：在服务级能力之外，只有可在主机上打开 / 定位任务产物的
     /// 连接（本机来源且本构建能启动系统打开器）才带 `agent.openTaskFiles`，客户端据此决定
     /// 是否展示「打开文件 / 在文件夹中显示」；同为本机来源且本构建 / 会话有系统剪贴板时才带
     /// `agent.copyTaskFiles`（「复制文件」）。
-    fn session_hello(&self, allow_local_platform: bool) -> ServiceHello {
+    fn session_hello(&self, allow_local_platform: bool, torrent_import: bool) -> ServiceHello {
         let mut hello = self.hello.clone();
+        if torrent_import {
+            hello
+                .capabilities
+                .push(method::CAPABILITY_DAEMON_CREATE_FROM_TORRENT.to_owned());
+        }
+        if self.permits_system_open_batch(allow_local_platform) {
+            hello
+                .capabilities
+                .push(method::CAPABILITY_AGENT_SYSTEM_OPEN_BATCH.to_owned());
+        }
         if allow_local_platform && crate::platform::LAUNCHES_PATHS {
             hello
                 .capabilities
@@ -1860,6 +2550,8 @@ fn internal_daemon_method(method_name: &str) -> bool {
             | method::DAEMON_BT_GUARD_EVIDENCE_DRAIN
             | method::DAEMON_PLUGIN_INSTALL_PRIVATE
             | method::DAEMON_PLUGIN_REVOKE_PRIVATE
+            | method::DAEMON_TASK_RENEW_OFFLINE
+            | method::DAEMON_TASK_OFFLINE_RENEWAL_TARGET
     )
 }
 
@@ -1914,9 +2606,8 @@ enum Lane {
     /// 透传给 daemon 的下载命令与设置写入，同通道串行以保持命令顺序。
     Daemon,
     /// 并发下发的通道：透传给 daemon 的长耗时方法（组件安装、插件市场、连通性测试等，清单见
-    /// `fluxdown_protocol::method::SLOW_DAEMON_METHODS`）与 `agent.assistant.*`（提问期间的取消 /
-    /// 确认必须能越过在途请求）。daemon 本就按请求并发处理，这里同样并发下发，不堵住普通
-    /// daemon 命令，也不被彼此堵住。
+    /// `fluxdown_protocol::method::SLOW_DAEMON_METHODS`）。daemon 本就按请求并发处理，这里同样
+    /// 并发下发，不堵住普通 daemon 命令，也不被彼此堵住。
     DaemonSlow,
     /// 其余本机操作。
     Local,
@@ -2072,7 +2763,17 @@ impl RequestLanes {
 
     /// 提交请求；队列已满 / 通道已终止时返回应立即发回的失败响应。
     fn submit(&self, request: RpcRequest) -> Option<RpcResponse> {
-        let sender = match lane_for(&request.method) {
+        let lane = if request.method == method::AGENT_CAPTURE_SUBMIT
+            && request
+                .params
+                .as_ref()
+                .is_some_and(|params| params.get("items").is_some())
+        {
+            Lane::DaemonSlow
+        } else {
+            lane_for(&request.method)
+        };
+        let sender = match lane {
             Lane::Daemon => &self.daemon,
             Lane::DaemonSlow => &self.daemon_slow,
             Lane::Local => &self.local,
@@ -2080,21 +2781,21 @@ impl RequestLanes {
             Lane::Slow => &self.slow,
             Lane::Repair => &self.repair,
         };
-        let id = request.id.clone();
         match sender.try_send(request) {
             Ok(()) => None,
             Err(error) => {
                 tracing::warn!(error = %error, "RPC request lane rejected a request");
-                Some(RpcResponse::failure(
-                    id,
-                    RpcErrorObject::application(
-                        "agent RPC failed",
-                        RpcErrorData::new(ApplicationErrorCode::Unavailable, true),
-                    ),
-                ))
+                Some(rejected_request(error.into_inner()))
             }
         }
     }
+}
+
+fn rejected_request(request: RpcRequest) -> RpcResponse {
+    not_submitted(
+        request,
+        fluxdown_protocol::ErrorReason::RpcRequestNotSubmitted,
+    )
 }
 
 async fn receive_lane_exit(
@@ -2201,6 +2902,53 @@ mod tests {
         cleanup: GatewayTestDirectory,
     }
 
+    #[derive(Default)]
+    struct GatewayTestExtras {
+        tray_receipts: bool,
+        daemon: Option<crate::daemon_client::DaemonClient>,
+        daemon_config: Option<crate::daemon_client::DaemonClientConfig>,
+    }
+
+    #[tokio::test]
+    async fn refused_capture_confirmation_remains_retryable_on_the_same_connection() {
+        use fluxdown_protocol::method;
+        use serde_json::json;
+
+        let gateway = TestGateway::new("capture_not_delivered").await;
+        let receipt = gateway
+            .service
+            .capture
+            .submit(
+                serde_json::from_value(json!({
+                    "url": "https://example.test/file.zip", "saveDir": "/chosen"
+                }))
+                .unwrap(),
+                crate::capture::CaptureOrigin::Prompt,
+            )
+            .await
+            .unwrap();
+        let id = &receipt["transactionIds"][0];
+        // The gateway is live but its test daemon cannot accept the creation.
+        let error = gateway
+            .service
+            .dispatch_local(
+                method::AGENT_CAPTURE_RESOLVE,
+                json!({"transactionId": id, "accepted": true}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ApplicationErrorCode::Conflict);
+        assert!(!error.retryable);
+        assert!(error.dispatch_not_delivered);
+        let pending = gateway
+            .service
+            .dispatch_local(method::AGENT_CAPTURE_LIST, json!({}))
+            .await
+            .unwrap();
+        assert_eq!(&pending[0]["transactionId"], id);
+        gateway.finish().await;
+    }
+
     impl TestGateway {
         async fn new(label: &str) -> Self {
             Self::new_mode(label, false).await
@@ -2235,17 +2983,36 @@ mod tests {
                 address,
                 true,
                 false,
+                GatewayTestExtras::default(),
             )
             .await
         }
 
         /// 不装配直连服务的网关（精简宿主）：不下发 `agent.deviceLink` 能力。
         async fn new_without_link(label: &str) -> Self {
-            Self::new_bound_link(label, false, false, "127.0.0.1:0", false, false).await
+            Self::new_bound_link(
+                label,
+                false,
+                false,
+                "127.0.0.1:0",
+                false,
+                false,
+                GatewayTestExtras::default(),
+            )
+            .await
         }
 
         async fn new_with_logging(label: &str) -> Self {
-            Self::new_bound_link(label, false, false, "127.0.0.1:0", true, true).await
+            Self::new_bound_link(
+                label,
+                false,
+                false,
+                "127.0.0.1:0",
+                true,
+                true,
+                GatewayTestExtras::default(),
+            )
+            .await
         }
 
         async fn new_bound_link(
@@ -2255,6 +3022,7 @@ mod tests {
             address: &str,
             attach_link: bool,
             attach_logging: bool,
+            extras: GatewayTestExtras,
         ) -> Self {
             let dir = std::env::temp_dir().join(format!(
                 "fluxdown_agent_{label}_{}_{}",
@@ -2286,11 +3054,19 @@ mod tests {
                 ..AgentSnapshot::default()
             });
             let state = Arc::new(tokio::sync::Mutex::new(initial));
-            let daemon = Arc::new(crate::daemon_client::DaemonClient::disconnected());
+            let daemon = Arc::new(
+                extras
+                    .daemon
+                    .unwrap_or_else(crate::daemon_client::DaemonClient::disconnected),
+            );
             let shell = crate::shell::ShellState::new(
-                crate::shell::TrayAvailability::Unavailable(
-                    fluxdown_protocol::TrayUnavailableReason::NotBuilt,
-                ),
+                if extras.tray_receipts {
+                    crate::shell::TrayAvailability::Available
+                } else {
+                    crate::shell::TrayAvailability::Unavailable(
+                        fluxdown_protocol::TrayUnavailableReason::NotBuilt,
+                    )
+                },
                 daemon.clone(),
                 events.clone(),
             );
@@ -2310,13 +3086,13 @@ mod tests {
                         "127.0.0.1:9".parse().expect("test daemon address"),
                     ))),
                     dir.clone(),
+                    events.clone(),
                 )),
                 notifier: Arc::new(crate::notification::Notifier::new(dir.clone())),
             };
-            let daemon_config = crate::daemon_client::DaemonClientConfig::new(
-                "ws://127.0.0.1:9/rpc",
-                String::new(),
-            );
+            let daemon_config = extras.daemon_config.unwrap_or_else(|| {
+                crate::daemon_client::DaemonClientConfig::new("ws://127.0.0.1:9/rpc", String::new())
+            });
             let blobs = Arc::new(
                 crate::capture::DaemonBlobClient::new(&daemon_config).expect("blob client"),
             );
@@ -2616,6 +3392,825 @@ mod tests {
             )
             .await;
         assert!(!harness.dir.join("engine-data").exists());
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn server_system_open_batch_accepts_links_without_importing_local_paths() {
+        use fluxdown_protocol::method::AGENT_CAPTURE_SUBMIT;
+        use serde_json::json;
+
+        let harness = TestGateway::new_mode("server-system-open-batch", true).await;
+        let link = |name: &str| json!({ "request": { "url": format!("https://example.test/{name}"), "filename": name } });
+        let response = harness
+            .call(
+                AGENT_CAPTURE_SUBMIT,
+                json!({ "silent": true, "items": [link("first.zip"), link("second.zip")] }),
+            )
+            .await;
+        let RpcResponse::Success(response) = response else {
+            panic!("server should accept system-open links: {response:?}");
+        };
+        assert_eq!(response.result["rejected"], 0);
+        let ids = response.result["transactionIds"]
+            .as_array()
+            .expect("capture IDs");
+        let pending = harness.service.capture.list().await;
+        assert_eq!(pending.len(), 2);
+        assert_eq!(ids.len(), 2);
+        for (name, id) in ["first.zip", "second.zip"].into_iter().zip(ids) {
+            let captured = pending
+                .iter()
+                .find(|item| Some(item.transaction_id.as_str()) == id.as_str())
+                .expect("queued link");
+            assert_eq!(captured.url, format!("https://example.test/{name}"));
+            assert_eq!(captured.file_name, name);
+        }
+
+        let response = harness
+            .call(
+                AGENT_CAPTURE_SUBMIT,
+                json!({
+                    "silent": true,
+                    "items": [link("third.zip"), { "path": harness.dir.join("local.torrent") }],
+                }),
+            )
+            .await;
+        let RpcResponse::Success(response) = response else {
+            panic!("a local path should not prevent other links from queuing: {response:?}");
+        };
+        assert_eq!(response.result["unreportedRejected"], 1);
+        assert_eq!(
+            response.result["transactionIds"]
+                .as_array()
+                .expect("capture IDs")
+                .len(),
+            1
+        );
+        let pending = harness.service.capture.list().await;
+        assert_eq!(pending.len(), 3);
+        assert!(
+            pending
+                .iter()
+                .any(|item| item.url == "https://example.test/third.zip")
+        );
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn system_open_batch_retains_device_routing_context() {
+        use fluxdown_protocol::method;
+        use serde_json::json;
+
+        let harness = TestGateway::new("system-open-batch-routing-context").await;
+        assert!(matches!(
+            harness
+                .call(
+                    method::AGENT_PREFERENCES_PATCH,
+                    json!({ "values": {
+                        (crate::capture::SILENT_DOWNLOAD_PREF): true,
+                        "download.capture_device_rules": "zip=link:unavailable",
+                    } }),
+                )
+                .await,
+            RpcResponse::Success(_)
+        ));
+        let response = harness
+            .call(
+                method::AGENT_CAPTURE_SUBMIT,
+                json!({ "silent": true, "items": [
+                    { "request": { "url": "https://example.test/deep-link.zip" }, "contextUnknown": true },
+                    { "request": { "url": "https://example.test/direct.zip" } },
+                ] }),
+            )
+            .await;
+        let RpcResponse::Success(response) = response else {
+            panic!("expected a routing receipt: {response:?}");
+        };
+        let pending = harness.service.capture.list().await;
+        assert_eq!(response.result["pendingCount"], 2);
+        assert_eq!(response.result["rejected"], 0);
+        assert_eq!(
+            response.result["transactionIds"],
+            json!([pending[0].transaction_id, pending[1].transaction_id])
+        );
+        assert_eq!(
+            pending[0].routing_error.as_deref(),
+            Some("captureRoutingContextRequired")
+        );
+        assert_eq!(pending[0].suggested_target, None);
+        assert_eq!(
+            pending[1].routing_error.as_deref(),
+            Some("captureRoutingTargetUnavailable")
+        );
+        assert_eq!(
+            pending[1].suggested_target.as_deref(),
+            Some("link:unavailable")
+        );
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn system_open_publishes_once_per_batch_and_admits_each_wrapper_atomically() {
+        use fluxdown_protocol::{AgentEvent, ServiceEvent, method::AGENT_CAPTURE_SUBMIT};
+        use serde_json::json;
+
+        let harness = TestGateway::new("atomic-system-open-wrapper").await;
+        let mut events = harness.service.events.subscribe();
+        let original = crate::capture::CAPTURE_CAPACITY - 1;
+        let urls = (1..original)
+            .map(|index| format!("https://example.test/{index}\n"))
+            .collect::<String>();
+        let submit = |urls: Vec<String>| {
+            let items = urls
+                .into_iter()
+                .map(|url| json!({ "request": { "url": url } }))
+                .collect::<Vec<_>>();
+            harness.call(
+                AGENT_CAPTURE_SUBMIT,
+                json!({ "silent": true, "items": items }),
+            )
+        };
+        let response = submit(vec!["https://example.test/0".into(), urls]).await;
+        let RpcResponse::Success(response) = response else {
+            panic!("the batch must return a capture receipt: {response:?}");
+        };
+        assert_eq!(
+            response.result["transactionIds"].as_array().map(Vec::len),
+            Some(original)
+        );
+        assert_eq!(response.result["unreportedRejected"], 0);
+        assert!(matches!(
+            &events.try_recv().expect("capture queue update").event,
+            ServiceEvent::Agent(AgentEvent::PendingCapturesChanged(queued)) if queued.len() == original
+        ));
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+
+        let response = submit(vec![
+            "https://example.test/a\nhttps://example.test/b".into(),
+        ])
+        .await;
+        let RpcResponse::Success(response) = response else {
+            panic!("an overflowing wrapper must return a batch receipt: {response:?}");
+        };
+        assert_eq!(response.result["transactionIds"], json!([]));
+        assert_eq!(response.result["unreportedRejected"], 2);
+        assert_eq!(harness.service.capture.list().await.len(), original);
+
+        let response = harness
+            .call(
+                AGENT_CAPTURE_SUBMIT,
+                json!({ "silent": true, "items": [{ "request": {
+                    "url": "https://example.test/a\n\nhttps://example.test/b",
+                    "filename": false
+                }}] }),
+            )
+            .await;
+        let RpcResponse::Success(response) = response else {
+            panic!("a malformed wrapper must return a batch receipt: {response:?}");
+        };
+        assert_eq!(response.result["transactionIds"], json!([]));
+        assert_eq!(response.result["unreportedRejected"], 2);
+        assert_eq!(harness.service.capture.list().await.len(), original);
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+
+        let response = submit(vec!["https://example.test/tail".into()]).await;
+        let RpcResponse::Success(response) = response else {
+            panic!("a singleton tail must return a batch receipt: {response:?}");
+        };
+        assert_eq!(
+            response.result["transactionIds"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(response.result["unreportedRejected"], 0);
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn system_open_rejects_cumulative_expansion_before_dispatch() {
+        use fluxdown_protocol::method::{AGENT_CAPTURE_SUBMIT, AGENT_PREFERENCES_PATCH};
+        use serde_json::json;
+
+        let harness = TestGateway::new("expanded-system-open-limit").await;
+        let expanded = |count| {
+            (0..count)
+                .map(|index| format!("https://example.test/{index}\n \n"))
+                .collect::<String>()
+        };
+        for silent_download in [true, false] {
+            assert!(matches!(
+                harness
+                    .call(
+                        AGENT_PREFERENCES_PATCH,
+                        json!({
+                            "values": {
+                                (crate::capture::SILENT_DOWNLOAD_PREF): silent_download,
+                            },
+                        }),
+                    )
+                    .await,
+                RpcResponse::Success(_)
+            ));
+            for (field, params) in [
+                (
+                    "items",
+                    json!({ "silent": true, "items": [
+                        { "url": "https://example.test/first" },
+                        { "request": { "url": expanded(super::SYSTEM_OPEN_BATCH_LIMIT - 1) } },
+                        { "path": harness.dir.join("not-imported.torrent") },
+                    ] }),
+                ),
+                (
+                    "request",
+                    json!({
+                        "silent": true,
+                        "request": { "url": expanded(super::SYSTEM_OPEN_BATCH_LIMIT + 1) },
+                    }),
+                ),
+            ] {
+                let response = harness.call(AGENT_CAPTURE_SUBMIT, params).await;
+                let RpcResponse::Failure(response) = response else {
+                    panic!("oversized expansion was admitted: {response:?}");
+                };
+                let error = response.error.data.expect("invalid capture field");
+                assert_eq!(error.code, ApplicationErrorCode::InvalidArgument);
+                assert_eq!(error.field.as_deref(), Some(field));
+                assert!(harness.service.capture.list().await.is_empty());
+            }
+        }
+
+        let response = harness
+            .call(
+                AGENT_CAPTURE_SUBMIT,
+                json!({ "silent": true, "items": [
+                    { "url": "https://example.test/first" },
+                    { "request": { "url": expanded(super::SYSTEM_OPEN_BATCH_LIMIT - 1) } },
+                ] }),
+            )
+            .await;
+        let RpcResponse::Success(response) = response else {
+            panic!("expansion at the limit was rejected: {response:?}");
+        };
+        let ids = response.result["transactionIds"]
+            .as_array()
+            .expect("capture IDs");
+        assert_eq!(ids.len(), super::SYSTEM_OPEN_BATCH_LIMIT);
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn silent_batch_distinguishes_lost_daemon_reply_on_live_desktop_connection() {
+        use crate::capture::tests::{
+            authenticate_test_daemon, socket_request as daemon_request,
+            socket_response as daemon_response,
+        };
+        use crate::daemon_client::{DaemonClient, DaemonClientConfig, DaemonClientEvent};
+        use fluxdown_protocol::{RpcErrorData, RpcErrorObject, method};
+        use serde_json::{Value, json};
+
+        const TOKEN: &str = "gateway-batch-daemon-test";
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind daemon");
+            let address = listener.local_addr().expect("daemon address");
+            let mock_daemon = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.expect("accept daemon client");
+                let mut socket = tokio_tungstenite::accept_async(stream)
+                    .await
+                    .expect("daemon WS");
+                authenticate_test_daemon(&mut socket, TOKEN).await;
+
+                let rejected = daemon_request(&mut socket).await;
+                assert_eq!(rejected.method, method::DAEMON_TASK_CREATE);
+                assert_eq!(
+                    rejected.params.expect("params")["request"]["url"],
+                    "https://example.test/rejected"
+                );
+                daemon_response(
+                    &mut socket,
+                    RpcResponse::failure(
+                        rejected.id,
+                        RpcErrorObject::application(
+                            "invalid download request",
+                            RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false),
+                        ),
+                    ),
+                )
+                .await;
+
+                let confirmed = daemon_request(&mut socket).await;
+                assert_eq!(confirmed.method, method::DAEMON_TASK_CREATE);
+                assert_eq!(
+                    confirmed.params.expect("params")["request"]["url"],
+                    "https://example.test/confirmed"
+                );
+                daemon_response(
+                    &mut socket,
+                    RpcResponse::success(confirmed.id, json!({"taskId": "confirmed", "created": true})),
+                )
+                .await;
+
+                let lost = daemon_request(&mut socket).await;
+                assert_eq!(lost.method, method::DAEMON_TASK_CREATE);
+                assert_eq!(
+                    lost.params.expect("params")["request"]["url"],
+                    "https://example.test/lost"
+                );
+                // The daemon consumed the request; its reply is lost before the gateway sees it.
+                drop(socket);
+
+                let (stream, _) = listener.accept().await.expect("reconnect daemon client");
+                let mut socket = tokio_tungstenite::accept_async(stream)
+                    .await
+                    .expect("daemon WS");
+                authenticate_test_daemon(&mut socket, TOKEN).await;
+                let next = daemon_request(&mut socket).await;
+                assert_eq!(
+                    next.method,
+                    method::SYSTEM_PING,
+                    "neither the lost create nor unattempted URLs should be sent after reconnect"
+                );
+                daemon_response(
+                    &mut socket,
+                    RpcResponse::success(next.id, json!({"ok": true})),
+                )
+                .await;
+            });
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let (daemon, mut events) = DaemonClient::start(
+                DaemonClientConfig::new(format!("ws://{address}/rpc"), TOKEN),
+                Arc::new(crate::supervisor::DaemonSupervisor::new(Some(address))),
+                cancel.clone(),
+            )
+            .expect("daemon client");
+            let harness = TestGateway::new_bound_link(
+                "silent-batch-lost-daemon-reply",
+                false,
+                false,
+                "127.0.0.1:0",
+                false,
+                false,
+                GatewayTestExtras {
+                    daemon: Some(daemon.clone()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert!(matches!(
+                events.recv().await,
+                Some(DaemonClientEvent::Snapshot(_))
+            ));
+            assert!(matches!(
+                harness
+                    .call(
+                        method::AGENT_PREFERENCES_PATCH,
+                        json!({
+                            "values": { (crate::capture::SILENT_DOWNLOAD_PREF): true },
+                        })
+                    )
+                    .await,
+                RpcResponse::Success(_)
+            ));
+            let mut desktop = connect_rpc(harness.address().await, "test-official-bearer")
+                .await
+                .expect("desktop connection");
+            rpc_hello(&mut desktop, 1).await;
+            let response = socket_request(
+                &mut desktop,
+                2,
+                method::AGENT_CAPTURE_SUBMIT,
+                json!({ "silent": true, "items": [
+                    { "request": { "url": "https://example.test/rejected" } },
+                    { "request": { "url": concat!(
+                        "https://example.test/confirmed\n",
+                        "https://example.test/lost\n",
+                        "https://example.test/skipped-one\n",
+                        "https://example.test/skipped-two",
+                    ) } },
+                    { "request": { "url": "https://example.test/later-one\nhttps://example.test/later-two" } },
+                    { "path": "never-open.torrent" },
+                    {},
+                ] }),
+            )
+            .await;
+            let RpcResponse::Success(response) = response else {
+                panic!("desktop should receive a batch receipt: {response:?}");
+            };
+            assert_eq!(response.result["taskIds"], json!(["confirmed"]));
+            assert_eq!(response.result["rejected"], 1);
+            assert_eq!(response.result["unreportedRejected"], 1);
+            assert_eq!(response.result["unknown"], 1);
+            assert_eq!(response.result["unattempted"], 6);
+            assert_eq!(response.result["unreportedUnattempted"], 6);
+            assert_rpc_alive(&mut desktop, 3).await;
+
+            assert!(matches!(
+                events.recv().await,
+                Some(DaemonClientEvent::Stale)
+            ));
+            assert!(matches!(
+                events.recv().await,
+                Some(DaemonClientEvent::Snapshot(_))
+            ));
+            let result = daemon
+                .call::<Value, Value>(method::SYSTEM_PING, None)
+                .await
+                .expect("reconnected daemon responds");
+            assert_eq!(result["ok"], true);
+            mock_daemon.await.expect("daemon fixture");
+            cancel.cancel();
+            desktop.close(None).await.expect("close desktop");
+            harness.finish().await;
+        })
+        .await
+        .expect("silent batch lost reply deadline");
+    }
+
+    #[tokio::test]
+    async fn system_open_stops_after_unknown_torrent_and_queues_only_preceding_links() {
+        use axum::{Router, routing::post};
+        use fluxdown_protocol::{ErrorReason, RpcErrorData, RpcErrorObject, method};
+        use serde_json::json;
+        use tokio::net::TcpListener;
+
+        use crate::daemon_client::{DaemonClient, DaemonClientConfig, DaemonHttpAccess};
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("blob listener");
+        let rpc_url = format!("ws://{}/rpc", listener.local_addr().expect("blob address"));
+        let config = DaemonClientConfig::new(rpc_url.clone(), "test-torrent-daemon");
+        config.http_session().install(
+            DaemonHttpAccess::from_rpc_url(&rpc_url, "test-session".to_owned())
+                .expect("daemon blob access"),
+        );
+        let blobs = tokio::spawn(async move {
+            let app = Router::new().route(
+                "/blobs/torrents",
+                post(|| async { axum::Json(json!({ "blobId": "torrent-1" })) }),
+            );
+            axum::serve(listener, app).await.expect("serve test blobs");
+        });
+        let daemon = DaemonClient::answering(|method_name| {
+            assert_eq!(method_name, method::DAEMON_TASK_CREATE);
+            Err(RpcErrorObject::application(
+                "torrent creation reply lost",
+                RpcErrorData::new(ApplicationErrorCode::Unavailable, true)
+                    .with_reason(ErrorReason::RpcReplyLost),
+            ))
+        });
+        let harness = TestGateway::new_bound_link(
+            "unknown-torrent-stops-system-open",
+            false,
+            false,
+            "127.0.0.1:0",
+            false,
+            false,
+            GatewayTestExtras {
+                daemon: Some(daemon),
+                daemon_config: Some(config),
+                ..Default::default()
+            },
+        )
+        .await;
+        let torrent = harness.dir.join("example.torrent");
+        tokio::fs::write(&torrent, b"fixture")
+            .await
+            .expect("torrent file");
+        let response = harness
+            .call(
+                method::AGENT_CAPTURE_SUBMIT,
+                json!({"silent": true, "items": [
+                    {"url": "https://example.test/before"},
+                    {"path": torrent},
+                    {"url": "https://example.test/after"},
+                ]}),
+            )
+            .await;
+        let RpcResponse::Success(response) = response else {
+            panic!("expected a receipt after the torrent reply loss: {response:?}");
+        };
+        assert_eq!(response.result["rejected"], 0);
+        assert_eq!(response.result["unknown"], 1);
+        assert_eq!(response.result["unreportedUnattempted"], 1);
+        let pending = harness.service.capture.list().await;
+        assert_eq!(
+            pending
+                .iter()
+                .map(|item| item.url.as_str())
+                .collect::<Vec<_>>(),
+            ["https://example.test/before"]
+        );
+        assert_eq!(
+            response.result["transactionIds"],
+            json!([pending[0].transaction_id])
+        );
+        harness.finish().await;
+        blobs.abort();
+    }
+
+    #[tokio::test]
+    async fn http_capture_batch_preserves_partial_outcomes_without_replay() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::http::StatusCode;
+        use fluxdown_protocol::{ErrorReason, RpcErrorData, RpcErrorObject, method};
+        use serde_json::{Value, json};
+
+        use crate::daemon_client::DaemonClient;
+
+        let daemon = DaemonClient::answering({
+            let calls = AtomicUsize::new(0);
+            move |method_name| {
+                assert_eq!(method_name, method::DAEMON_TASK_CREATE);
+                let unavailable = RpcErrorData::new(ApplicationErrorCode::Unavailable, true);
+                let data = match calls.fetch_add(1, Ordering::Relaxed) {
+                    0 | 2 => unavailable.with_reason(ErrorReason::RpcRequestNotSubmitted),
+                    1 => return Ok(json!({ "taskId": "accepted", "created": true })),
+                    3 => unavailable.with_reason(ErrorReason::RpcReplyLost),
+                    _ => panic!("unexpected task creation"),
+                };
+                Err(RpcErrorObject::application("daemon unavailable", data))
+            }
+        });
+        let harness = TestGateway::new_bound_link(
+            "partial-http-capture",
+            false,
+            false,
+            "127.0.0.1:0",
+            false,
+            false,
+            GatewayTestExtras {
+                daemon: Some(daemon),
+                ..Default::default()
+            },
+        )
+        .await;
+        harness
+            .patch_gateway(json!({ "takeoverEnabled": true }))
+            .await;
+        assert!(matches!(
+            harness
+                .call(
+                    method::AGENT_PREFERENCES_PATCH,
+                    json!({ "values": { (crate::capture::SILENT_DOWNLOAD_PREF): true } }),
+                )
+                .await,
+            RpcResponse::Success(_)
+        ));
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .expect("HTTP test client");
+        let url = format!("http://{}/download/batch", harness.address().await);
+        for (accepted, rejected, unknown) in [(0, 1, 0), (1, 1, 0), (0, 0, 1)] {
+            let response = client
+                .post(&url)
+                .header("X-FluxDown-Client", "extension")
+                .json(&json!({
+                    "urls": ["https://example.test/one", "https://example.test/two", "https://example.test/three"],
+                }))
+                .send()
+                .await
+                .expect("batch HTTP response");
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let body: Value = response.json().await.expect("batch HTTP body");
+            assert_eq!(body["success"], false);
+            assert_eq!(
+                body["data"]["outcomeUnknown"].as_bool(),
+                (unknown != 0).then_some(true)
+            );
+            assert_eq!(
+                body["data"]["unsafeToReplay"].as_bool(),
+                (accepted != 0 || unknown != 0).then_some(true)
+            );
+            assert_eq!(body["data"]["createdCount"], accepted);
+            assert_eq!(body["data"]["accepted"], accepted);
+            assert_eq!(body["data"]["rejected"], rejected);
+            assert_eq!(body["data"]["unknown"], unknown);
+            assert_eq!(
+                body["data"]["unattempted"],
+                3 - accepted - rejected - unknown
+            );
+            if accepted != 0 {
+                assert_eq!(body["data"]["taskIds"], json!(["accepted", null, null]));
+            }
+        }
+        harness.finish().await;
+    }
+
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn silent_batch_receipt_counts_rejected_and_unattempted_expanded_urls() {
+        use crate::capture::tests::{
+            authenticate_test_daemon, socket_request as daemon_request,
+            socket_response as daemon_response,
+        };
+        use crate::daemon_client::{DaemonClient, DaemonClientConfig, DaemonClientEvent};
+        use fluxdown_protocol::{
+            RpcErrorData, RpcErrorObject, capture_link::normalize_capture_url, method,
+        };
+        use serde_json::json;
+
+        const TOKEN: &str = "gateway-expanded-batch-test";
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind daemon");
+            let address = listener.local_addr().expect("daemon address");
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let mock_daemon = tokio::spawn({
+                let cancel = cancel.clone();
+                async move {
+                    let (stream, _) = listener.accept().await.expect("accept daemon client");
+                    let mut socket = tokio_tungstenite::accept_async(stream)
+                        .await
+                        .expect("daemon WS");
+                    authenticate_test_daemon(&mut socket, TOKEN).await;
+                    for (name, created) in [
+                        ("first", Some(true)),
+                        ("second", Some(true)),
+                        ("reused", Some(false)),
+                        ("rejected", None),
+                        ("plain", Some(true)),
+                    ] {
+                        let request = daemon_request(&mut socket).await;
+                        assert_eq!(request.method, method::DAEMON_TASK_CREATE);
+                        assert_eq!(
+                            request.params.expect("create params")["request"]["url"],
+                            format!("https://example.test/{name}")
+                        );
+                        let response = match created {
+                            Some(created) => RpcResponse::success(
+                                request.id,
+                                json!({ "taskId": name, "created": created }),
+                            ),
+                            None => RpcResponse::failure(
+                                request.id,
+                                RpcErrorObject::application(
+                                    "invalid URL",
+                                    RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false),
+                                ),
+                            ),
+                        };
+                        daemon_response(&mut socket, response).await;
+                    }
+                    cancel.cancelled().await;
+                }
+            });
+            let (daemon, mut events) = DaemonClient::start(
+                DaemonClientConfig::new(format!("ws://{address}/rpc"), TOKEN),
+                Arc::new(crate::supervisor::DaemonSupervisor::new(Some(address))),
+                cancel.clone(),
+            )
+            .expect("daemon client");
+            let harness = TestGateway::new_bound_link(
+                "silent-batch-expanded-links",
+                false,
+                false,
+                "127.0.0.1:0",
+                false,
+                false,
+                GatewayTestExtras {
+                    daemon: Some(daemon),
+                    tray_receipts: true,
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert!(matches!(
+                events.recv().await,
+                Some(DaemonClientEvent::Snapshot(_))
+            ));
+            assert!(matches!(
+                harness
+                    .call(
+                        method::AGENT_PREFERENCES_PATCH,
+                        json!({
+                            "values": {
+                                (crate::capture::SILENT_DOWNLOAD_PREF): true,
+                                "close_to_tray": true,
+                            },
+                        }),
+                    )
+                    .await,
+                RpcResponse::Success(_)
+            ));
+            let expanded = normalize_capture_url(concat!(
+                "fluxdown://download?url=https%3A%2F%2Fexample.test%2Ffirst",
+                "%0Ahttps%3A%2F%2Fexample.test%2Fsecond",
+                "%0Ahttps%3A%2F%2Fexample.test%2Freused",
+                "%0Ahttps%3A%2F%2Fexample.test%2Frejected",
+                "%0Ahttps%3A%2F%2Fexample.test%2Fskipped-one",
+                "%0Ahttps%3A%2F%2Fexample.test%2Fskipped-two",
+            ));
+            let response = harness
+                .call(
+                    method::AGENT_CAPTURE_SUBMIT,
+                    json!({ "silent": true, "items": [
+                        { "request": { "url": expanded } },
+                        { "request": { "url": "https://example.test/plain" } },
+                    ] }),
+                )
+                .await;
+            let RpcResponse::Success(response) = response else {
+                panic!("expected a system-open receipt: {response:?}");
+            };
+            assert_eq!(
+                response.result["taskIds"],
+                json!(["first", "second", "reused", "plain"])
+            );
+            assert_eq!(response.result["rejected"], 1);
+            assert_eq!(response.result["unreportedRejected"], 0);
+            assert_eq!(response.result["unknown"], 0);
+            assert_eq!(response.result["unattempted"], 2);
+            assert_eq!(response.result["unreportedUnattempted"], 0);
+            assert_eq!(response.result["quiet"], true);
+            let receipt = harness
+                .service
+                .local
+                .shell
+                .quiet_batches()
+                .expect("tray receipts")
+                .next()
+                .await;
+            assert_eq!(
+                receipt.label(|key, count| format!("{key}: {count}")),
+                "quietBatchAdded: 3 · quietBatchNotAdded: 4"
+            );
+            cancel.cancel();
+            mock_daemon.await.expect("daemon fixture");
+            harness.finish().await;
+        })
+        .await
+        .expect("expanded batch receipt deadline");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn system_open_torrent_failures_require_silent_intake_and_visible_tray_for_receipt() {
+        use fluxdown_protocol::method::{AGENT_CAPTURE_SUBMIT, AGENT_PREFERENCES_PATCH};
+        use serde_json::json;
+
+        let harness = TestGateway::new_bound_link(
+            "torrent-failure-receipts",
+            false,
+            false,
+            "127.0.0.1:0",
+            false,
+            false,
+            GatewayTestExtras {
+                tray_receipts: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        for (silent, close_to_tray) in [(false, true), (true, false), (true, true)] {
+            assert!(matches!(
+                harness
+                    .call(
+                        AGENT_PREFERENCES_PATCH,
+                        json!({
+                            "values": {
+                                (crate::capture::SILENT_DOWNLOAD_PREF): silent,
+                                "close_to_tray": close_to_tray,
+                            },
+                        })
+                    )
+                    .await,
+                RpcResponse::Success(_)
+            ));
+            let response = harness
+                .call(
+                    AGENT_CAPTURE_SUBMIT,
+                    json!({
+                        "silent": true,
+                        "items": [
+                            { "path": harness.dir.join("missing-one.torrent") },
+                            { "path": harness.dir.join("missing-two.torrent") },
+                        ],
+                    }),
+                )
+                .await;
+            let RpcResponse::Success(response) = response else {
+                panic!("failed torrent files should produce a batch receipt: {response:?}");
+            };
+            assert_eq!(response.result["rejected"], 2);
+            let recorded = silent && close_to_tray;
+            assert_eq!(response.result["quiet"], recorded);
+            assert_eq!(
+                response.result["unreportedRejected"],
+                if recorded { 0 } else { 2 }
+            );
+        }
         harness.finish().await;
     }
 
@@ -3774,6 +5369,8 @@ mod tests {
             method::DAEMON_BT_GUARD_EVIDENCE_DRAIN,
             method::DAEMON_PLUGIN_INSTALL_PRIVATE,
             method::DAEMON_PLUGIN_REVOKE_PRIVATE,
+            method::DAEMON_TASK_RENEW_OFFLINE,
+            method::DAEMON_TASK_OFFLINE_RENEWAL_TARGET,
         ];
         let forwarded = [
             method::DAEMON_BT_GUARD_STATE,
@@ -3969,6 +5566,1174 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn modern_readiness_restores_typed_launches_until_the_reply_is_written() {
+        use axum::extract::ws::Message;
+        use fluxdown_protocol::{DaemonEvent, DaemonSnapshot, TaskDto};
+        use serde_json::json;
+
+        use super::{EventPump, run_writer, send_ui_ready};
+        use crate::daemon_client::DaemonClient;
+        use crate::event_hub::AgentEventHub;
+        use crate::shell::{ShellState, TrayAvailability};
+
+        let task = |status| -> TaskDto {
+            serde_json::from_value(json!({
+                "taskId": "resumed", "url": "https://example.test/task",
+                "fileName": "task", "saveDir": "/tmp", "status": status,
+                "downloadedBytes": 0, "totalBytes": 1, "createdAt": "1",
+            }))
+            .expect("task fixture")
+        };
+        let hub = AgentEventHub::new(AgentSnapshot {
+            daemon: DaemonSnapshot {
+                tasks: vec![task(2)],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let shell = ShellState::new(
+            TrayAvailability::Available,
+            Arc::new(DaemonClient::disconnected()),
+            hub.clone(),
+        );
+        shell.ui_connected().await;
+        let before = hub.cursor();
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(task(1))));
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(task(3))));
+        shell.announce_task_window("created".to_owned(), false);
+        shell.announce_task_window_since("resumed".to_owned(), true, Some(before));
+
+        // Stop once while the reply is queued, then fail the socket write.
+        // Only the third connection successfully delivers the claimed batch.
+        for (id, write_succeeds) in [
+            (1, None),
+            (2, Some(false)),
+            (3, Some(true)),
+            (4, Some(true)),
+        ] {
+            let mut owner = None;
+            let pump = EventPump::new();
+            let (out, outbox) = tokio::sync::mpsc::channel(1);
+            send_ui_ready(
+                out.try_reserve().expect("reserve readiness reply"),
+                &shell,
+                RequestId::Integer(id),
+                &mut owner,
+                pump.desktop_launch_gate(),
+            )
+            .expect("readiness");
+            drop(out);
+            let Some(write_succeeds) = write_succeeds else {
+                drop(outbox);
+                continue;
+            };
+            let mut written = Vec::new();
+            let sink = futures_util::sink::unfold(&mut written, |written, frame: Message| {
+                std::future::ready(if write_succeeds {
+                    written.push(frame);
+                    Ok(written)
+                } else {
+                    Err(())
+                })
+            });
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                run_writer(sink, outbox, pump.reader()),
+            )
+            .await
+            .expect("readiness writer finished");
+            if !write_succeeds {
+                assert!(written.is_empty());
+                continue;
+            }
+            let [Message::Text(text)] = written.as_slice() else {
+                panic!("expected one readiness reply");
+            };
+            let RpcResponse::Success(reply) = serde_json::from_str(text).expect("readiness JSON")
+            else {
+                panic!("expected successful readiness");
+            };
+            if id == 3 {
+                assert_eq!(reply.result["taskWindowIds"], json!(["created", "resumed"]));
+                assert_eq!(
+                    reply.result["taskWindowLaunches"],
+                    json!([
+                        {"kind": "started", "taskId": "created"},
+                        {"kind": "resumed", "taskId": "resumed"},
+                    ])
+                );
+                let proofs = reply.result["completedTaskWindowResumes"]
+                    .as_array()
+                    .expect("resumed completion proof");
+                assert_eq!(proofs.len(), 1);
+                assert_eq!(proofs[0]["taskId"], "resumed");
+                assert!(proofs[0]["runId"].as_str().is_some());
+                assert_eq!(proofs[0]["sequence"], hub.cursor());
+                let fluxdown_protocol::SnapshotBody::Agent(header) = hub.wire_snapshot().body
+                else {
+                    panic!("agent snapshot header");
+                };
+                assert_eq!(
+                    header
+                        .task_window_completed_runs
+                        .get("resumed")
+                        .map(String::as_str),
+                    proofs[0]["runId"].as_str(),
+                );
+            } else {
+                assert_eq!(reply.result["taskWindowIds"], json!([]));
+            }
+        }
+        shell.ui_disconnected().await;
+    }
+
+    #[tokio::test]
+    async fn negotiated_desktop_owns_queued_launches_only_through_readiness() {
+        use fluxdown_protocol::{
+            APP_VERSION, AgentEvent, DaemonEvent, EventFrame, MIN_PROTOCOL_VERSION,
+            PROTOCOL_VERSION, RpcNotification, ServiceEvent, TaskDto, method,
+        };
+        use serde_json::json;
+
+        async fn read_resumes_through(socket: &mut TestSocket, through: u64) -> Vec<String> {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let mut resumes = Vec::new();
+                loop {
+                    let frame = socket
+                        .next()
+                        .await
+                        .expect("event frame")
+                        .expect("socket event");
+                    let message: RpcNotification =
+                        serde_json::from_str(frame.to_text().expect("event text"))
+                            .expect("event JSON");
+                    assert_eq!(message.method, method::SERVICE_EVENT);
+                    let event: EventFrame = serde_json::from_value(message.params.expect("params"))
+                        .expect("event params");
+                    if let ServiceEvent::Agent(AgentEvent::CaptureTasksResumed(ids)) = event.event {
+                        resumes.extend(ids);
+                    }
+                    if event.sequence >= through {
+                        assert_eq!(event.sequence, through);
+                        return resumes;
+                    }
+                }
+            })
+            .await
+            .expect("events reach the peer")
+        }
+
+        let harness = TestGateway::new_bound_link(
+            "bootstrap_launch_ownership",
+            false,
+            false,
+            "127.0.0.1:0",
+            false,
+            false,
+            GatewayTestExtras {
+                tray_receipts: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let hub = &harness.service.events;
+        let shell = &harness.service.local.shell;
+        let task = |id, status| -> TaskDto {
+            serde_json::from_value(json!({
+                "taskId": id, "url": "https://example.test/task",
+                "fileName": "task", "saveDir": "/tmp", "status": status,
+                "downloadedBytes": 0, "totalBytes": 1, "createdAt": "1",
+            }))
+            .expect("task fixture")
+        };
+        hub.apply_daemon_event(DaemonEvent::TasksChanged(vec![
+            task("a", 2),
+            task("resumed", 2),
+        ]));
+        let address = harness.address().await;
+        let mut modern = connect_rpc(address, "test-official-bearer")
+            .await
+            .expect("desktop");
+        let mut observer = connect_rpc(address, "test-official-bearer")
+            .await
+            .expect("observer");
+        let _ = rpc_hello(&mut observer, 1).await;
+        let RpcResponse::Success(hello) = socket_request(
+            &mut modern,
+            1,
+            method::SYSTEM_HELLO,
+            json!({
+                "clientName": "fluxdown-desktop", "clientVersion": APP_VERSION,
+                "minProtocolVersion": MIN_PROTOCOL_VERSION, "maxProtocolVersion": PROTOCOL_VERSION,
+                "requestedRole": "agent",
+                "capabilities": [method::CAPABILITY_CLIENT_SELECTIONS, method::CAPABILITY_CLIENT_UI_READY],
+            }),
+        )
+        .await
+        else {
+            panic!("desktop hello");
+        };
+        assert!(
+            hello.result["capabilities"]
+                .as_array()
+                .expect("capabilities")
+                .iter()
+                .any(|capability| capability == method::CAPABILITY_CLIENT_UI_READY)
+        );
+        assert!(matches!(
+            socket_request(&mut modern, 2, method::SYSTEM_SNAPSHOT, json!({})).await,
+            RpcResponse::Success(_)
+        ));
+        let RpcResponse::Success(page) = socket_request(
+            &mut modern,
+            3,
+            method::SYSTEM_TASK_PAGE,
+            json!({"section": "tasks", "limit": 1}),
+        )
+        .await
+        else {
+            panic!("first task page");
+        };
+
+        let before = hub.cursor();
+        hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(task("resumed", 1))));
+        shell.announce_task_window_since("resumed".to_owned(), true, Some(before));
+        let completion =
+            hub.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(task("resumed", 3))));
+        assert!(
+            read_resumes_through(&mut modern, completion.sequence)
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            read_resumes_through(&mut observer, completion.sequence).await,
+            ["resumed"],
+            "unnegotiated peers still see the original broadcast"
+        );
+        assert!(matches!(
+            socket_request(
+                &mut modern,
+                4,
+                method::SYSTEM_TASK_PAGE,
+                json!({"section": "tasks", "cursor": page.result["nextCursor"]}),
+            )
+            .await,
+            RpcResponse::Success(_)
+        ));
+        let RpcResponse::Success(ready) = socket_request(
+            &mut modern,
+            5,
+            method::SYSTEM_PING,
+            json!({"uiReady": true}),
+        )
+        .await
+        else {
+            panic!("readiness delivery");
+        };
+        assert_eq!(ready.result["taskWindowIds"], json!(["resumed"]));
+        assert_eq!(
+            ready.result["completedTaskWindowResumes"][0]["taskId"],
+            "resumed"
+        );
+
+        shell.announce_task_window("after-claim".to_owned(), true);
+        assert_eq!(
+            read_resumes_through(&mut modern, hub.cursor()).await,
+            ["after-claim"],
+            "launches after claiming remain live"
+        );
+        let RpcResponse::Success(repeated) = socket_request(
+            &mut modern,
+            6,
+            method::SYSTEM_PING,
+            json!({"uiReady": true}),
+        )
+        .await
+        else {
+            panic!("repeated readiness");
+        };
+        assert_eq!(repeated.result["taskWindowIds"], json!([]));
+        modern.close(None).await.expect("close desktop");
+        observer.close(None).await.expect("close observer");
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn torrent_import_hello_follows_the_compatible_daemon_across_reconnects() {
+        use crate::capture::tests::{
+            prove_test_daemon, send_test_daemon_hello, send_test_daemon_snapshot,
+            socket_request as daemon_request, socket_response as daemon_response,
+        };
+        use crate::daemon_client::{DaemonClient, DaemonClientConfig, DaemonClientEvent};
+        use fluxdown_protocol::{
+            APP_VERSION, CLOSE_REASON_CAPABILITIES_CHANGED, DaemonSnapshot, PROTOCOL_VERSION,
+            QueuePositionDto, RpcErrorData, RpcErrorObject, ServiceHello, TABLE_INLINE_LIMIT,
+            TaskDto, method,
+        };
+        use serde_json::json;
+        use tokio_tungstenite::tungstenite::Message;
+        use tokio_util::sync::CancellationToken;
+
+        async fn selection_ui_hello(
+            socket: &mut TestSocket,
+            client_name: &str,
+            acknowledges_bootstrap: bool,
+        ) -> ServiceHello {
+            let mut capabilities = vec![method::CAPABILITY_CLIENT_SELECTIONS];
+            if acknowledges_bootstrap {
+                capabilities.push(method::CAPABILITY_CLIENT_UI_READY);
+            }
+            let RpcResponse::Success(hello) = socket_request(
+                socket,
+                1,
+                method::SYSTEM_HELLO,
+                json!({
+                    "clientName": client_name, "clientVersion": APP_VERSION,
+                    "minProtocolVersion": PROTOCOL_VERSION, "maxProtocolVersion": PROTOCOL_VERSION,
+                    "requestedRole": "agent", "capabilities": capabilities,
+                }),
+            )
+            .await
+            else {
+                panic!("selection UI hello failed");
+            };
+            let hello: ServiceHello =
+                serde_json::from_value(hello.result).expect("selection UI hello");
+            assert_eq!(
+                hello
+                    .capabilities
+                    .iter()
+                    .any(|item| item == method::CAPABILITY_CLIENT_UI_READY),
+                acknowledges_bootstrap,
+            );
+            hello
+        }
+
+        async fn acknowledge_bootstrap(socket: &mut TestSocket, id: i64) -> serde_json::Value {
+            let RpcResponse::Success(ready) =
+                socket_request(socket, id, method::SYSTEM_PING, json!({"uiReady": true})).await
+            else {
+                panic!("UI readiness failed");
+            };
+            ready.result
+        }
+
+        async fn read_task_page(
+            socket: &mut TestSocket,
+            id: i64,
+            limit: usize,
+            cursor: serde_json::Value,
+        ) -> serde_json::Value {
+            let RpcResponse::Success(page) = socket_request(
+                socket,
+                id,
+                method::SYSTEM_TASK_PAGE,
+                json!({"section": "tasks", "limit": limit, "cursor": cursor}),
+            )
+            .await
+            else {
+                panic!("UI task page failed");
+            };
+            page.result["nextCursor"].clone()
+        }
+
+        async fn read_task_pages(socket: &mut TestSocket, mut id: i64) -> i64 {
+            let mut cursor = serde_json::Value::Null;
+            loop {
+                cursor = read_task_page(socket, id, TABLE_INLINE_LIMIT, cursor).await;
+                id += 1;
+                if cursor.is_null() {
+                    return id;
+                }
+            }
+        }
+
+        async fn next_event(socket: &mut TestSocket) -> fluxdown_protocol::EventFrame {
+            let Some(Ok(Message::Text(text))) = socket.next().await else {
+                panic!("expected a sequenced event");
+            };
+            let event: fluxdown_protocol::RpcNotification =
+                serde_json::from_str(&text).expect("event notification");
+            assert_eq!(event.method, method::SERVICE_EVENT);
+            serde_json::from_value(event.params.expect("event parameters")).expect("event frame")
+        }
+
+        async fn read_through_event(socket: &mut TestSocket, sequence: u64) {
+            loop {
+                let frame = next_event(socket).await;
+                if frame.sequence >= sequence {
+                    assert_eq!(frame.sequence, sequence);
+                    assert!(frame.event.reloads_tables());
+                    return;
+                }
+            }
+        }
+
+        async fn read_capture_launch(
+            socket: &mut TestSocket,
+        ) -> fluxdown_protocol::TaskWindowLaunch {
+            use fluxdown_protocol::{AgentEvent, ServiceEvent, TaskWindowLaunch};
+            loop {
+                match next_event(socket).await.event {
+                    ServiceEvent::Agent(AgentEvent::CaptureTasksStarted(mut ids))
+                        if ids.len() == 1 =>
+                    {
+                        return TaskWindowLaunch::Started(ids.pop().expect("single captured task"));
+                    }
+                    ServiceEvent::Agent(AgentEvent::CaptureTasksResumed(mut ids))
+                        if ids.len() == 1 =>
+                    {
+                        return TaskWindowLaunch::Resumed(ids.pop().expect("single resumed task"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        async fn capability_close(socket: &mut TestSocket) {
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Close(Some(close)))) => {
+                        assert_eq!(close.reason.as_str(), CLOSE_REASON_CAPABILITIES_CHANGED);
+                        return;
+                    }
+                    Some(Ok(Message::Text(text))) => {
+                        let event: fluxdown_protocol::RpcNotification =
+                            serde_json::from_str(&text).expect("only events may precede close");
+                        assert_eq!(event.method, method::SERVICE_EVENT);
+                    }
+                    _ => panic!("connection did not renegotiate capabilities"),
+                }
+            }
+        }
+
+        async fn send_drain_request(
+            socket: &mut TestSocket,
+            id: i64,
+            name: &str,
+            params: Option<serde_json::Value>,
+        ) {
+            let request = RpcRequest::new(RequestId::Integer(id), name, params);
+            socket
+                .send(Message::Text(
+                    serde_json::to_string(&request)
+                        .expect("drain request")
+                        .into(),
+                ))
+                .await
+                .expect("send drain request");
+        }
+
+        async fn wait_for_drain_reader(socket: &mut TestSocket) {
+            // The pong follows the client frames in socket read order, so the
+            // admission checks ran while the earlier mutation was still held.
+            socket
+                .send(Message::Ping(Vec::new().into()))
+                .await
+                .expect("send drain barrier ping");
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Pong(_))) => return,
+                    Some(Ok(Message::Text(text))) => {
+                        let event: fluxdown_protocol::RpcNotification = serde_json::from_str(&text)
+                            .expect("no rejection before admitted reply");
+                        assert_eq!(event.method, method::SERVICE_EVENT);
+                    }
+                    _ => panic!("connection closed with an admitted reply outstanding"),
+                }
+            }
+        }
+
+        async fn answer_ui_subscriptions(
+            daemon: &mut crate::capture::tests::TestSocket,
+            mut done: tokio::sync::oneshot::Receiver<()>,
+        ) {
+            loop {
+                tokio::select! {
+                    released = &mut done => {
+                        released.expect("release daemon");
+                        return;
+                    }
+                    request = daemon_request(daemon) => {
+                        assert!(matches!(request.method.as_str(),
+                            method::DAEMON_SELECTION_SUBSCRIBE | method::DAEMON_SELECTION_UNSUBSCRIBE
+                        ));
+                        daemon_response(daemon, RpcResponse::success(request.id, json!({}))).await;
+                    }
+                }
+            }
+        }
+
+        const TOKEN: &str = "gateway-test-torrent-capability";
+        const LEGACY_VERSION: &str = "0.0.0";
+        let capability = method::CAPABILITY_DAEMON_CREATE_FROM_TORRENT;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind daemon");
+            let address = listener.local_addr().expect("daemon address");
+            let (drop_legacy, legacy_done) = tokio::sync::oneshot::channel();
+            let (drop_current, current_done) = tokio::sync::oneshot::channel();
+            let fixture = tokio::spawn(async move {
+                let accept = async || {
+                    let (stream, _) = listener.accept().await.expect("daemon connection");
+                    let mut socket = tokio_tungstenite::accept_async(stream)
+                        .await
+                        .expect("daemon WS");
+                    prove_test_daemon(&mut socket, TOKEN).await;
+                    socket
+                };
+                if fluxdown_protocol::is_older_app_version(LEGACY_VERSION, APP_VERSION) {
+                    let mut old = accept().await;
+                    send_test_daemon_hello(&mut old, LEGACY_VERSION, Vec::new()).await;
+                    drop(old);
+                    let mut shutdown = accept().await;
+                    let request = daemon_request(&mut shutdown).await;
+                    assert_eq!(request.method, method::SYSTEM_SHUTDOWN);
+                    daemon_response(
+                        &mut shutdown,
+                        RpcResponse::failure(
+                            request.id,
+                            RpcErrorObject::application(
+                                "refusing shutdown",
+                                RpcErrorData::new(ApplicationErrorCode::Unsupported, false),
+                            ),
+                        ),
+                    )
+                    .await;
+                }
+                let mut old = accept().await;
+                send_test_daemon_hello(&mut old, LEGACY_VERSION, Vec::new()).await;
+                send_test_daemon_snapshot(&mut old).await;
+                answer_ui_subscriptions(&mut old, legacy_done).await;
+                drop(old);
+
+                let mut current = accept().await;
+                send_test_daemon_hello(&mut current, APP_VERSION, vec![capability.to_owned()])
+                    .await;
+                send_test_daemon_snapshot(&mut current).await;
+                answer_ui_subscriptions(&mut current, current_done).await;
+            });
+            let cancel = CancellationToken::new();
+            let supervisor = Arc::new(crate::supervisor::DaemonSupervisor::new(None));
+            supervisor.stop();
+            let (daemon, mut events) = DaemonClient::start_scoped(
+                DaemonClientConfig::new(format!("ws://{address}/rpc"), TOKEN),
+                supervisor,
+                cancel.clone(),
+            )
+            .expect("daemon client");
+            let harness = TestGateway::new_bound_link(
+                "torrent-import-capability",
+                false,
+                false,
+                "127.0.0.1:0",
+                false,
+                false,
+                GatewayTestExtras {
+                    daemon: Some(daemon),
+                    tray_receipts: true,
+                    ..Default::default()
+                },
+            )
+            .await;
+            harness
+                .patch_gateway(json!({"userToken": "flux2026abc"}))
+                .await;
+            let gateway_address = harness.address().await;
+            let connect_local = || {
+                harness.service.connect_local(
+                    RpcRequest::new(
+                        RequestId::Integer(1),
+                        method::SYSTEM_HELLO,
+                        Some(json!({
+                            "clientName": "fluxdown-android",
+                            "clientVersion": APP_VERSION,
+                            "minProtocolVersion": PROTOCOL_VERSION,
+                            "maxProtocolVersion": PROTOCOL_VERSION,
+                            "requestedRole": "agent",
+                            "capabilities": [method::CAPABILITY_CLIENT_SELECTIONS],
+                        })),
+                    ),
+                    harness.cancel.clone(),
+                )
+            };
+            assert!(matches!(
+                events.recv().await,
+                Some(DaemonClientEvent::Snapshot(_))
+            ));
+            harness
+                .service
+                .events
+                .replace_daemon_snapshot(DaemonSnapshot {
+                    tasks: (0..=TABLE_INLINE_LIMIT)
+                        .map(|index| -> TaskDto {
+                            serde_json::from_value(json!({
+                            "taskId": format!("t{index:05}"), "url": "https://example.com/f",
+                            "fileName": "f", "saveDir": "/tmp", "status": 2, "downloadedBytes": 0,
+                            "totalBytes": 0, "createdAt": "1",
+                        }))
+                        .expect("task fixture")
+                        })
+                        .collect(),
+                    queue_positions: vec![QueuePositionDto {
+                        task_id: "t00000".to_owned(),
+                        position: 1,
+                        order: 1,
+                    }],
+                    ..DaemonSnapshot::default()
+                });
+            let mut old = connect_rpc(gateway_address, "test-official-bearer")
+                .await
+                .expect("old daemon session");
+            assert!(
+                !rpc_hello(&mut old, 1)
+                    .await
+                    .iter()
+                    .any(|item| item == capability)
+            );
+            let shell = &harness.service.local.shell;
+            let legacy_ui_left = shell.ui_left_generation();
+            let mut legacy = connect_rpc(gateway_address, "test-official-bearer")
+                .await
+                .expect("legacy desktop able to complete paging");
+            selection_ui_hello(&mut legacy, "fluxdown-desktop", false).await;
+            shell.announce_task_window("completed-legacy-paging".to_owned(), false);
+            let RpcResponse::Success(snapshot) =
+                socket_request(&mut legacy, 2, method::SYSTEM_SNAPSHOT, json!({})).await
+            else {
+                panic!("legacy desktop snapshot failed");
+            };
+            let snapshot_sequence = snapshot.result["sequence"]
+                .as_u64()
+                .expect("snapshot cursor");
+            let page_id = read_task_pages(&mut legacy, 3).await;
+            assert!(matches!(
+                socket_request(
+                    &mut legacy,
+                    page_id,
+                    method::SYSTEM_TASK_PAGE,
+                    json!({"section": "queue"})
+                )
+                .await,
+                RpcResponse::Success(_)
+            ));
+            loop {
+                let Some(Ok(Message::Text(text))) = legacy.next().await else {
+                    panic!(
+                        "a compatible legacy client must receive its replay after the final page"
+                    );
+                };
+                let notification: fluxdown_protocol::RpcNotification =
+                    serde_json::from_str(&text).expect("legacy launch notification");
+                let frame: fluxdown_protocol::EventFrame =
+                    serde_json::from_value(notification.params.expect("legacy event params"))
+                        .expect("legacy event frame");
+                if frame.sequence > snapshot_sequence
+                    && matches!(frame.event,
+                        fluxdown_protocol::ServiceEvent::Agent(
+                            fluxdown_protocol::AgentEvent::CaptureTasksStarted(ids)
+                        ) if ids == ["completed-legacy-paging"])
+                {
+                    break;
+                }
+            }
+            let hub = &harness.service.events;
+            let reload =
+                hub.replace_daemon_snapshot(hub.inspect(|snapshot| snapshot.daemon.clone()));
+            read_through_event(&mut legacy, reload.sequence).await;
+            shell.announce_task_window("handled-during-legacy-reload".to_owned(), false);
+            assert_eq!(
+                read_capture_launch(&mut legacy).await.task_id(),
+                "handled-during-legacy-reload"
+            );
+            let last_page = read_task_pages(&mut legacy, page_id + 1).await;
+            assert!(matches!(
+                socket_request(
+                    &mut legacy,
+                    last_page,
+                    method::SYSTEM_TASK_PAGE,
+                    json!({"section": "queue"})
+                )
+                .await,
+                RpcResponse::Success(_)
+            ));
+            shell.announce_task_window("handled-after-legacy-reload".to_owned(), false);
+            assert_eq!(
+                read_capture_launch(&mut legacy).await.task_id(),
+                "handled-after-legacy-reload"
+            );
+            legacy
+                .close(None)
+                .await
+                .expect("close completed legacy desktop");
+            shell.wait_ui_left_after(legacy_ui_left).await;
+
+            let local = connect_local().await.expect("embedded hello");
+            assert!(
+                !local
+                    .hello()
+                    .capabilities
+                    .iter()
+                    .any(|item| item == capability)
+            );
+            let mut stale_ui = connect_rpc(gateway_address, "test-official-bearer")
+                .await
+                .expect("UI waiting for its first snapshot");
+            let hello = selection_ui_hello(&mut stale_ui, "fluxdown-desktop", false).await;
+            assert!(!hello.capabilities.iter().any(|item| item == capability));
+            harness
+                .service
+                .local
+                .shell
+                .announce_task_window("pending-window".to_owned(), false);
+            let mut paging_ui = connect_rpc(gateway_address, "test-official-bearer")
+                .await
+                .expect("UI waiting for more task pages");
+            let hello = selection_ui_hello(&mut paging_ui, "fluxdown-desktop", true).await;
+            assert!(!hello.capabilities.iter().any(|item| item == capability));
+            let RpcResponse::Success(snapshot) =
+                socket_request(&mut paging_ui, 2, method::SYSTEM_SNAPSHOT, json!({})).await
+            else {
+                panic!("paging UI snapshot failed");
+            };
+            assert!(snapshot.result["body"]["snapshot"]["daemon"]["taskTotal"].is_number());
+            assert!(
+                read_task_page(&mut paging_ui, 3, 1, serde_json::Value::Null)
+                    .await
+                    .is_string()
+            );
+
+            let mut mobile = connect_rpc(gateway_address, "flux2026abc")
+                .await
+                .expect("remote mobile session");
+            selection_ui_hello(&mut mobile, "fluxdown-android", false).await;
+            assert!(matches!(
+                socket_request(&mut mobile, 2, method::SYSTEM_SNAPSHOT, json!({})).await,
+                RpcResponse::Success(_)
+            ));
+            let mut local_mobile = connect_rpc(gateway_address, "test-official-bearer")
+                .await
+                .expect("selection-only mobile session with local platform permission");
+            selection_ui_hello(&mut local_mobile, "fluxdown-android", false).await;
+            assert!(matches!(
+                socket_request(&mut local_mobile, 2, method::SYSTEM_SNAPSHOT, json!({})).await,
+                RpcResponse::Success(_)
+            ));
+            assert_rpc_alive(&mut local_mobile, 3).await;
+            assert_rpc_alive(&mut mobile, 3).await;
+            harness
+                .service
+                .local
+                .shell
+                .announce_task_window("window-after-mobile-snapshot".to_owned(), false);
+
+            let mut busy = connect_rpc(gateway_address, "test-official-bearer")
+                .await
+                .expect("legacy desktop paging its initial snapshot");
+            selection_ui_hello(&mut busy, "fluxdown-desktop", false).await;
+            let RpcResponse::Success(snapshot) =
+                socket_request(&mut busy, 2, method::SYSTEM_SNAPSHOT, json!({})).await
+            else {
+                panic!("legacy desktop snapshot failed");
+            };
+            assert_eq!(
+                snapshot.result["body"]["snapshot"]["daemon"]["queueTotal"],
+                1
+            );
+            // The legacy desktop cannot apply launch events until the queue page arrives.
+            let patch_id = read_task_pages(&mut busy, 3).await;
+            let lock = harness.service.gateway_patch_lock.lock().await;
+            let patch = RpcRequest::new(
+                RequestId::Integer(patch_id),
+                method::AGENT_GATEWAY_PATCH,
+                Some(json!({ "corsEnabled": false })),
+            );
+            let text = serde_json::to_string(&patch).expect("encode gateway patch");
+            busy.send(Message::Text(text.into()))
+                .await
+                .expect("send gateway patch");
+            // A different lane can respond only after the reader accepted the patch.
+            assert!(matches!(
+                socket_request(
+                    &mut busy,
+                    patch_id + 1,
+                    method::AGENT_DIAGNOSTICS_REPAIR,
+                    json!({})
+                )
+                .await,
+                RpcResponse::Failure(_)
+            ));
+
+            let mut reloading = connect_rpc(gateway_address, "test-official-bearer")
+                .await
+                .expect("legacy desktop with follow-on table reloads");
+            selection_ui_hello(&mut reloading, "fluxdown-desktop", false).await;
+            assert!(matches!(
+                socket_request(&mut reloading, 2, method::SYSTEM_SNAPSHOT, json!({})).await,
+                RpcResponse::Success(_)
+            ));
+            let queue_page_id = read_task_pages(&mut reloading, 3).await;
+            let hub = &harness.service.events;
+            let tables = hub.inspect(|snapshot| snapshot.daemon.clone());
+            let reload = hub.replace_daemon_snapshot(tables.clone());
+            // The older client has already buffered the reload before receiving its last
+            // initial page. It will start another load immediately after that reply.
+            read_through_event(&mut reloading, reload.sequence).await;
+            assert!(matches!(
+                socket_request(
+                    &mut reloading,
+                    queue_page_id,
+                    method::SYSTEM_TASK_PAGE,
+                    json!({"section": "queue"})
+                )
+                .await,
+                RpcResponse::Success(_)
+            ));
+            for task in ["pending-window", "window-after-mobile-snapshot"] {
+                assert_eq!(read_capture_launch(&mut reloading).await.task_id(), task);
+            }
+            let cursor = read_task_page(
+                &mut reloading,
+                queue_page_id + 1,
+                1,
+                serde_json::Value::Null,
+            )
+            .await;
+            assert!(cursor.is_string());
+            let reload = hub.replace_daemon_snapshot(tables);
+            read_through_event(&mut reloading, reload.sequence).await;
+            shell.announce_task_window("live-during-legacy-reload".to_owned(), true);
+            assert_eq!(
+                read_capture_launch(&mut reloading).await,
+                fluxdown_protocol::TaskWindowLaunch::Resumed(
+                    "live-during-legacy-reload".to_owned()
+                )
+            );
+            // Complete the first follow-on load. It must retire the older starts,
+            // but not the resume buffered behind the next already-written reload.
+            assert!(
+                read_task_page(
+                    &mut reloading,
+                    queue_page_id + 2,
+                    TABLE_INLINE_LIMIT,
+                    cursor
+                )
+                .await
+                .is_null()
+            );
+            assert!(matches!(
+                socket_request(
+                    &mut reloading,
+                    queue_page_id + 3,
+                    method::SYSTEM_TASK_PAGE,
+                    json!({"section": "queue"})
+                )
+                .await,
+                RpcResponse::Success(_)
+            ));
+            let legacy_patch_id = queue_page_id + 4;
+            // Keep this already-ready legacy socket open after retirement.
+            send_drain_request(
+                &mut reloading,
+                legacy_patch_id,
+                method::AGENT_GATEWAY_PATCH,
+                Some(json!({"corsEnabled": false})),
+            )
+            .await;
+            // Use a different RPC lane while the gateway patch holds this one.
+            assert!(matches!(
+                socket_request(
+                    &mut reloading,
+                    legacy_patch_id + 1,
+                    method::AGENT_DIAGNOSTICS_REPAIR,
+                    json!({})
+                )
+                .await,
+                RpcResponse::Failure(_)
+            ));
+
+            drop_legacy.send(()).expect("drop old daemon");
+            assert!(matches!(
+                events.recv().await,
+                Some(DaemonClientEvent::Stale)
+            ));
+            assert!(matches!(
+                events.recv().await,
+                Some(DaemonClientEvent::Snapshot(_))
+            ));
+            capability_close(&mut old).await;
+            send_drain_request(
+                &mut busy,
+                patch_id + 2,
+                method::SYSTEM_TASK_PAGE,
+                Some(json!({"section": "queue"})),
+            )
+            .await;
+            send_drain_request(
+                &mut busy,
+                patch_id + 3,
+                method::DAEMON_TASK_CREATE_FROM_TORRENT,
+                Some(json!({"taskId": "not-submitted"})),
+            )
+            .await;
+            send_drain_request(&mut busy, patch_id + 4, method::AGENT_LINK_DISPATCH, None).await;
+            wait_for_drain_reader(&mut busy).await;
+            wait_for_drain_reader(&mut reloading).await;
+            let mut captures = hub.subscribe();
+            let task = "queued-after-legacy-retirement";
+            shell.announce_task_window(task.to_owned(), false);
+            let launch_sequence = loop {
+                let frame = captures.try_recv().expect("captured task published");
+                if matches!(&frame.event,
+                    fluxdown_protocol::ServiceEvent::Agent(
+                        fluxdown_protocol::AgentEvent::CaptureTasksStarted(ids)
+                    ) if ids == &[task]
+                ) {
+                    break frame.sequence;
+                }
+            };
+            loop {
+                let frame = next_event(&mut reloading).await;
+                if frame.sequence < launch_sequence {
+                    continue;
+                }
+                assert_eq!(frame.sequence, launch_sequence);
+                assert!(matches!(frame.event,
+                    fluxdown_protocol::ServiceEvent::Agent(
+                        fluxdown_protocol::AgentEvent::CaptureTasksStarted(ids)
+                    ) if ids.is_empty()
+                ));
+                break;
+            }
+            drop(lock);
+            assert!(
+                matches!(
+                    socket_response(&mut busy, patch_id).await,
+                    RpcResponse::Success(_)
+                ),
+                "the admitted reply must precede the failure that disconnects an older desktop"
+            );
+            let RpcResponse::Failure(page) = socket_response(&mut busy, patch_id + 2).await else {
+                panic!("unfinished legacy paging must be rejected on refresh");
+            };
+            assert_eq!(
+                page.error.data.and_then(|data| data.reason),
+                Some(fluxdown_protocol::ErrorReason::RpcCapabilitiesRefreshing)
+            );
+            for (id, is_dispatch) in [(patch_id + 3, false), (patch_id + 4, true)] {
+                let response = socket_response(&mut busy, id).await;
+                let RpcResponse::Failure(response) = response else {
+                    panic!("the draining gateway admitted a new submission: {response:?}");
+                };
+                let data = response.error.data.expect("explicit admission rejection");
+                assert_eq!(data.code, ApplicationErrorCode::Unavailable);
+                assert!(data.retryable);
+                assert_eq!(
+                    data.reason,
+                    Some(fluxdown_protocol::ErrorReason::RpcCapabilitiesRefreshing)
+                );
+                assert_eq!(data.dispatch_not_delivered, is_dispatch);
+            }
+            assert!(matches!(
+                socket_request(&mut stale_ui, 2, method::SYSTEM_SNAPSHOT, json!({})).await,
+                RpcResponse::Success(_)
+            ));
+            capability_close(&mut stale_ui).await;
+            capability_close(&mut paging_ui).await;
+            capability_close(&mut mobile).await;
+            capability_close(&mut local_mobile).await;
+            assert!(matches!(
+                socket_response(&mut reloading, legacy_patch_id).await,
+                RpcResponse::Success(_)
+            ));
+            capability_close(&mut reloading).await;
+            capability_close(&mut busy).await;
+            assert!(matches!(
+                local
+                    .call(RpcRequest::new(
+                        RequestId::Integer(2),
+                        method::SYSTEM_SNAPSHOT,
+                        None
+                    ))
+                    .await,
+                RpcResponse::Success(_)
+            ));
+            assert!(matches!(
+                local.next_event().await,
+                Err(super::LocalEventError::CapabilitiesChanged)
+            ));
+            local.close().await;
+            let mut current = connect_rpc(gateway_address, "test-official-bearer")
+                .await
+                .expect("new daemon session");
+            let hello = selection_ui_hello(&mut current, "fluxdown-desktop", true).await;
+            assert!(hello.capabilities.iter().any(|item| item == capability));
+            assert!(matches!(
+                socket_request(&mut current, 2, method::SYSTEM_SNAPSHOT, json!({})).await,
+                RpcResponse::Success(_)
+            ));
+            let mut id = read_task_pages(&mut current, 3).await;
+            assert!(matches!(
+                socket_request(
+                    &mut current,
+                    id,
+                    method::SYSTEM_TASK_PAGE,
+                    json!({"section": "queue"})
+                )
+                .await,
+                RpcResponse::Success(_)
+            ));
+            id += 1;
+            let ready = acknowledge_bootstrap(&mut current, id).await;
+            assert_eq!(
+                ready["taskWindowIds"],
+                json!([
+                    "live-during-legacy-reload",
+                    "queued-after-legacy-retirement"
+                ])
+            );
+            assert_eq!(
+                ready["taskWindowLaunches"],
+                json!([
+                    {"kind": "resumed", "taskId": "live-during-legacy-reload"},
+                    {"kind": "started", "taskId": "queued-after-legacy-retirement"}
+                ]),
+                "interrupted reload and post-retirement launches replay once"
+            );
+            assert_eq!(
+                acknowledge_bootstrap(&mut current, id + 1).await["taskWindowIds"],
+                json!([])
+            );
+            let local = connect_local().await.expect("embedded hello");
+            assert!(
+                local
+                    .hello()
+                    .capabilities
+                    .iter()
+                    .any(|item| item == capability)
+            );
+
+            let lock = harness.service.gateway_patch_lock.lock().await;
+            let patch = RpcRequest::new(
+                RequestId::Integer(id + 2),
+                method::AGENT_GATEWAY_PATCH,
+                Some(json!({ "corsEnabled": false })),
+            );
+            current
+                .send(Message::Text(
+                    serde_json::to_string(&patch).expect("patch JSON").into(),
+                ))
+                .await
+                .expect("send patch to hold the ready desktop in drain");
+            assert!(matches!(
+                socket_request(
+                    &mut current,
+                    id + 3,
+                    method::AGENT_DIAGNOSTICS_REPAIR,
+                    json!({})
+                )
+                .await,
+                RpcResponse::Failure(_)
+            ));
+            harness
+                .service
+                .local
+                .shell
+                .announce_task_window("window-before-drain".to_owned(), false);
+
+            drop_current.send(()).expect("drop current daemon");
+            assert!(matches!(
+                events.recv().await,
+                Some(DaemonClientEvent::Stale)
+            ));
+            let max_deferred = i64::try_from(super::OUTBOX_CAPACITY).expect("rejection limit");
+            let first_rejected = id + 4;
+            send_drain_request(
+                &mut current,
+                first_rejected,
+                method::SYSTEM_PING,
+                Some(json!({"uiReady": true})),
+            )
+            .await;
+            assert_eq!(
+                read_capture_launch(&mut current).await.task_id(),
+                "window-before-drain"
+            );
+            // The patch remains held while the rejection buffer fills and overflows.
+            let first_heartbeat = first_rejected + max_deferred + 3;
+            for rejected_id in first_rejected + 1..first_heartbeat {
+                send_drain_request(
+                    &mut current,
+                    rejected_id,
+                    method::SYSTEM_TASK_PAGE,
+                    Some(json!({"section": "queue"})),
+                )
+                .await;
+            }
+            for (offset, params) in [(0, None), (1, Some(json!({})))] {
+                let heartbeat = first_heartbeat + offset;
+                send_drain_request(&mut current, heartbeat, method::SYSTEM_PING, params).await;
+                let RpcResponse::Success(ping) = socket_response(&mut current, heartbeat).await
+                else {
+                    panic!("plain heartbeat must respond before the held patch completes");
+                };
+                assert_eq!(ping.result, json!({"ok": true}));
+            }
+            harness
+                .service
+                .local
+                .shell
+                .announce_task_window("window-during-drain".to_owned(), false);
+            drop(lock);
+            assert!(matches!(
+                socket_response(&mut current, id + 2).await,
+                RpcResponse::Success(_)
+            ));
+            for rejected_id in first_rejected..first_rejected + max_deferred {
+                let RpcResponse::Failure(rejection) =
+                    socket_response(&mut current, rejected_id).await
+                else {
+                    panic!("readiness and page requests must not be admitted during drain");
+                };
+                assert_eq!(
+                    rejection.error.data.and_then(|data| data.reason),
+                    Some(fluxdown_protocol::ErrorReason::RpcCapabilitiesRefreshing)
+                );
+            }
+            capability_close(&mut current).await;
+            assert!(matches!(
+                local.next_event().await,
+                Err(super::LocalEventError::CapabilitiesChanged)
+            ));
+            local.close().await;
+            let mut disconnected = connect_rpc(gateway_address, "test-official-bearer")
+                .await
+                .expect("disconnected daemon session");
+            let hello = selection_ui_hello(&mut disconnected, "fluxdown-desktop", true).await;
+            assert!(!hello.capabilities.iter().any(|item| item == capability));
+            assert!(matches!(
+                socket_request(&mut disconnected, 2, method::SYSTEM_SNAPSHOT, json!({})).await,
+                RpcResponse::Success(_)
+            ));
+            assert_eq!(
+                acknowledge_bootstrap(&mut disconnected, 3).await["taskWindowIds"],
+                json!(["window-during-drain"]),
+                "the draining socket cannot consume a new launch or replay a delivered one",
+            );
+            disconnected
+                .close(None)
+                .await
+                .expect("close disconnected session");
+            fixture.await.expect("daemon fixture");
+            cancel.cancel();
+            harness.finish().await;
+        })
+        .await
+        .expect("capability negotiation deadline");
+    }
+
+    #[tokio::test]
     async fn hello_advertises_the_device_link_capability_only_with_a_link_service() {
         let device_link = fluxdown_protocol::method::CAPABILITY_AGENT_DEVICE_LINK;
         let with_link = TestGateway::new("hello-with-link").await;
@@ -4032,6 +6797,76 @@ mod tests {
             .inspect(|snapshot| snapshot.gateway.clone());
         assert!(published.lan_active);
         lan.finish().await;
+    }
+
+    #[tokio::test]
+    async fn a_saturated_torrent_submission_lane_rejects_without_requesting_reconnect() {
+        let harness = TestGateway::new("torrent-lane-full").await;
+        let (responses, mut receiver) = tokio::sync::mpsc::channel(1);
+        let session = super::SessionContext::local(true);
+        let lanes = super::RequestLanes::spawn(&harness.service, responses, &session);
+        let permits = lanes
+            .daemon_slow
+            .try_reserve_many(super::LANE_QUEUE)
+            .expect("fill lane");
+        let create = || {
+            RpcRequest::new(
+                RequestId::Integer(1),
+                super::method::DAEMON_TASK_CREATE_FROM_TORRENT,
+                Some(serde_json::json!({ "taskId": "completed-torrent" })),
+            )
+        };
+        let Some(RpcResponse::Failure(rejection)) = lanes.submit(create()) else {
+            panic!("saturated create must be rejected before dispatch");
+        };
+        let data = rejection.error.data.expect("application error");
+        assert_eq!(data.code, ApplicationErrorCode::Unavailable);
+        assert!(data.retryable);
+        assert_eq!(
+            data.reason,
+            Some(fluxdown_protocol::ErrorReason::RpcRequestNotSubmitted)
+        );
+        drop(permits);
+
+        assert!(lanes.submit(create()).is_none());
+        let reply = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .expect("same session should still process requests");
+        assert!(reply.is_some());
+        lanes.shutdown().await;
+        harness.finish().await;
+    }
+
+    #[test]
+    fn full_request_lane_proves_capture_and_dispatch_were_not_submitted() {
+        use fluxdown_protocol::{ErrorReason, method};
+
+        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+        let lanes = super::RequestLanes {
+            daemon: sender.clone(),
+            daemon_slow: sender.clone(),
+            local: sender.clone(),
+            icon: sender.clone(),
+            slow: sender.clone(),
+            repair: sender,
+            tasks: tokio::task::JoinSet::new(),
+        };
+        let request = |id, method| RpcRequest::new(RequestId::Integer(id), method, None);
+        assert!(lanes.submit(request(1, method::SYSTEM_PING)).is_none());
+        for (id, name) in [
+            (2, method::AGENT_CAPTURE_SUBMIT),
+            (3, method::AGENT_LINK_DISPATCH),
+        ] {
+            let Some(RpcResponse::Failure(reply)) = lanes.submit(request(id, name)) else {
+                panic!("full lane must reject {name}");
+            };
+            assert_eq!(reply.id, Some(RequestId::Integer(id)));
+            let error = reply.error.data.expect("application error");
+            assert_eq!(error.reason, Some(ErrorReason::RpcRequestNotSubmitted));
+            if name == method::AGENT_LINK_DISPATCH {
+                assert!(!error.is_dispatch_delivery_uncertain());
+            }
+        }
     }
 
     #[test]
@@ -4183,7 +7018,7 @@ mod tests {
             }
             lanes.shutdown().await;
         }
-        let remote_hello = harness.service.session_hello(false);
+        let remote_hello = harness.service.session_hello(false, false);
         for capability in [
             fluxdown_protocol::method::CAPABILITY_AGENT_OPEN_TASK_FILES,
             fluxdown_protocol::method::CAPABILITY_AGENT_COPY_TASK_FILES,
@@ -4196,6 +7031,35 @@ mod tests {
                 "remote connections must not advertise {capability}"
             );
         }
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn disconnected_daemon_edit_reports_not_dispatched_over_gateway_socket() {
+        let harness = TestGateway::new("disconnected_daemon_edit").await;
+        let mut socket = connect_rpc(harness.address().await, "test-official-bearer")
+            .await
+            .expect("official socket");
+        let _capabilities = rpc_hello(&mut socket, 1).await;
+        let response = socket_request(
+            &mut socket,
+            2,
+            fluxdown_protocol::method::DAEMON_TASK_EDIT,
+            serde_json::json!({
+                "taskId": "completed",
+                "expectedRevision": "revision",
+                "saveDir": "/destination",
+            }),
+        )
+        .await;
+        let RpcResponse::Failure(failure) = response else {
+            panic!("disconnected daemon must reject edit: {response:?}");
+        };
+        assert_eq!(
+            failure.error.data,
+            Some(fluxdown_protocol::RpcErrorData::not_dispatched())
+        );
+        socket.close(None).await.expect("close socket");
         harness.finish().await;
     }
 
@@ -4234,6 +7098,9 @@ mod tests {
                 .iter()
                 .any(|capability| capability == name)
         };
+        assert!(advertises(
+            fluxdown_protocol::method::CAPABILITY_AGENT_SYSTEM_OPEN_BATCH
+        ));
         assert_eq!(
             advertises(fluxdown_protocol::method::CAPABILITY_AGENT_OPEN_TASK_FILES),
             crate::platform::LAUNCHES_PATHS

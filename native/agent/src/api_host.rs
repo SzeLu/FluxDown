@@ -10,26 +10,30 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use fluxdown_api::service::{ApiError, ApiHost, LiveSpeed, TaskEvent};
+use fluxdown_protocol::daemon::{VerifyTaskHashRequest, VerifyTaskHashResponse};
 use fluxdown_protocol::method;
 use fluxdown_protocol::{
     ApplicationErrorCode, BtGuardEntriesAddParams, BtGuardEntriesListDto, BtGuardEntriesListParams,
     BtGuardEntriesRemoveDto, BtGuardEntriesRemoveParams, BtGuardEntryDto, BtGuardEventsListDto,
     BtGuardEventsListParams, BtGuardStateDto, ChangeTaskUrlParams, CreateGroupRequest,
     CreateGroupResponse, CreateTaskRequest, DaemonConfigPatch, DaemonCreateTaskParams,
-    DownloadRequest, GroupDto, InstallPluginDevRequest, InstalledPlugin, LinkAuth,
-    LinkCodeResponse, LinkDeviceInfo, LinkDiscoveredPeer, LinkPairBeginResponse,
+    DaemonTaskHashParams, DownloadRequest, GroupDto, InstallPluginDevRequest, InstalledPlugin,
+    LinkAuth, LinkCodeResponse, LinkDeviceInfo, LinkDiscoveredPeer, LinkPairBeginResponse,
     LinkPairConfirmOutcome, LinkPairConfirmRequest, LinkPairHelloRequest, LinkPairHelloResponse,
     LinkPairRevealRequest, LinkPairRevealResponse, LinkPingInfo, MarketEntryDto,
     MarketInstallRequest, PluginAuthRequest, PluginAuthResponse, PluginDto, QueueDto,
-    ResolvePreviewRequest, ResolvePreviewResponse, RpcErrorObject, SiteAuthCredentialDto,
-    SiteAuthEntryDto, SiteAuthGetParams, SiteAuthSaveRequest, TaskDto,
+    ResolvePreviewRequest, ResolvePreviewResponse, RpcErrorObject, SelectionRequestDto,
+    SelectionResolutionDto, SiteAuthCredentialDto, SiteAuthEntryDto, SiteAuthGetParams,
+    SiteAuthSaveRequest, TaskDto, TaskHashResult,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 
-use crate::capture::{BlobError, BlobKind, CaptureError, CaptureService, DaemonBlobClient};
+use crate::capture::{
+    BlobError, BlobKind, CaptureError, CaptureService, CaptureSubmission, DaemonBlobClient,
+};
 use crate::daemon_client::DaemonClient;
 use crate::event_hub::AgentEventHub;
 use crate::link::LinkService;
@@ -139,15 +143,27 @@ impl ApiHost for AgentApiHost {
     }
 
     async fn create_task(&self, request: CreateTaskRequest) -> Result<String, ApiError> {
+        self.create_task_unattended(request, false).await
+    }
+
+    async fn create_task_unattended(
+        &self,
+        request: CreateTaskRequest,
+        unattended: bool,
+    ) -> Result<String, ApiError> {
         let result: Value = self
             .rpc(
                 method::DAEMON_TASK_CREATE,
                 DaemonCreateTaskParams {
                     request,
                     torrent_blob_id: None,
-                    unattended: false,
+                    unattended,
+                    fresh_download: false,
                     hint_file_size: None,
+                    hls_hint: false,
                     name_hint: None,
+                    name_is_hint: false,
+                    browser_source: None,
                     category_route: None,
                 },
             )
@@ -157,6 +173,18 @@ impl ApiHost for AgentApiHost {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| ApiError::Internal("daemon returned no taskId".to_owned()))
+    }
+
+    fn pending_selections(&self) -> Vec<SelectionRequestDto> {
+        self.events
+            .inspect(|snapshot| snapshot.daemon.pending_selections.clone())
+    }
+
+    async fn resolve_selection(&self, resolution: SelectionResolutionDto) -> Result<(), ApiError> {
+        let _: Value = self
+            .rpc(method::DAEMON_SELECTION_RESOLVE, resolution)
+            .await?;
+        Ok(())
     }
 
     async fn delete_task(&self, task_id: &str, delete_files: bool) -> Result<(), ApiError> {
@@ -206,6 +234,24 @@ impl ApiHost for AgentApiHost {
             .map_err(|error| engine_code_error(error, RenameCodes::ChangeUrl))
     }
 
+    async fn verify_task_hash(
+        &self,
+        task_id: &str,
+        request: VerifyTaskHashRequest,
+    ) -> Result<VerifyTaskHashResponse, ApiError> {
+        let result = self
+            .rpc(
+                method::DAEMON_TASK_HASH,
+                DaemonTaskHashParams {
+                    task_id: task_id.to_owned(),
+                    algorithm: request.algorithm,
+                    expected_hex: Some(request.expected_hex),
+                },
+            )
+            .await?;
+        verified_task_hash(result)
+    }
+
     async fn pause_all(&self) -> Result<(), ApiError> {
         self.unit(method::DAEMON_TASK_PAUSE_ALL, json!({})).await
     }
@@ -220,15 +266,16 @@ impl ApiHost for AgentApiHost {
             .inspect(|snapshot| snapshot.daemon.queues.clone()))
     }
 
-    async fn submit_external(&self, request: DownloadRequest) -> Result<(), ApiError> {
-        if request.url.lines().all(|line| line.trim().is_empty()) {
-            return Err(ApiError::BadRequest("url is required".to_owned()));
-        }
-        self.capture
-            .submit(request, crate::capture::CaptureOrigin::External)
-            .await
-            .map(|_| ())
-            .map_err(capture_error)
+    async fn submit_external(&self, requests: Vec<DownloadRequest>) -> Result<Value, ApiError> {
+        let submission = self
+            .capture
+            .submit_with_receipt(requests, crate::capture::CaptureOrigin::External)
+            .await;
+        capture_reply(submission)
+    }
+
+    async fn capture_statuses(&self, ids: &[String]) -> Result<Map<String, Value>, ApiError> {
+        Ok(self.capture.statuses(ids).await)
     }
 
     async fn get_config(&self) -> Result<HashMap<String, String>, ApiError> {
@@ -581,9 +628,10 @@ impl ApiHost for AgentApiHost {
         url: &str,
         save_dir: Option<&str>,
         file_name: Option<&str>,
+        name_is_hint: bool,
     ) -> Result<String, ApiError> {
         self.link
-            .api_dispatch(fingerprint, url, save_dir, file_name)
+            .api_dispatch(fingerprint, url, save_dir, file_name, name_is_hint)
             .await
     }
 }
@@ -607,6 +655,18 @@ pub(crate) fn object_error(error: RpcErrorObject) -> ApiError {
         }
         _ => ApiError::Internal(message),
     }
+}
+
+fn verified_task_hash(result: TaskHashResult) -> Result<VerifyTaskHashResponse, ApiError> {
+    let Some(matches) = result.matches else {
+        return Err(ApiError::Internal(
+            "daemon returned no hash verification result".to_owned(),
+        ));
+    };
+    Ok(VerifyTaskHashResponse {
+        file_hash: result.file_hash,
+        matches,
+    })
 }
 
 /// 配置版本冲突时 daemon 报告的当前版本。
@@ -641,6 +701,8 @@ fn engine_code_error(error: RpcErrorObject, codes: RenameCodes) -> ApiError {
                 "bt-unsupported",
                 "protocol-unsupported",
                 "protocol-mismatch",
+                "credential-origin-mismatch",
+                "checkpoint-unsupported",
             ],
         ),
     };
@@ -656,13 +718,41 @@ fn engine_code_error(error: RpcErrorObject, codes: RenameCodes) -> ApiError {
     }
 }
 
+fn capture_reply(submission: CaptureSubmission) -> Result<Value, ApiError> {
+    match submission {
+        CaptureSubmission::Prompt(result) => result.map_err(capture_error),
+        CaptureSubmission::Quiet {
+            receipt,
+            error: None,
+            ..
+        } => Ok(json!(receipt)),
+        CaptureSubmission::Quiet {
+            receipt,
+            error: Some(error),
+            ..
+        } => {
+            if matches!(error, CaptureError::NotDelivered) && !receipt.unsafe_to_replay {
+                return Err(ApiError::CaptureNotAdmitted);
+            }
+            let message = if receipt.outcome_unknown {
+                crate::notification::english_text("captureBatchResultUnknown", None)
+            } else {
+                error.to_string()
+            };
+            Err(ApiError::CaptureFailed {
+                message,
+                receipt: Box::new(receipt),
+            })
+        }
+    }
+}
+
 fn capture_error(error: CaptureError) -> ApiError {
     match error {
-        CaptureError::Daemon(data) => object_error(RpcErrorObject::application(
-            "daemon capture create failed",
-            data,
-        )),
-        CaptureError::Full => ApiError::Unavailable,
+        CaptureError::Daemon(_) => ApiError::Internal("download admission uncertain".to_owned()),
+        CaptureError::Full => ApiError::CaptureQueueFull,
+        CaptureError::Stopping | CaptureError::NotDelivered => ApiError::CaptureNotAdmitted,
+        CaptureError::InvalidBatchContext => ApiError::CaptureRejected(error.to_string()),
         other => ApiError::Internal(other.to_string()),
     }
 }
@@ -678,17 +768,75 @@ fn blob_error(error: BlobError) -> ApiError {
 
 #[cfg(test)]
 mod tests {
-    use fluxdown_api::service::ApiError;
+    use fluxdown_api::service::{ApiError, CaptureReceipt};
     use fluxdown_protocol::{ApplicationErrorCode, RpcErrorData, RpcErrorObject};
 
-    use super::{RenameCodes, blob_error, conflict_revision, engine_code_error, object_error};
-    use crate::capture::BlobError;
+    use super::{
+        RenameCodes, blob_error, capture_error, capture_reply, conflict_revision,
+        engine_code_error, object_error, verified_task_hash,
+    };
+    use crate::capture::{BlobError, CaptureError, CaptureSubmission};
 
     fn internal(message: &str) -> RpcErrorObject {
         RpcErrorObject::application(
             message,
             RpcErrorData::new(ApplicationErrorCode::Internal, false),
         )
+    }
+
+    #[test]
+    fn uncertain_capture_error_is_not_mapped_to_an_http_rejection() {
+        // A silent multi-item admission can already have created earlier items.
+        let data = RpcErrorData::new(ApplicationErrorCode::Conflict, false);
+        assert!(matches!(
+            capture_error(CaptureError::Daemon(data)),
+            ApiError::Internal(_)
+        ));
+    }
+
+    #[test]
+    fn proven_capture_refusals_have_explicit_http_errors() {
+        assert!(matches!(
+            capture_error(CaptureError::InvalidBatchContext),
+            ApiError::CaptureRejected(_)
+        ));
+        for error in [CaptureError::Stopping, CaptureError::NotDelivered] {
+            assert!(matches!(capture_error(error), ApiError::CaptureNotAdmitted));
+        }
+    }
+
+    #[test]
+    fn quiet_not_delivered_only_authorizes_replay_for_wholly_unwritten_batch() {
+        let reply = |receipt| {
+            capture_reply(CaptureSubmission::Quiet {
+                receipt,
+                error: Some(CaptureError::NotDelivered),
+                quiet: false,
+            })
+        };
+
+        assert!(matches!(
+            reply(CaptureReceipt {
+                task_ids: vec![None, None],
+                rejected: 1,
+                unattempted: 1,
+                ..Default::default()
+            }),
+            Err(ApiError::CaptureNotAdmitted)
+        ));
+
+        assert!(matches!(
+            reply(CaptureReceipt {
+                task_ids: vec![Some("first".to_owned()), None],
+                accepted: 1,
+                created_count: 1,
+                rejected: 1,
+                unsafe_to_replay: true,
+                ..Default::default()
+            }),
+            Err(ApiError::CaptureFailed { receipt, .. })
+                if receipt.task_ids == [Some("first".to_owned()), None] && receipt.unsafe_to_replay
+        ));
     }
 
     #[test]
@@ -719,6 +867,8 @@ mod tests {
             "bt-unsupported",
             "protocol-unsupported",
             "protocol-mismatch",
+            "credential-origin-mismatch",
+            "checkpoint-unsupported",
         ] {
             assert!(
                 matches!(map(code), ApiError::Conflict(m) if m == code),
@@ -772,6 +922,25 @@ mod tests {
             data: None,
         };
         assert!(matches!(object_error(bare), ApiError::Internal(m) if m == "method not found"));
+    }
+
+    #[test]
+    fn verify_task_hash_requires_comparison_from_daemon() {
+        let file_hash = "md5=d41d8cd98f00b204e9800998ecf8427e";
+        let old = serde_json::from_value(serde_json::json!({ "fileHash": file_hash })).unwrap();
+        assert!(matches!(
+            verified_task_hash(old),
+            Err(ApiError::Internal(message)) if message == "daemon returned no hash verification result"
+        ));
+        for matches in [true, false] {
+            let new = serde_json::from_value(serde_json::json!({
+                "fileHash": file_hash, "matches": matches,
+            }))
+            .unwrap();
+            let result = verified_task_hash(new).unwrap();
+            assert_eq!(result.file_hash, file_hash);
+            assert_eq!(result.matches, matches);
+        }
     }
 
     #[test]

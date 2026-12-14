@@ -3,13 +3,51 @@
 use crate::{
     auth,
     db::{Db, DbError},
+    file_exists::ExistsDecision,
     model::TaskInfo,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::path::Path;
 
 pub(crate) mod storage;
+
+/// Browser provenance is display-only; it never becomes a request header or credentials.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BrowserSource {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_url: Option<String>,
+}
+
+impl BrowserSource {
+    /// Accept only browser navigation URLs usable as HTTP(S) links, never inline credentials.
+    pub fn from_urls(page_url: Option<&str>, first_url: Option<&str>) -> Option<Self> {
+        fn clean(raw: &str) -> Option<String> {
+            if raw.len() > 8192 {
+                return None;
+            }
+            let mut url = reqwest::Url::parse(raw).ok()?;
+            if !matches!(url.scheme(), "http" | "https")
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return None;
+            }
+            url.set_fragment(None);
+            (url.as_str().len() <= 8192).then(|| url.into())
+        }
+        let page_url = page_url.and_then(clean);
+        let first_url = first_url.and_then(clean);
+        (page_url.is_some() || first_url.is_some()).then_some(Self {
+            page_url,
+            first_url,
+        })
+    }
+}
 
 /// Per-task overrides. No passwords, cookies or header values belong here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +61,20 @@ pub struct TaskProperties {
     pub scheduled_at: i64,
     /// Reference to this task's own protected request material (never projected).
     pub(crate) credential_ref: String,
+    /// An explicit Re-download must not adopt any local artifact, including after a restart.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) fresh_download: bool,
+    /// A resolver can complete the extension but cannot replace a user's own basename.
+    pub(crate) name_explicit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_source: Option<BrowserSource>,
+}
+
+impl TaskProperties {
+    /// Whether the user explicitly chose the basename.
+    pub fn name_explicit(&self) -> bool {
+        self.name_explicit
+    }
 }
 
 /// A validated partial update; omitted fields retain their existing values.
@@ -214,7 +266,15 @@ pub async fn snapshot(db: &Db, task_id: &str) -> Result<EditSnapshot, String> {
         .await
         .map_err(|e| format!("credentials: {e:#}"))?;
     let revision = revision(&task, &context).map_err(|e| format!("db: {e:#}"))?;
-    let capabilities = capabilities(&task);
+    let mut capabilities = capabilities(&task);
+    if task.status == 3
+        && db.get_exists_decision(task_id).await.map_or(true, |value| {
+            ExistsDecision::from_db(&value).has_unowned_path()
+        })
+    {
+        capabilities.storage = false;
+        capabilities.rename = false;
+    }
     let mut headers = context.2;
     for (name, value) in &mut headers {
         if secret_header(name) {
@@ -320,6 +380,7 @@ pub(crate) async fn prepare(db: &Db, patch: EditTask) -> Result<PreparedEdit, St
             return Err("invalid-name".into());
         }
         updated.file_name = value.into();
+        updated.properties.name_explicit = true;
     }
     if let Some(value) = patch.save_dir {
         if value.trim().is_empty()
@@ -484,48 +545,181 @@ pub(crate) fn validate_proxy(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TaskEditCommitError {
+    #[error(transparent)]
+    Rejected(#[from] DbError),
+    #[error(transparent)]
+    Unconfirmed(sqlx::Error),
+}
+
 impl Db {
     pub(crate) async fn commit_task_edit(
         &self,
         edit: &PreparedEdit,
-        moved: &[(std::path::PathBuf, std::path::PathBuf)],
+        plan: Option<&mut storage::MovePlan>,
+    ) -> Result<(), TaskEditCommitError> {
+        if let Some(plan) = plan.filter(|plan| !plan.pairs.is_empty()) {
+            #[cfg(feature = "bt")]
+            let flat_handoff = if let Some((key, old, new)) = plan
+                .flat
+                .replacement(self, &edit.updated.task_id, &plan.old_dir, &plan.new_dir)
+                .await
+                .map_err(DbError::InvalidConfig)?
+            {
+                let cleanup = plan
+                    .arm_flat_cleanup()
+                    .map_err(|e| DbError::InvalidConfig(format!("move journal: {e}")))?;
+                Some((key, old, new, cleanup))
+            } else {
+                None
+            };
+            plan.verify_raw_video().await?;
+            let mut write = self.durable_storage_write().await?;
+            let result = async {
+                let mut tx = write.begin().await.map_err(DbError::from)?;
+                Self::apply_task_edit(&mut tx, edit, Some(plan)).await?;
+                #[cfg(feature = "bt")]
+                if let Some((key, old, new, cleanup)) = flat_handoff {
+                    let updated =
+                        sqlx::query("UPDATE config SET value = $1 WHERE key = $2 AND value = $3")
+                            .bind(new)
+                            .bind(key)
+                            .bind(old)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(DbError::from)?;
+                    if updated.rows_affected() != 1 {
+                        return Err(DbError::InvalidConfig(
+                            "flat torrent ownership journal changed during task edit".into(),
+                        )
+                        .into());
+                    }
+                    let armed = sqlx::query("UPDATE config SET value = $1 WHERE key = $2")
+                        .bind(cleanup)
+                        .bind(plan.key())
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(DbError::from)?;
+                    if armed.rows_affected() != 1 {
+                        return Err(
+                            DbError::InvalidConfig("missing task edit journal".into()).into()
+                        );
+                    }
+                }
+                tx.commit().await.map_err(TaskEditCommitError::Unconfirmed)
+            }
+            .await;
+            // Restore the checked-out connection without losing the
+            // distinction between a rejected and an unconfirmed edit.
+            return write.finish(Ok(result)).await?;
+        }
+
+        let mut tx = self.pool().begin().await.map_err(DbError::from)?;
+        Self::apply_task_edit(&mut tx, edit, None).await?;
+        tx.commit().await.map_err(TaskEditCommitError::Unconfirmed)
+    }
+
+    async fn apply_task_edit(
+        tx: &mut sqlx::Transaction<'_, sqlx::Any>,
+        edit: &PreparedEdit,
+        plan: Option<&storage::MovePlan>,
     ) -> Result<(), DbError> {
         let props = serde_json::to_string(&edit.updated.properties)
             .map_err(|_| DbError::InvalidConfig("task properties encoding failed".into()))?;
         let headers = serde_json::to_string(&edit.headers)
             .map_err(|_| DbError::InvalidConfig("task headers encoding failed".into()))?;
-        let mut tx = self.pool().begin().await?;
+        let name_changed = edit.original.file_name != edit.updated.file_name;
+        let dir_changed = edit.original.save_dir != edit.updated.save_dir;
         // An unchanged field must not overwrite a name concurrently bound by the start prelude.
-        let result = sqlx::query("UPDATE tasks SET name_inferred = CASE WHEN $11 AND file_name <> $1 THEN 0 ELSE name_inferred END,
+        // Keep the collision decision on metadata-only edits and keep adopted outputs unowned.
+        let (old_partial, old_audio_partial): (String, String) = sqlx::query_as("UPDATE tasks SET name_inferred = CASE WHEN $11 AND file_name <> $1 THEN 0 ELSE name_inferred END,
             category_route = CASE WHEN $12 AND save_dir <> $2 THEN '' ELSE category_route END,
             file_name = CASE WHEN $11 THEN $1 ELSE file_name END,
             save_dir = CASE WHEN $12 THEN $2 ELSE save_dir END,
             proxy_url = $3, segments = $4, edit_properties = $5,
-            cookies = $6, referrer = $7, extra_headers = $8, exists_decision = '', bt_download_limit_bps = $9
-            WHERE id = $10")
+            cookies = $6, referrer = $7, extra_headers = $8,
+            exists_decision = CASE WHEN NOT ($11 OR $12)
+                OR (status = 3 AND exists_decision IN ($13, $14)) THEN exists_decision ELSE '' END,
+            bt_download_limit_bps = $9
+            WHERE id = $10 RETURNING http_partial_name, audio_partial_name")
             .bind(&edit.updated.file_name).bind(&edit.updated.save_dir).bind(&edit.updated.proxy_url)
             .bind(edit.updated.segments).bind(props).bind(&edit.cookies).bind(&edit.referrer).bind(headers)
             .bind(edit.updated.bt_download_limit_bps).bind(&edit.updated.task_id)
-            .bind(edit.original.file_name != edit.updated.file_name)
-            .bind(edit.original.save_dir != edit.updated.save_dir)
-            .execute(&mut *tx).await?;
-        if result.rows_affected() != 1 {
-            return Err(sqlx::Error::RowNotFound.into());
+            .bind(name_changed).bind(dir_changed)
+            .bind(ExistsDecision::Skip.as_db()).bind(ExistsDecision::Reuse.as_db())
+            .fetch_one(&mut **tx).await?;
+        if name_changed || dir_changed {
+            let dir = Path::new(&edit.original.save_dir);
+            let pairs = plan.map_or(&[][..], |plan| plan.pairs.as_slice());
+            let moved_partial = if old_partial.is_empty() {
+                // Older tasks may have bytes in the conventional partial without a registration.
+                let source = dir.join(format!(
+                    "{}{}",
+                    edit.original.file_name,
+                    crate::downloader::TEMP_EXT
+                ));
+                !edit.original.file_name.is_empty() && pairs.iter().any(|(old, _)| *old == source)
+            } else {
+                let source = dir.join(&old_partial);
+                pairs.iter().any(|(old, _)| *old == source)
+            };
+            if !moved_partial {
+                let moved_audio_partial = !old_audio_partial.is_empty() && {
+                    let source = dir.join(&old_audio_partial);
+                    pairs.iter().any(|(old, _)| *old == source)
+                };
+                if moved_audio_partial {
+                    if !old_partial.is_empty() {
+                        sqlx::query("UPDATE tasks SET http_partial_name = '' WHERE id = $1")
+                            .bind(&edit.updated.task_id)
+                            .execute(&mut **tx)
+                            .await?;
+                    }
+                } else {
+                    // A checkpoint belongs to bytes at the old location.
+                    sqlx::query(
+                        "DELETE FROM task_segments WHERE task_id = $1 AND EXISTS (
+                             SELECT 1 FROM tasks WHERE id = $1 AND status <> 3 AND http_resume_identity <> ''
+                         )",
+                    )
+                    .bind(&edit.updated.task_id)
+                    .execute(&mut **tx)
+                    .await?;
+                    sqlx::query(
+                        "UPDATE tasks SET http_partial_name = '', http_resume_identity = '',
+                             http_single_resume_bytes = 0,
+                             downloaded_bytes = CASE WHEN status = 3 THEN downloaded_bytes ELSE 0 END,
+                             src_cdn_bytes = CASE WHEN status = 3 THEN src_cdn_bytes ELSE 0 END,
+                             src_proxy_bytes = CASE WHEN status = 3 THEN src_proxy_bytes ELSE 0 END,
+                             src_nic_bytes = CASE WHEN status = 3 THEN src_nic_bytes ELSE 0 END
+                         WHERE id = $1 AND
+                             (http_partial_name <> '' OR http_resume_identity <> '' OR http_single_resume_bytes <> 0)",
+                    )
+                    .bind(&edit.updated.task_id)
+                    .execute(&mut **tx)
+                    .await?;
+                }
+            }
         }
-        for (old, new) in moved {
-            Self::rename_registered_artifact(&mut tx, &edit.updated.task_id, old, new).await?;
+        if let Some(plan) = plan {
+            if let Some((_, video)) = &plan.raw_video {
+                Self::relocate_dash_video_checkpoint(tx, &edit.updated.task_id, video).await?;
+            }
+            for (old, new) in &plan.pairs {
+                Self::rename_output_registrations(tx, &edit.updated.task_id, old, new).await?;
+            }
         }
         if let Some(profile) = &edit.profile {
-            insert_inline_credential(&mut tx, profile).await?;
+            insert_inline_credential(tx, profile).await?;
         } else if !edit.original.properties.credential_ref.is_empty()
             && let Some((id, site)) = edit.original.properties.credential_ref.split_once("::")
         {
             sqlx::query("DELETE FROM config WHERE key = $1")
                 .bind(format!("plugin.{id}.auth.{site}"))
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
         }
-        tx.commit().await?;
         Ok(())
     }
 }

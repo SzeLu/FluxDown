@@ -33,7 +33,10 @@ import type {
   DaemonCreateTasksParams,
   DaemonCreateTasksResult,
   DaemonCreateTaskParams,
+  DaemonCreateFromTorrentParams,
   DaemonDiagnosticsDescribe,
+  DaemonPreflightCreateParams,
+  DaemonPreflightCreateResult,
   DaemonRuntimeStatsDto,
   DhtRadarClearDto,
   DhtRadarConfigDto,
@@ -149,6 +152,7 @@ import type {
   WebhookTestResponse,
   EditTaskParams,
   TaskEditSnapshot,
+  TaskRedownloadInfo,
 } from '../protocol';
 
 /** 服务端逐源串行拉取镜像（每源 20s），最坏远超默认 30s。 */
@@ -163,6 +167,8 @@ const task = {
   get: async (params: TaskIdParams) =>
     normalizeTask(await call<TaskDtoWire>(METHOD.DAEMON_TASK_GET, params)),
   editInfo: (params: TaskIdParams) => call<TaskEditSnapshot>(METHOD.DAEMON_TASK_EDIT_INFO, params),
+  redownloadInfo: (params: TaskIdParams) =>
+    call<TaskRedownloadInfo>(METHOD.DAEMON_TASK_EDIT_INFO, { ...params, browserSourceOnly: true }),
   /** Unified edit can move data across volumes; match moveStorage's disk-operation timeout. */
   edit: (params: EditTaskParams) =>
     call<OkResult>(METHOD.DAEMON_TASK_EDIT, params, { timeoutMs: SLOW_DISK_TIMEOUT_MS }),
@@ -173,11 +179,19 @@ const task = {
   btStatus: (params: TaskIdParams) => call<BtStatusDto>(METHOD.DAEMON_TASK_BT_STATUS, params),
   ed2kStatus: (params: TaskIdParams) => call<Ed2kStatusDto>(METHOD.DAEMON_TASK_ED2K_STATUS, params),
   create: (params: DaemonCreateTaskParams) => call<CreatedTask>(METHOD.DAEMON_TASK_CREATE, params),
+  /** A client deadline stops waiting, not importing. Callers must not retry automatically. */
+  createFromTorrent: (params: DaemonCreateFromTorrentParams) =>
+    call<CreatedTask>(METHOD.DAEMON_TASK_CREATE_FROM_TORRENT, params),
+  preflightCreate: (params: DaemonPreflightCreateParams) =>
+    call<DaemonPreflightCreateResult>(METHOD.DAEMON_TASK_PREFLIGHT_CREATE, params),
   /** 批量建任务：一块（≤512 条）共享同一份选项，整块一个事务，按 `batchId` 幂等。 */
   createMany: (params: DaemonCreateTasksParams) =>
     call<DaemonCreateTasksResult>(METHOD.DAEMON_TASK_CREATE_MANY, params),
   pause: (params: TaskIdParams) => call<OkResult>(METHOD.DAEMON_TASK_PAUSE, params),
   resume: (params: TaskIdParams) => call<OkResult>(METHOD.DAEMON_TASK_RESUME, params),
+  /** `true` authorizes recreation; legacy hosts return `{ ok: true }` after restarting in place. */
+  restartFile: (params: TaskIdParams & { recreateIfPresent: true }) =>
+    call<boolean | OkResult>(METHOD.DAEMON_TASK_RESTART_FILE, params, { timeoutMs: SLOW_DISK_TIMEOUT_MS }),
   rename: (params: TaskRenameParams) => call<OkResult>(METHOD.DAEMON_TASK_RENAME, params),
   changeUrl: (params: TaskChangeUrlParams) =>
     call<OkResult>(METHOD.DAEMON_TASK_CHANGE_URL, params),
@@ -222,11 +236,9 @@ const task = {
   /** BT 完整性校验：耗时与数据量成正比，使用 6 小时超时。 */
   verify: (params: TaskIdParams) =>
     call<TaskVerifyResult>(METHOD.DAEMON_TASK_VERIFY, params, { timeoutMs: SLOW_DISK_TIMEOUT_MS }),
-  /** 已完成任务的文件哈希：读整个文件，耗时与文件大小成正比。 */
-  hash: (taskId: string, algorithm: string) => {
-    const params: DaemonTaskHashParams = { taskId, algorithm }
-    return call<TaskHashResult>(METHOD.DAEMON_TASK_HASH, params, { timeoutMs: SLOW_DISK_TIMEOUT_MS })
-  },
+  /** 已完成任务的文件哈希；提供期望值时始终重新读整个文件核对。 */
+  hash: (params: DaemonTaskHashParams) =>
+    call<TaskHashResult>(METHOD.DAEMON_TASK_HASH, params, { timeoutMs: SLOW_DISK_TIMEOUT_MS }),
   /** 批量操作：一次请求、整批只推一次任务快照（逐条调用会撞上 agent 的通道上限）。 */
   pauseMany: (taskIds: string[]) => {
     const params: TaskIdsParams = { taskIds };

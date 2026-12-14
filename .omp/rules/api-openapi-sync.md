@@ -1,6 +1,9 @@
 ---
 description: 改动 fluxdown_api 后需要重新生成 OpenAPI 规范
-condition: native/api/src/**
+condition: '[\s\S]'
+scope: "tool:edit, tool:write"
+globs:
+  - '**/native/api/src/**'
 interruptMode: never
 ---
 

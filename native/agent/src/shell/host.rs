@@ -20,6 +20,7 @@ use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tokio::sync::mpsc;
+#[cfg(not(target_os = "macos"))]
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -32,10 +33,11 @@ use super::{ShellHost, TrayAction, TrayAvailability, TrayModel, TrayPort};
 use crate::hotkey::{HotkeyBinding, HotkeyPort, HotkeySink, MainThreadHost};
 use crate::runtime::AgentResult;
 
+#[cfg(target_os = "macos")]
+mod panel;
+
 /// 系统注销时等待完全退出（daemon 优雅关停）的上限；Windows 约 5s 后强制结束进程。
 const SESSION_END_BUDGET: Duration = Duration::from_millis(4500);
-/// 菜单位置：显示窗口、分隔线、全部暂停、全部恢复之后插入「取消完成后关机」。
-const CANCEL_SHUTDOWN_POSITION: usize = 5;
 #[cfg(not(target_os = "macos"))]
 const DEFAULT_TOOLTIP: &str = "FluxDown";
 /// 托盘固定标识。Linux 上 tray-icon 把它拼成 SNI `Id`（`tray-icon tray app fluxdown`），
@@ -63,9 +65,8 @@ enum HostEvent {
     /// 向主线程的全局热键后端整表下发绑定（仅 macOS）。
     #[cfg(target_os = "macos")]
     HotkeyApply(Vec<HotkeyBinding>),
-    /// 右键点击托盘图标后在主线程弹出菜单（仅 macOS，见 [`TrayUi::pop_up_menu`]）。
     #[cfg(target_os = "macos")]
-    ShowMenu,
+    ShowPanel,
 }
 
 struct ProxyPort(Mutex<EventLoopProxy<HostEvent>>);
@@ -264,20 +265,22 @@ where
                 None => tracing::debug!("global hotkey table dropped: backend not running"),
             },
             #[cfg(target_os = "macos")]
-            Event::UserEvent(HostEvent::ShowMenu) => {
-                if let Some(ui) = ui.as_ref() {
-                    ui.pop_up_menu();
+            Event::UserEvent(HostEvent::ShowPanel) => {
+                if let Some(ui) = ui.as_mut()
+                    && let Some(model) = ui.applied.as_deref().filter(|m| m.visible)
+                {
+                    panel::toggle(&mut ui.panel, &ui.icon, model, &actions_tx);
                 }
             }
             Event::UserEvent(HostEvent::Apply(model)) => {
                 if let Some(ui) = ui.as_mut() {
-                    ui.apply(&model);
+                    ui.apply(model);
                 }
             }
             Event::UserEvent(HostEvent::RuntimeFinished) => {
                 finished = true;
                 // 先销毁托盘图标（Windows 需要 NIM_DELETE，否则任务栏残留幽灵图标）再结束循环。
-                ui = None;
+                release_tray(&mut ui);
                 *control_flow = ControlFlow::Exit;
             }
             Event::Opened { urls } => {
@@ -310,7 +313,7 @@ where
                         }
                     }
                 }
-                ui = None;
+                release_tray(&mut ui);
             }
             _ => {}
         }
@@ -346,9 +349,10 @@ fn configure_platform(event_loop: &mut EventLoop<HostEvent>) {
 #[cfg(not(target_os = "macos"))]
 fn configure_platform(_event_loop: &mut EventLoop<HostEvent>) {}
 
-#[derive(Clone)]
+#[cfg(not(target_os = "macos"))]
 struct MenuIds {
     show: MenuId,
+    new_download: MenuId,
     settings: MenuId,
     pause: MenuId,
     resume: MenuId,
@@ -358,10 +362,13 @@ struct MenuIds {
     quit: MenuId,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl MenuIds {
     fn action(&self, id: &MenuId) -> Option<TrayAction> {
         if *id == self.show {
             Some(TrayAction::ShowWindow)
+        } else if *id == self.new_download {
+            Some(TrayAction::NewDownload)
         } else if *id == self.settings {
             Some(TrayAction::ShowSettings)
         } else if *id == self.pause {
@@ -382,22 +389,33 @@ impl MenuIds {
     }
 }
 
+/// 退出时释放托盘。
+///
+/// macOS：`TrayIcon::drop` 调用 `NSStatusBar.removeStatusItem`，与 `set_visible(false)` 同一操作，
+/// 系统记住的位置（`NSStatusItem Preferred Position`）随之被清除，下次启动图标回到最左侧。
+/// 进程退出时系统会自行移除状态栏项，因此这里泄漏而不析构。其他平台照常析构
+/// （Windows 需要 NIM_DELETE，否则任务栏残留幽灵图标）。
+fn release_tray(ui: &mut Option<TrayUi>) {
+    #[cfg(target_os = "macos")]
+    if let Some(tray) = ui.take() {
+        std::mem::forget(tray);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        *ui = None;
+    }
+}
+
 struct TrayUi {
     /// 字段按声明顺序析构：托盘（删除图标文件）必须先于 `_icon_dir`（删除目录）释放。
     icon: TrayIcon,
     #[cfg(target_os = "linux")]
     _icon_dir: linux::IconDir,
-    menu: Menu,
-    show: MenuItem,
-    settings: MenuItem,
-    pause: MenuItem,
-    resume: MenuItem,
-    game_mode: CheckMenuItem,
-    cancel_shutdown: MenuItem,
-    cancel_inserted: bool,
-    restart: MenuItem,
-    quit: MenuItem,
-    applied: Option<TrayModel>,
+    #[cfg(target_os = "macos")]
+    panel: Option<panel::Panel>,
+    #[cfg(not(target_os = "macos"))]
+    menu: TrayMenu,
+    applied: Option<Box<TrayModel>>,
     #[cfg(windows)]
     dark_taskbar: bool,
     /// 托盘正在显示用户选择的应用图标：此时不再按任务栏明暗换图。
@@ -428,24 +446,8 @@ impl TrayUi {
                 return Err(TrayUnavailableReason::InitFailed);
             }
         };
-        let ids = MenuIds {
-            show: ui.show.id().clone(),
-            settings: ui.settings.id().clone(),
-            pause: ui.pause.id().clone(),
-            resume: ui.resume.id().clone(),
-            game_mode: ui.game_mode.id().clone(),
-            cancel_shutdown: ui.cancel_shutdown.id().clone(),
-            restart: ui.restart.id().clone(),
-            quit: ui.quit.id().clone(),
-        };
-        let menu_actions = actions.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            if let Some(action) = ids.action(&event.id)
-                && menu_actions.send(action).is_err()
-            {
-                tracing::debug!("agent runtime closed before tray menu action");
-            }
-        }));
+        #[cfg(not(target_os = "macos"))]
+        ui.menu.listen(actions.clone());
         let click_actions = actions.clone();
         #[cfg(target_os = "macos")]
         let click_proxy = Mutex::new(proxy.clone());
@@ -467,12 +469,12 @@ impl TrayUi {
                         tracing::trace!("agent runtime closed before tray click action");
                     }),
                 #[cfg(target_os = "macos")]
-                (MouseButton::Right, MouseButtonState::Down) => {
+                (MouseButton::Right, MouseButtonState::Up) => {
                     let proxy = click_proxy
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if proxy.send_event(HostEvent::ShowMenu).is_err() {
-                        tracing::trace!("tray event loop closed before menu request");
+                    if proxy.send_event(HostEvent::ShowPanel).is_err() {
+                        tracing::trace!("tray event loop closed before panel request");
                     }
                 }
                 _ => {}
@@ -481,37 +483,9 @@ impl TrayUi {
         Ok(ui)
     }
 
-    /// macOS：`NSStatusItem` 一旦挂了菜单，AppKit 对任何点击都直接弹菜单，
-    /// `menu_on_left_click(false)` 拦不住。因此平时不挂菜单，右键时临时挂上、弹出
-    /// （`performClick` 在菜单关闭后才返回），再摘掉，左键才能走「显示窗口」。
-    #[cfg(target_os = "macos")]
-    fn pop_up_menu(&self) {
-        self.icon.set_menu(Some(Box::new(self.menu.clone())));
-        self.icon.show_menu();
-        self.icon.set_menu(None);
-    }
-
     fn build() -> Result<Self, String> {
-        let show = MenuItem::new("Show Window", true, None);
-        let settings = MenuItem::new("Settings", true, None);
-        let pause = MenuItem::new("Pause All", true, None);
-        let resume = MenuItem::new("Resume All", true, None);
-        let game_mode = CheckMenuItem::new("Game Mode", true, false, None);
-        let cancel_shutdown = MenuItem::new("Cancel Shutdown", true, None);
-        let restart = MenuItem::new("Restart", true, None);
-        let quit = MenuItem::new("Exit", true, None);
-        let menu = Menu::with_items(&[
-            &show,
-            &PredefinedMenuItem::separator(),
-            &pause,
-            &resume,
-            &game_mode,
-            &PredefinedMenuItem::separator(),
-            &settings,
-            &restart,
-            &quit,
-        ])
-        .map_err(|error| error.to_string())?;
+        #[cfg(not(target_os = "macos"))]
+        let menu = TrayMenu::new()?;
         #[cfg(windows)]
         let dark_taskbar = windows_theme::taskbar_is_dark();
         #[cfg(windows)]
@@ -527,9 +501,9 @@ impl TrayUi {
         let icon_dir = linux::IconDir::for_process();
         #[cfg(target_os = "linux")]
         let builder = builder.with_temp_dir_path(icon_dir.path());
-        // macOS 不在状态栏项上常挂菜单，见 [`TrayUi::pop_up_menu`]。
+        // macOS 挂菜单会拦截左键「显示主窗口」，右键改由事件循环打开非阻塞浮层。
         #[cfg(not(target_os = "macos"))]
-        let builder = builder.with_menu(Box::new(menu.clone()));
+        let builder = builder.with_menu(Box::new(menu.root.clone()));
         // macOS 不设 tooltip：macOS 27 上状态栏 tooltip 收不到移出事件会常驻（#953），
         // 倒计时改由菜单项展示（见 `tray_model::COUNTDOWN_IN_MENU`）。
         #[cfg(not(target_os = "macos"))]
@@ -541,21 +515,19 @@ impl TrayUi {
             .build()
             .map_err(|error| error.to_string())?;
         // 首个展示状态到达前保持隐藏：偏好关闭托盘时不应闪现。
+        // macOS 例外：tray-icon 的 `set_visible(false)` 会移除状态栏项，之后重新显示是一个
+        // 全新的无名项，系统记住的位置（`NSStatusItem Preferred Position`）随之丢失，
+        // 图标每次启动都回到最左侧。保持可见，由首个展示状态决定是否隐藏。
+        #[cfg(not(target_os = "macos"))]
         icon.set_visible(false).map_err(|error| error.to_string())?;
         Ok(Self {
             icon,
             #[cfg(target_os = "linux")]
             _icon_dir: icon_dir,
+            #[cfg(not(target_os = "macos"))]
             menu,
-            show,
-            settings,
-            pause,
-            resume,
-            game_mode,
-            cancel_shutdown,
-            cancel_inserted: false,
-            restart,
-            quit,
+            #[cfg(target_os = "macos")]
+            panel: None,
             applied: None,
             #[cfg(windows)]
             dark_taskbar,
@@ -564,8 +536,8 @@ impl TrayUi {
         })
     }
 
-    fn apply(&mut self, model: &TrayModel) {
-        if self.applied.as_ref() == Some(model) {
+    fn apply(&mut self, model: Box<TrayModel>) {
+        if self.applied.as_ref() == Some(&model) {
             return;
         }
         #[cfg(not(target_os = "macos"))]
@@ -586,41 +558,31 @@ impl TrayUi {
                 self.apply_icon(&model.icon);
             }
         }
-        self.show.set_text(&model.show_window);
-        self.settings.set_text(&model.settings);
-        self.pause.set_text(&model.pause_all);
-        self.resume.set_text(&model.resume_all);
-        self.game_mode.set_text(&model.game_mode);
-        self.game_mode.set_checked(model.game_mode_checked);
-        self.restart.set_text(&model.restart);
-        self.quit.set_text(&model.quit);
-        match (&model.cancel_shutdown, self.cancel_inserted) {
-            (Some(label), inserted) => {
-                self.cancel_shutdown.set_text(label);
-                if !inserted {
-                    match self
-                        .menu
-                        .insert(&self.cancel_shutdown, CANCEL_SHUTDOWN_POSITION)
-                    {
-                        Ok(()) => self.cancel_inserted = true,
-                        Err(error) => tracing::warn!(error = %error, "tray menu insert failed"),
-                    }
-                }
-            }
-            (None, true) => match self.menu.remove(&self.cancel_shutdown) {
-                Ok(()) => self.cancel_inserted = false,
-                Err(error) => tracing::warn!(error = %error, "tray menu remove failed"),
-            },
-            (None, false) => {}
+        #[cfg(target_os = "macos")]
+        if let Some(panel) = &self.panel {
+            panel.refresh(&model, self.applied.as_deref());
         }
         #[cfg(not(target_os = "macos"))]
-        if let Err(error) = self.icon.set_tooltip(Some(&model.tooltip)) {
-            tracing::debug!(error = %error, "tray tooltip unsupported");
+        {
+            self.menu.apply(&model, self.applied.as_deref());
+            if self
+                .applied
+                .as_ref()
+                .is_none_or(|old| old.tooltip != model.tooltip)
+                && let Err(error) = self.icon.set_tooltip(Some(&model.tooltip))
+            {
+                tracing::debug!(error = %error, "tray tooltip unsupported");
+            }
         }
-        if let Err(error) = self.icon.set_visible(model.visible) {
+        if self
+            .applied
+            .as_ref()
+            .is_none_or(|old| old.visible != model.visible)
+            && let Err(error) = self.icon.set_visible(model.visible)
+        {
             tracing::warn!(error = %error, "could not change tray visibility");
         }
-        self.applied = Some(model.clone());
+        self.applied = Some(model);
     }
 
     /// 切换托盘图标：自选图标直接换图；回到默认时按当前任务栏明暗（Windows）/ 内置图（Linux）还原。
@@ -671,6 +633,141 @@ impl TrayUi {
         }
         let dot = self.applied.as_ref().and_then(|model| model.download_dot);
         self.apply_icon(&TrayIconSource::Default, dot);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+struct TrayMenu {
+    root: Menu,
+    show: MenuItem,
+    new_download: MenuItem,
+    status: MenuItem,
+    rates: MenuItem,
+    free: MenuItem,
+    settings: MenuItem,
+    pause: MenuItem,
+    resume: MenuItem,
+    game_mode: CheckMenuItem,
+    cancel_shutdown: MenuItem,
+    cancel_inserted: bool,
+    restart: MenuItem,
+    quit: MenuItem,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl TrayMenu {
+    fn new() -> Result<Self, String> {
+        let item = || MenuItem::new("", true, None);
+        let menu = Self {
+            root: Menu::new(),
+            show: item(),
+            new_download: item(),
+            status: MenuItem::new("", false, None),
+            rates: MenuItem::new("", false, None),
+            free: MenuItem::new("", false, None),
+            settings: item(),
+            pause: item(),
+            resume: item(),
+            game_mode: CheckMenuItem::new("", true, false, None),
+            cancel_shutdown: item(),
+            cancel_inserted: false,
+            restart: item(),
+            quit: item(),
+        };
+        menu.root
+            .append_items(&[
+                &menu.show,
+                &menu.new_download,
+                &PredefinedMenuItem::separator(),
+                &menu.rates,
+                &menu.status,
+                &menu.free,
+                &PredefinedMenuItem::separator(),
+                &menu.pause,
+                &menu.resume,
+                &menu.game_mode,
+                &PredefinedMenuItem::separator(),
+                &menu.settings,
+                &menu.restart,
+                &menu.quit,
+            ])
+            .map_err(|error| error.to_string())?;
+        Ok(menu)
+    }
+
+    fn listen(&self, actions: mpsc::UnboundedSender<TrayAction>) {
+        let ids = MenuIds {
+            show: self.show.id().clone(),
+            new_download: self.new_download.id().clone(),
+            settings: self.settings.id().clone(),
+            pause: self.pause.id().clone(),
+            resume: self.resume.id().clone(),
+            game_mode: self.game_mode.id().clone(),
+            cancel_shutdown: self.cancel_shutdown.id().clone(),
+            restart: self.restart.id().clone(),
+            quit: self.quit.id().clone(),
+        };
+        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            if let Some(action) = ids.action(&event.id)
+                && actions.send(action).is_err()
+            {
+                tracing::debug!("agent runtime closed before tray menu action");
+            }
+        }));
+    }
+
+    fn apply(&mut self, model: &TrayModel, old: Option<&TrayModel>) {
+        if old.is_none_or(|m| m.show_window != model.show_window || m.settings != model.settings) {
+            self.show.set_text(&model.show_window);
+            self.new_download.set_text(&model.new_download);
+            self.settings.set_text(&model.settings);
+            self.pause.set_text(&model.pause_all);
+            self.resume.set_text(&model.resume_all);
+            self.game_mode.set_text(&model.game_mode);
+            self.restart.set_text(&model.restart);
+            self.quit.set_text(&model.quit);
+        }
+        let stats = &model.transfers;
+        if old.is_none_or(|m| m.transfers.down != stats.down || m.transfers.up != stats.up) {
+            self.rates
+                .set_text(format!("↓ {}    ↑ {}", stats.down, stats.up));
+        }
+        if old.is_none_or(|m| m.transfers.free != stats.free) {
+            self.free.set_text(&stats.free);
+        }
+        if old.is_none_or(|m| m.transfers.connected != stats.connected) {
+            self.pause.set_enabled(stats.connected);
+            self.resume.set_enabled(stats.connected);
+        }
+        if old.is_none_or(|m| {
+            m.downloads_status != model.downloads_status || m.receipt != model.receipt
+        }) {
+            let status = &model.downloads_status;
+            match &model.receipt {
+                Some(receipt) => self.status.set_text(format!("{status} · {receipt}")),
+                None => self.status.set_text(status),
+            }
+        }
+        if old.is_none_or(|m| m.game_mode_checked != model.game_mode_checked) {
+            self.game_mode.set_checked(model.game_mode_checked);
+        }
+        match (&model.cancel_shutdown, self.cancel_inserted) {
+            (Some(label), inserted) => {
+                self.cancel_shutdown.set_text(label);
+                if !inserted {
+                    // 在游戏模式之后、分隔线之前。
+                    match self.root.insert(&self.cancel_shutdown, 10) {
+                        Ok(()) => self.cancel_inserted = true,
+                        Err(error) => tracing::warn!(error = %error, "tray menu insert failed"),
+                    }
+                }
+            }
+            (None, true) => match self.root.remove(&self.cancel_shutdown) {
+                Ok(()) => self.cancel_inserted = false,
+                Err(error) => tracing::warn!(error = %error, "tray menu remove failed"),
+            },
+            (None, false) => {}
+        }
     }
 }
 

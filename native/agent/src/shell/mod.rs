@@ -12,18 +12,20 @@
 #[cfg(feature = "desktop")]
 pub mod host;
 mod prompt_launch;
+pub(crate) mod quiet_batches;
 mod show_window;
 #[cfg(feature = "desktop")]
 mod tray_model;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use fluxdown_protocol::shortcuts::GlobalShortcutsStatusDto;
 use fluxdown_protocol::{
-    AgentEvent, AgentPreferencesDto, AgentSnapshot, DaemonEvent, ServiceEvent, ShellStatusDto,
-    TrayUnavailableReason, method,
+    AgentEvent, AgentPreferencesDto, AgentSnapshot, CompletedTaskWindowResume, DaemonEvent,
+    ServiceEvent, ShellStatusDto, TaskWindowLaunch, TrayUnavailableReason, method,
 };
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast, mpsc};
@@ -34,6 +36,7 @@ use crate::event_hub::AgentEventHub;
 use crate::game_mode::GameModeService;
 use crate::lifecycle::Lifecycle;
 use crate::power::PowerService;
+pub(crate) use prompt_launch::QueuedLaunch;
 use prompt_launch::UiLaunches;
 use show_window::ShowWindowGuard;
 
@@ -85,6 +88,13 @@ pub(crate) enum DownloadDot {
 pub struct TrayModel {
     pub visible: bool,
     pub show_window: String,
+    pub downloads_status: String,
+    #[cfg(feature = "desktop")]
+    transfers: tray_model::Transfers,
+    #[cfg(feature = "desktop")]
+    receipt: Option<String>,
+    #[cfg(feature = "desktop")]
+    new_download: String,
     pub settings: String,
     pub pause_all: String,
     pub resume_all: String,
@@ -204,12 +214,189 @@ fn has_desktop_session(availability: TrayAvailability) -> bool {
     )
 }
 
+/// Desktop launch delivery bounds. Unnegotiated peers begin with an open stream.
+pub(crate) struct DesktopLaunchGate {
+    first_live: AtomicU64,
+    through: AtomicU64,
+}
+
+impl Default for DesktopLaunchGate {
+    fn default() -> Self {
+        Self {
+            first_live: AtomicU64::new(0),
+            through: AtomicU64::new(u64::MAX),
+        }
+    }
+}
+
+impl DesktopLaunchGate {
+    pub(crate) fn begin_bootstrap(&self) {
+        self.first_live.store(u64::MAX, Ordering::Release);
+    }
+
+    pub(crate) fn negotiated(&self) -> bool {
+        self.first_live.load(Ordering::Acquire) != 0
+    }
+
+    pub(crate) fn owns_live(&self, sequence: u64) -> bool {
+        let first = self.first_live.load(Ordering::Acquire);
+        first != u64::MAX && sequence >= first && sequence <= self.through.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn retire_through(&self, sequence: u64) {
+        self.through.store(sequence, Ordering::Release);
+    }
+}
+
+/// A desktop may receive live launch events only while this registration is held.
+pub(crate) struct TaskWindowOwner {
+    launches: Option<Arc<Mutex<UiLaunches>>>,
+    since: Option<u64>,
+}
+
+impl TaskWindowOwner {
+    /// Capture publishes under the same lock. Everything before retirement may
+    /// have relied on this desktop; everything after can no longer rely on it.
+    pub(crate) fn stop(mut self, gate: Option<&DesktopLaunchGate>) -> Option<u64> {
+        self.release(gate)
+    }
+
+    fn release(&mut self, gate: Option<&DesktopLaunchGate>) -> Option<u64> {
+        let shared = self.launches.take()?;
+        let mut launches = lock_launches(&shared);
+        launches.ready_clients -= 1;
+        if let Some(gate) = gate {
+            gate.retire_through(launches.last_live_sequence.unwrap_or_default());
+        }
+        launches
+            .last_live_sequence
+            .filter(|sequence| Some(*sequence) != self.since)
+    }
+}
+
+impl Drop for TaskWindowOwner {
+    fn drop(&mut self) {
+        let _ = self.release(None);
+    }
+}
+
+/// The writer can discard a replay only after an unambiguous delivery.
+pub(crate) struct LegacyTaskReplay {
+    pub(crate) through: u64,
+    pending: PendingTaskWindows,
+}
+
+/// Launches remain recoverable until the writer can confirm delivery.
+pub(crate) struct PendingTaskWindows {
+    shell: Arc<ShellState>,
+    tasks: VecDeque<QueuedLaunch>,
+    task_attempts: u32,
+    overflowed: bool,
+}
+
+impl PendingTaskWindows {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &QueuedLaunch> {
+        self.tasks.iter()
+    }
+
+    pub(crate) fn completed_resumes(&self) -> impl Iterator<Item = CompletedTaskWindowResume> {
+        self.iter()
+            .filter_map(|entry| self.shell.completed_resume(entry))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
+    }
+
+    pub(crate) fn remember(&mut self, sequence: u64, task_id: &str, resumed: bool) {
+        // A legacy completion may use the start event as a compatibility
+        // fallback. Restore its original resume kind and proof if interrupted.
+        let resume_after = self
+            .shell
+            .launches()
+            .resume_origins
+            .iter()
+            .rev()
+            .find_map(|(sent, after)| (*sent == sequence).then_some(*after));
+        let resumed = resumed || resume_after.is_some();
+        if let Some(index) = self.tasks.iter().position(|entry| {
+            entry.launch.task_id() == task_id
+                && matches!(entry.launch, TaskWindowLaunch::Resumed(_)) == resumed
+        }) && let Some(mut entry) = self.tasks.remove(index)
+        {
+            entry.sequence = sequence;
+            entry.resume_after = resume_after.or(entry.resume_after);
+            self.tasks.push_back(entry);
+            return;
+        }
+        if self.tasks.len() == prompt_launch::MAX_PENDING_TASKS {
+            drop(self.tasks.pop_front());
+            if !self.overflowed {
+                tracing::warn!(
+                    capacity = prompt_launch::MAX_PENDING_TASKS,
+                    "legacy task-window replay full; retaining newest task IDs"
+                );
+                self.overflowed = true;
+            }
+        }
+        self.tasks.push_back(QueuedLaunch {
+            sequence,
+            resume_after,
+            launch: if resumed {
+                TaskWindowLaunch::Resumed(task_id.to_owned())
+            } else {
+                TaskWindowLaunch::Started(task_id.to_owned())
+            },
+        });
+    }
+
+    pub(crate) fn discard(&mut self) {
+        self.tasks.clear();
+        self.task_attempts = 0;
+    }
+
+    pub(crate) fn delivered_before(&mut self, sequence: u64) {
+        while self
+            .tasks
+            .front()
+            .is_some_and(|entry| entry.sequence < sequence)
+        {
+            drop(self.tasks.pop_front());
+        }
+    }
+}
+
+impl LegacyTaskReplay {
+    pub(crate) fn written(mut self) {
+        self.pending.discard();
+    }
+}
+
+impl Drop for PendingTaskWindows {
+    fn drop(&mut self) {
+        if self.is_empty() {
+            return;
+        }
+        let mut launches = self.shell.launches();
+        if self
+            .shell
+            .events
+            .inspect(|snapshot| task_windows_enabled(&snapshot.preferences))
+        {
+            launches.restore_tasks(std::mem::take(&mut self.tasks), self.task_attempts);
+        }
+        self.shell.changed.notify_one();
+    }
+}
+
+fn lock_launches(launches: &Mutex<UiLaunches>) -> MutexGuard<'_, UiLaunches> {
+    launches.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// gateway / capture / 控制器共享的外壳状态。
 pub struct ShellState {
     availability: TrayAvailability,
     ui_clients: AtomicUsize,
-    /// 已订阅事件且取得初始快照的官方 UI；hello 本身不足以安全接收瞬时任务意图。
-    ready_ui_clients: AtomicUsize,
     resident: AtomicBool,
     tray_visible: AtomicBool,
     /// 为待确认交互 / 下载提示窗口拉起的桌面进程及待交付意图；回收线程在进程退出时更新。
@@ -221,6 +408,7 @@ pub struct ShellState {
     daemon: Arc<DaemonClient>,
     events: AgentEventHub,
     changed: Arc<Notify>,
+    quiet_batches: Option<Arc<quiet_batches::QuietBatches>>,
     /// 「最后一个官方 UI 已断开」的代数，每次断开 +1；应用图标服务记录待办时的代数，等更大的代数再重试
     /// （不用 `Notify`：它会在无人等待时存下许可，让之后才出现的待办立刻误重试）。
     ui_left: tokio::sync::watch::Sender<u64>,
@@ -237,7 +425,6 @@ impl ShellState {
         Arc::new(Self {
             availability,
             ui_clients: AtomicUsize::new(0),
-            ready_ui_clients: AtomicUsize::new(0),
             resident: AtomicBool::new(status.resident),
             tray_visible: AtomicBool::new(status.tray_available && status.resident),
             launches: Arc::new(Mutex::new(UiLaunches::default())),
@@ -246,8 +433,32 @@ impl ShellState {
             daemon,
             events,
             changed: Arc::new(Notify::new()),
+            quiet_batches: (cfg!(feature = "desktop")
+                && availability == TrayAvailability::Available)
+                .then(|| Arc::new(quiet_batches::QuietBatches::default())),
             ui_left: tokio::sync::watch::channel(0).0,
         })
+    }
+
+    /// Claim the intake receipt only when we can show it in the tray. System
+    /// notifications are optional and never report an isolated intake.
+    pub(crate) fn record_quiet_batch(&self, requested: usize, accepted: usize) -> bool {
+        let Some(receipts) = &self.quiet_batches else {
+            return false;
+        };
+        if requested == 0
+            || !self
+                .events
+                .inspect(|snapshot| preference_bool(&snapshot.preferences, CLOSE_TO_TRAY_KEY, true))
+        {
+            return false;
+        }
+        receipts.record(requested, accepted);
+        true
+    }
+
+    pub(crate) fn quiet_batches(&self) -> Option<Arc<quiet_batches::QuietBatches>> {
+        self.quiet_batches.clone()
     }
 
     #[must_use]
@@ -258,6 +469,15 @@ impl ShellState {
     #[must_use]
     pub fn ui_clients(&self) -> usize {
         self.ui_clients.load(Ordering::Acquire)
+    }
+
+    /// A system open must leave a way to reach the downloads on a desktop.
+    fn needs_window_for_system_open(&self) -> bool {
+        has_desktop_session(self.availability)
+            && self.ui_clients() == 0
+            && !self
+                .events
+                .inspect(|snapshot| shell_status(self.availability, &snapshot.preferences).resident)
     }
 
     /// 当前「最后一个官方 UI 已断开」的代数。
@@ -288,31 +508,97 @@ impl ShellState {
         self.changed.notify_one();
     }
 
-    /// 初始快照成功应答后才重放：订阅早于快照，重放 sequence 严格晚于快照。
-    /// 与捕获入队共用同一把锁，避免就绪切换间隙漏掉意图；每个 ID 单独发布，消费后即移除。
-    pub fn ui_snapshot_ready(&self) {
+    pub(crate) fn pending_task_windows(self: &Arc<Self>) -> PendingTaskWindows {
+        PendingTaskWindows {
+            shell: Arc::clone(self),
+            tasks: VecDeque::new(),
+            task_attempts: 0,
+            overflowed: false,
+        }
+    }
+
+    /// Legacy desktops consume the same sequenced events as before. Return
+    /// ownership of the replay to the WebSocket writer until they are written.
+    pub(crate) fn ui_snapshot_ready(
+        self: &Arc<Self>,
+    ) -> (TaskWindowOwner, Option<LegacyTaskReplay>) {
         let mut launches = self.launches();
-        self.ready_ui_clients.fetch_add(1, Ordering::AcqRel);
+        let (owner, pending) = self.claim_task_launches(&mut launches);
+        let mut through = None;
+        for entry in pending.iter() {
+            let ids = vec![entry.launch.task_id().to_owned()];
+            let event = match entry.launch {
+                TaskWindowLaunch::Resumed(_) if self.completed_resume(entry).is_none() => {
+                    AgentEvent::CaptureTasksResumed(ids)
+                }
+                // Old clients have no resume-proof field. For a newly proven
+                // completion, use the existing idempotent cold-launch event.
+                _ => AgentEvent::CaptureTasksStarted(ids),
+            };
+            let sequence = self.events.publish(event).sequence;
+            if let Some(after) = entry.resume_after {
+                launches.remember_resume_origin(sequence, after);
+            }
+            through = Some(sequence);
+        }
+        let replay = through.map(|through| {
+            launches.last_live_sequence = Some(through);
+            LegacyTaskReplay { through, pending }
+        });
+        (owner, replay)
+    }
+
+    /// Claim pending launches under the same lock used by capture.
+    pub(crate) fn ui_bootstrap_ready(
+        self: &Arc<Self>,
+        gate: Option<&DesktopLaunchGate>,
+    ) -> (TaskWindowOwner, PendingTaskWindows) {
+        let mut launches = self.launches();
+        if let Some(gate) = gate {
+            gate.first_live
+                .store(self.events.cursor().saturating_add(1), Ordering::Release);
+        }
+        self.claim_task_launches(&mut launches)
+    }
+
+    fn completed_resume(&self, entry: &QueuedLaunch) -> Option<CompletedTaskWindowResume> {
+        let TaskWindowLaunch::Resumed(task_id) = &entry.launch else {
+            return None;
+        };
+        let (run_id, sequence) = self
+            .events
+            .completed_run_after(task_id, entry.resume_after?)?;
+        Some(CompletedTaskWindowResume {
+            task_id: task_id.clone(),
+            run_id,
+            sequence: Some(sequence),
+        })
+    }
+
+    fn claim_task_launches(
+        self: &Arc<Self>,
+        launches: &mut UiLaunches,
+    ) -> (TaskWindowOwner, PendingTaskWindows) {
+        let owner = TaskWindowOwner {
+            launches: Some(Arc::clone(&self.launches)),
+            since: launches.last_live_sequence,
+        };
+        launches.ready_clients += 1;
         if !self
             .events
             .inspect(|snapshot| task_windows_enabled(&snapshot.preferences))
         {
             launches.clear_tasks();
-            return;
         }
-        for task_id in launches.take_tasks() {
-            self.events
-                .publish(AgentEvent::CaptureTasksStarted(vec![task_id]));
-        }
+        let mut pending = self.pending_task_windows();
+        (pending.tasks, pending.task_attempts) = launches.take_tasks();
+        (owner, pending)
     }
 
     /// 官方 UI 断开。最后一个 UI 断开后留静默期给重连，之后若仍有待确认交互由控制循环拉起界面。
-    pub async fn ui_disconnected(&self, was_ready: bool) {
+    pub async fn ui_disconnected(&self) {
         {
             let mut launches = self.launches();
-            if was_ready {
-                self.ready_ui_clients.fetch_sub(1, Ordering::AcqRel);
-            }
             let previous = self
                 .ui_clients
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
@@ -361,7 +647,7 @@ impl ShellState {
     }
 
     fn launches(&self) -> MutexGuard<'_, UiLaunches> {
-        self.launches.lock().unwrap_or_else(PoisonError::into_inner)
+        lock_launches(&self.launches)
     }
 
     fn show_window_guard(&self) -> MutexGuard<'_, ShowWindowGuard> {
@@ -401,25 +687,56 @@ impl ShellState {
         }
     }
 
-    /// 单任务捕获需要进度或完成提示时登记意图；批量捕获不调用此入口。
-    /// hello 后尚未取快照的 UI 仍需补投，已就绪 UI 则继续消费原始 CaptureTasksStarted。
-    pub fn launch_for_task_windows(&self, task_id: &str) {
-        if !has_desktop_session(self.availability) {
-            return;
-        }
-        {
-            let mut launches = self.launches();
-            if !self
+    /// Register the single-task launch and publish its live notification atomically
+    /// with respect to desktop bootstrap and retirement.
+    pub(crate) fn announce_task_window(&self, task_id: String, resumed: bool) {
+        self.announce_task_window_since(task_id, resumed, None);
+    }
+
+    pub(crate) fn announce_task_window_since(
+        &self,
+        task_id: String,
+        resumed: bool,
+        resume_after: Option<u64>,
+    ) {
+        let mut launches = self.launches();
+        let enabled = has_desktop_session(self.availability)
+            && self
                 .events
-                .inspect(|snapshot| task_windows_enabled(&snapshot.preferences))
-            {
-                launches.clear_tasks();
-                return;
+                .inspect(|snapshot| task_windows_enabled(&snapshot.preferences));
+        let queue = enabled && launches.ready_clients == 0;
+        if !enabled {
+            launches.clear_tasks();
+        }
+        let queued = queue.then(|| {
+            if resumed {
+                TaskWindowLaunch::Resumed(task_id.clone())
+            } else {
+                TaskWindowLaunch::Started(task_id.clone())
             }
-            if self.ready_ui_clients.load(Ordering::Acquire) > 0 {
-                return;
-            }
-            launches.queue_task(task_id);
+        });
+        let ids = vec![task_id];
+        let event = if resumed {
+            AgentEvent::CaptureTasksResumed(ids)
+        } else {
+            AgentEvent::CaptureTasksStarted(ids)
+        };
+        let frame = self.events.publish(event);
+        if let Some(after) = resume_after {
+            launches.remember_resume_origin(frame.sequence, after);
+        }
+        if let Some(launch) = queued {
+            launches.queue_task(QueuedLaunch {
+                sequence: frame.sequence,
+                launch,
+                resume_after,
+            });
+        } else if enabled {
+            launches.last_live_sequence = Some(frame.sequence);
+        }
+        drop(launches);
+        if !queue {
+            return;
         }
         self.reconcile_task_windows(Instant::now());
         self.changed.notify_one();
@@ -444,7 +761,7 @@ impl ShellState {
             };
             task_id
         };
-        // 首项保活兼容现有命令行；首个快照后也会重放，UI 必须幂等消费。
+        // Older desktops need the first ID as a fallback; current desktops claim the queue at readiness.
         let resident_args = ["--capture", "--progress-task", task_id.as_str()];
         let foreground_args = ["--progress-task", task_id.as_str()];
         let args = if self.resident() {
@@ -571,7 +888,7 @@ pub async fn run_controller(
     }
     #[cfg(feature = "desktop")]
     {
-        tray.update(&events);
+        tray.update(&events, state.quiet_batches.as_deref());
         hotkeys.sync(&events);
     }
 
@@ -617,7 +934,7 @@ pub async fn run_controller(
         }
         #[cfg(feature = "desktop")]
         {
-            tray.update(&events);
+            tray.update(&events, state.quiet_batches.as_deref());
             hotkeys.sync(&events);
         }
     }
@@ -702,8 +1019,19 @@ async fn handle_action(
         TrayAction::Quit | TrayAction::SessionEnd => lifecycle.request_quit(),
         TrayAction::Restart => restart_agent(lifecycle),
         TrayAction::OpenUrls(urls) => {
-            submit_opened_urls(gateway, urls).await;
-            if !state.resident() && state.ui_clients() == 0 {
+            let (not_added, unknown, delivery_notice) =
+                submit_opened_urls(urls, |method, params| {
+                    gateway.dispatch_local(method, params)
+                })
+                .await;
+            if has_desktop_session(state.availability) {
+                if let Some(key) = delivery_notice {
+                    gateway.notify_system_open_issue(key);
+                } else if not_added != 0 || unknown {
+                    gateway.notify_system_open_batch_issues(not_added, unknown);
+                }
+            }
+            if state.needs_window_for_system_open() {
                 state.show_window();
             }
         }
@@ -732,47 +1060,65 @@ fn restart_agent(lifecycle: &Arc<Lifecycle>) {
     lifecycle.request_restart();
 }
 
-/// 与桌面进程处理系统交来的链接一致：`.torrent` 文件与可捕获链接都静默建任务，并声明来源
-/// 关联（[`OpenAssociation`]），已被用户关闭的关联由网关拦截。
-///
-/// [`OpenAssociation`]: fluxdown_protocol::capture_link::OpenAssociation
-async fn submit_opened_urls(gateway: &crate::gateway::GatewayService, urls: Vec<String>) {
-    use fluxdown_protocol::capture_link::{
-        OpenAssociation, deep_link_file_name, is_capture_url, normalize_capture_url,
-        torrent_file_path,
+/// 与桌面进程一致，系统打开的 `.torrent` 文件与链接按来源关联提交，由网关拦截已关闭的关联。
+/// 批量打开汇总托盘尚未报告的结果；单个打开保留路由投递提示。
+async fn submit_opened_urls<F>(
+    urls: Vec<String>,
+    mut dispatch: impl FnMut(&'static str, Value) -> F,
+) -> (u64, bool, Option<&'static str>)
+where
+    F: Future<Output = Result<Value, fluxdown_protocol::RpcErrorData>>,
+{
+    use fluxdown_protocol::{
+        ErrorReason,
+        capture_link::{
+            system_open_batch_outcome_unknown, system_open_batch_unreported_not_added,
+            system_open_capture_calls, system_open_delivery_notice,
+        },
     };
-    for url in urls {
-        let result = if let Some(path) = torrent_file_path(&url) {
-            gateway
-                .dispatch_local(
-                    method::AGENT_CAPTURE_SUBMIT_TORRENT_FILE,
-                    serde_json::json!({
-                        "path": path.display().to_string(),
-                        "silent": true,
-                        "association": OpenAssociation::Torrent,
-                    }),
-                )
-                .await
-        } else if is_capture_url(&url) {
-            gateway
-                .dispatch_local(
-                    method::AGENT_CAPTURE_SUBMIT,
-                    serde_json::json!({
-                        "request": {
-                            "url": normalize_capture_url(&url),
-                            "filename": deep_link_file_name(&url).unwrap_or_default(),
-                        },
-                        "silent": true,
-                        "association": OpenAssociation::of_url(&url),
-                    }),
-                )
-                .await
-        } else {
-            continue;
+
+    let (batch, calls) =
+        system_open_capture_calls(urls.into_iter().filter_map(opened_capture_item));
+    let (mut not_added, mut unknown, mut delivery_notice) = (0, false, None);
+    for capture in calls {
+        let (method_name, params, count) = match capture {
+            Ok(call) => call,
+            Err(count) => {
+                not_added += count as u64;
+                continue;
+            }
         };
-        if let Err(error) = result {
-            tracing::warn!(code = ?error.code, "could not submit opened link");
+        match dispatch(method_name, params).await {
+            Ok(receipt) if batch => {
+                not_added += system_open_batch_unreported_not_added(&receipt);
+                unknown |= system_open_batch_outcome_unknown(&receipt);
+            }
+            Ok(receipt) => delivery_notice = system_open_delivery_notice(&receipt),
+            Err(error) => {
+                tracing::warn!(code = ?error.code, "could not submit opened links");
+                if batch {
+                    if matches!(
+                        error.reason,
+                        Some(ErrorReason::RpcReplyLost | ErrorReason::DispatchDeliveryUncertain)
+                    ) {
+                        unknown = true;
+                    } else {
+                        not_added += count as u64;
+                    }
+                }
+            }
         }
+    }
+    (not_added, unknown, delivery_notice)
+}
+
+fn opened_capture_item(url: String) -> Option<fluxdown_protocol::capture_link::SystemOpenTarget> {
+    use fluxdown_protocol::capture_link::{SystemOpenTarget, is_capture_url, torrent_file_path};
+
+    if let Some(path) = torrent_file_path(&url) {
+        Some(SystemOpenTarget::Torrent(path))
+    } else {
+        is_capture_url(&url).then_some(SystemOpenTarget::Link(url))
     }
 }
 
@@ -800,6 +1146,7 @@ fn should_idle_exit(
         != TrayAvailability::Unavailable(TrayUnavailableReason::NotBuilt)
         && !state.resident()
         && state.ui_clients() == 0
+        && events.captures_idle()
         && events.inspect(snapshot_is_idle);
     if !eligible {
         *idle_since = None;
@@ -841,6 +1188,144 @@ mod tests {
                 .map(|(key, value)| ((*key).to_owned(), value.clone()))
                 .collect::<BTreeMap<_, _>>(),
         }
+    }
+
+    #[tokio::test]
+    async fn opened_urls_report_only_unclaimed_not_added_urls_and_unknown_outcomes() {
+        use serde_json::json;
+
+        for (receipt, expected) in [
+            (
+                json!({"rejected": 2, "unreportedRejected": 0, "quiet": true}),
+                (0, false, None),
+            ),
+            (
+                json!({
+                    "rejected": 3, "unreportedRejected": 1, "unknown": 1,
+                    "unattempted": 5, "unreportedUnattempted": 2,
+                }),
+                (3, true, None),
+            ),
+            (
+                json!({"rejected": 0, "unreportedRejected": 0, "unknown": 1}),
+                (0, true, None),
+            ),
+        ] {
+            let urls = (0..1_001)
+                .map(|id| format!("https://example.test/download/{id}"))
+                .collect();
+            let mut replies = [
+                receipt,
+                json!({"unattempted": 1, "unreportedUnattempted": 0}),
+            ]
+            .into_iter();
+            let reported = submit_opened_urls(urls, |_, _| {
+                std::future::ready(Ok(replies.next().expect("two capture calls")))
+            })
+            .await;
+            assert_eq!(reported, expected);
+            assert!(replies.next().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn opened_urls_count_multiline_links_and_torrents_at_the_batch_boundary() {
+        use fluxdown_protocol::{
+            ApplicationErrorCode, ErrorReason, RpcErrorData,
+            capture_link::{SYSTEM_OPEN_BATCH_LIMIT, batch_urls},
+        };
+
+        let limit = SYSTEM_OPEN_BATCH_LIMIT;
+        let wrapper = (0..limit)
+            .map(|id| format!("%20https://example.test/{id}%20%0D%0A%20%0A"))
+            .collect::<String>();
+        let urls = vec![
+            format!("fluxdown://download?url={wrapper}"),
+            "/tmp/last.torrent".to_owned(),
+        ];
+        let mut sizes = Vec::new();
+        let mut next_url = 0;
+        let reported = submit_opened_urls(urls, |method_name, params| {
+            assert_eq!(method_name, method::AGENT_CAPTURE_SUBMIT);
+            let items = params["items"].as_array().expect("batch items");
+            sizes.push(items.len());
+            for item in items {
+                if let Some(urls) = item["request"]["url"].as_str() {
+                    for url in batch_urls(urls) {
+                        assert_eq!(url, format!("https://example.test/{next_url}"));
+                        next_url += 1;
+                    }
+                } else {
+                    assert_eq!(next_url, limit);
+                    assert_eq!(item["path"], "/tmp/last.torrent");
+                    assert_eq!(item["association"], "torrent");
+                    next_url += 1;
+                }
+            }
+            let mut error = RpcErrorData::new(ApplicationErrorCode::Unavailable, true);
+            if sizes.len() == 2 {
+                error = error.with_reason(ErrorReason::RpcReplyLost);
+            }
+            std::future::ready(Err(error))
+        })
+        .await;
+
+        assert_eq!(sizes, [1, 1]);
+        assert_eq!(next_url, limit + 1);
+        assert_eq!(reported, (limit as u64, true, None));
+    }
+
+    #[tokio::test]
+    async fn single_open_retains_routing_delivery_notice() {
+        let reported = submit_opened_urls(vec!["https://example.test/a.zip".to_owned()], |_, _| {
+            std::future::ready(Ok(
+                serde_json::json!({"failedCount": 1, "uncertainCount": 1}),
+            ))
+        })
+        .await;
+
+        assert_eq!(
+            reported,
+            (0, false, Some("captureRoutingDeliveryUncertain"))
+        );
+    }
+
+    #[tokio::test]
+    async fn silent_system_open_needs_a_window_only_without_a_tray_or_ui() {
+        let availability = TrayAvailability::Available;
+        let preferences = preferences(&[(crate::capture::SILENT_DOWNLOAD_PREF, Value::Bool(true))]);
+        let events = AgentEventHub::new(AgentSnapshot {
+            shell: shell_status(availability, &preferences),
+            preferences,
+            ..AgentSnapshot::default()
+        });
+        let state = ShellState::new(
+            availability,
+            Arc::new(DaemonClient::disconnected()),
+            events.clone(),
+        );
+        assert!(
+            !state.needs_window_for_system_open(),
+            "resident tray is reachable"
+        );
+
+        let mut preferences = events.inspect(|snapshot| snapshot.preferences.clone());
+        preferences
+            .values
+            .insert(CLOSE_TO_TRAY_KEY.to_owned(), Value::Bool(false));
+        events.publish(AgentEvent::PreferencesChanged(preferences));
+        assert!(
+            state.needs_window_for_system_open(),
+            "no tray or desktop window"
+        );
+
+        state.ui_connected().await;
+        assert!(
+            !state.needs_window_for_system_open(),
+            "desktop is already connected"
+        );
+        state.ui_disconnected().await;
+        assert!(state.needs_window_for_system_open());
     }
 
     #[test]
@@ -892,19 +1377,18 @@ mod tests {
             events.clone(),
         );
         // 首项已经在单飞启动队列里；hello 尚不足以消费它。
-        state.launches().queue_task("before-hello");
+        state.launches().queue_task(QueuedLaunch {
+            sequence: 0,
+            launch: TaskWindowLaunch::Started("before-hello".to_owned()),
+            resume_after: None,
+        });
         state.ui_connected().await;
-        let (mut receiver, _) = events.subscribe_and_snapshot();
-        state.launch_for_task_windows("during-hello");
+        state.announce_task_window("during-hello".to_owned(), false);
         // 握手后、快照前断线不能消费队列；下一条连接仍能取得全部意图。
-        state.ui_disconnected(false).await;
+        state.ui_disconnected().await;
         state.ui_connected().await;
-        let baseline = events.snapshot();
-        assert!(matches!(
-            receiver.try_recv(),
-            Err(broadcast::error::TryRecvError::Empty)
-        ));
-        state.ui_snapshot_ready();
+        let (mut receiver, baseline) = events.subscribe_and_snapshot();
+        let (owner, replay) = state.ui_snapshot_ready();
         for (offset, task_id) in ["before-hello", "during-hello"].into_iter().enumerate() {
             let frame = receiver.try_recv().expect("replayed task intent");
             assert_eq!(frame.sequence, baseline.sequence + offset as u64 + 1);
@@ -913,22 +1397,158 @@ mod tests {
                 ServiceEvent::Agent(AgentEvent::CaptureTasksStarted(ids)) if *ids == [task_id]
             ));
         }
-        state.launch_for_task_windows("already-ready");
-        assert!(state.launches().take_tasks().is_empty());
-        state.ui_disconnected(true).await;
+        replay.expect("legacy replay").written();
+        state.announce_task_window("already-ready".to_owned(), false);
+        let live = receiver.try_recv().expect("live launch before drain");
+        assert_eq!(owner.stop(None), Some(live.sequence));
+        // The transport is still present during drain, but it no longer owns launches.
+        state.announce_task_window("during-reconnect".to_owned(), true);
+        state.ui_disconnected().await;
         state.ui_connected().await;
-        state.launch_for_task_windows("during-reconnect");
-        state.ui_snapshot_ready();
+        let (mut receiver, _) = events.subscribe_and_snapshot();
+        let (owner, replay) = state.ui_snapshot_ready();
         let frame = receiver.try_recv().expect("new reconnect intent");
         assert!(matches!(
             &frame.event,
-            ServiceEvent::Agent(AgentEvent::CaptureTasksStarted(ids)) if *ids == ["during-reconnect"]
+            ServiceEvent::Agent(AgentEvent::CaptureTasksResumed(ids)) if *ids == ["during-reconnect"]
         ));
         assert!(matches!(
             receiver.try_recv(),
             Err(broadcast::error::TryRecvError::Empty)
         ));
-        state.ui_disconnected(true).await;
+        replay.expect("reconnect replay").written();
+        drop(owner);
+        state.ui_disconnected().await;
+    }
+
+    #[tokio::test]
+    async fn queued_resume_proves_a_new_completed_run_and_survives_legacy_requeue() {
+        let task = |id, status| -> fluxdown_protocol::TaskDto {
+            serde_json::from_value(serde_json::json!({
+                "taskId": id, "url": "https://example.test/task",
+                "fileName": "task", "saveDir": "/tmp", "status": status,
+                "downloadedBytes": 0, "totalBytes": 1, "createdAt": "1",
+            }))
+            .expect("task fixture")
+        };
+        let events = AgentEventHub::new(AgentSnapshot {
+            daemon: fluxdown_protocol::DaemonSnapshot {
+                tasks: vec![task("resumed", 2), task("already-completed", 3)],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let state = ShellState::new(
+            TrayAvailability::Available,
+            Arc::new(DaemonClient::disconnected()),
+            events.clone(),
+        );
+        state.ui_connected().await;
+        let before = events.cursor();
+        events.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(task("resumed", 1))));
+        events.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(task("resumed", 3))));
+        events.apply_daemon_event(DaemonEvent::TaskChanged(Box::new(task(
+            "already-completed",
+            3,
+        ))));
+        for id in ["resumed", "already-completed"] {
+            state.announce_task_window_since(id.to_owned(), true, Some(before));
+        }
+
+        let mut receiver = events.subscribe();
+        let (owner, replay) = state.ui_snapshot_ready();
+        let ready = receiver.try_recv().expect("completed legacy resume");
+        assert!(matches!(&ready.event,
+            ServiceEvent::Agent(AgentEvent::CaptureTasksStarted(ids)) if *ids == ["resumed"]
+        ));
+        let old = receiver.try_recv().expect("unproven resume");
+        assert!(matches!(&old.event,
+            ServiceEvent::Agent(AgentEvent::CaptureTasksResumed(ids)) if *ids == ["already-completed"]
+        ));
+
+        let mut interrupted = state.pending_task_windows();
+        interrupted.remember(ready.sequence, "resumed", false);
+        interrupted.remember(old.sequence, "already-completed", true);
+        replay.expect("legacy frames written").written();
+        drop(owner);
+        drop(interrupted);
+        let (_owner, replay) = state.ui_bootstrap_ready(None);
+        assert!(matches!(
+            replay.iter().next().map(|entry| &entry.launch),
+            Some(TaskWindowLaunch::Resumed(id)) if id == "resumed"
+        ));
+        let proof: Vec<_> = replay
+            .iter()
+            .filter_map(|entry| state.completed_resume(entry))
+            .collect();
+        assert_eq!(
+            proof.len(),
+            1,
+            "the old completed row is not a completed resume"
+        );
+        assert_eq!(proof[0].task_id, "resumed");
+    }
+
+    #[tokio::test]
+    async fn failed_readiness_keeps_the_same_task_relaunch_budget() {
+        use axum::extract::ws::Message;
+        use prompt_launch::{HOLD, MAX_PROMPT_ATTEMPTS};
+
+        use crate::event_pump::{EventPump, WriterMessage, run_writer};
+
+        let state = ShellState::new(
+            TrayAvailability::Available,
+            Arc::new(DaemonClient::disconnected()),
+            AgentEventHub::new(AgentSnapshot::default()),
+        );
+        let queue = |id: &str| {
+            state.launches().queue_task(QueuedLaunch {
+                sequence: 0,
+                launch: TaskWindowLaunch::Started(id.to_owned()),
+                resume_after: None,
+            });
+        };
+        queue("original");
+        let pump = EventPump::new();
+        let mut now = Instant::now();
+        for _ in 0..MAX_PROMPT_ATTEMPTS {
+            assert_eq!(
+                state.launches().begin_task(now).as_deref(),
+                Some("original")
+            );
+            let (owner, pending) = state.ui_bootstrap_ready(None);
+            let (out, outbox) = mpsc::channel(1);
+            assert!(
+                out.try_send(WriterMessage::UiReady {
+                    id: fluxdown_protocol::RequestId::Integer(1),
+                    pending,
+                })
+                .is_ok()
+            );
+            drop(out);
+            let sink = futures_util::sink::unfold((), |(), _: Message| {
+                std::future::ready(Err::<(), ()>(()))
+            });
+            run_writer(sink, outbox, pump.reader()).await;
+            drop(owner);
+            state.launches().finished();
+            now += HOLD;
+        }
+        assert!(
+            state.launches().begin_task(now).is_none(),
+            "repeated failed readiness writes must not relaunch past the budget"
+        );
+        let (owner, mut reply) = state.ui_bootstrap_ready(None);
+        assert_eq!(
+            reply.iter().map(|entry| entry.launch.task_id()).next(),
+            Some("original"),
+            "a manually reopened desktop still receives the exhausted batch"
+        );
+        reply.discard();
+        drop(reply);
+        drop(owner);
+        queue("next");
+        assert_eq!(state.launches().begin_task(now).as_deref(), Some("next"));
     }
 
     #[tokio::test]
@@ -945,19 +1565,25 @@ mod tests {
             Arc::new(DaemonClient::disconnected()),
             events.clone(),
         );
-        state.launches().queue_task("before-disabled");
+        state.launches().queue_task(QueuedLaunch {
+            sequence: 0,
+            launch: TaskWindowLaunch::Started("before-disabled".to_owned()),
+            resume_after: None,
+        });
         state.refresh().await;
-        assert!(state.launches().take_tasks().is_empty());
-        state.launch_for_task_windows("while-disabled");
-        assert!(state.launches().take_tasks().is_empty());
+        assert!(state.launches().take_tasks().0.is_empty());
+        state.announce_task_window("while-disabled".to_owned(), false);
+        assert!(state.launches().take_tasks().0.is_empty());
         let (mut receiver, _) = events.subscribe_and_snapshot();
         state.ui_connected().await;
-        state.ui_snapshot_ready();
+        let (owner, replay) = state.ui_snapshot_ready();
+        assert!(replay.is_none());
         assert!(matches!(
             receiver.try_recv(),
             Err(broadcast::error::TryRecvError::Empty)
         ));
-        state.ui_disconnected(true).await;
+        drop(owner);
+        state.ui_disconnected().await;
     }
 
     #[test]
@@ -1065,7 +1691,7 @@ mod tests {
             &mut idle_since,
             start + IDLE_EXIT_GRACE
         ));
-        state.ui_disconnected(false).await;
+        state.ui_disconnected().await;
         let reconnect = start + IDLE_EXIT_GRACE;
         assert!(!should_idle_exit(
             &state,
@@ -1073,11 +1699,26 @@ mod tests {
             &mut idle_since,
             reconnect
         ));
+        let work = events.begin_capture().expect("silent capture admitted");
+        let after_capture = reconnect + IDLE_EXIT_GRACE;
+        assert!(!should_idle_exit(
+            &state,
+            &events,
+            &mut idle_since,
+            after_capture
+        ));
+        drop(work);
+        assert!(!should_idle_exit(
+            &state,
+            &events,
+            &mut idle_since,
+            after_capture
+        ));
         assert!(should_idle_exit(
             &state,
             &events,
             &mut idle_since,
-            reconnect + IDLE_EXIT_GRACE
+            after_capture + IDLE_EXIT_GRACE
         ));
     }
 

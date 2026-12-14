@@ -4,14 +4,18 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { byteUnit, useFileSizeUnits } from '../../../lib/fileSizeUnits'
 import { useT } from '../../../i18n'
+import type { TFunction } from '../../../i18n'
+import { copyText } from '../../../lib/copy'
 import { RpcError, TASK_STATUS, rpc, useTask, useTasksLoading } from '../../../lib/rpc'
-import { rpcErrorText } from '../../../lib/rpcErrorText'
+import { RPC_ERROR_KEYS, rpcErrorKind, rpcErrorText } from '../../../lib/rpcErrorText'
 import type { TaskDto } from '../../../lib/rpc'
 import { ThreadsRiskCallout } from '../../../lib/ThreadsRiskCallout'
-import { ConfirmFooter, Dialog, FieldError, FieldHint, Form, FormField, Input, Spinner, toast } from '../../../ui'
+import { Button, ConfirmFooter, Dialog, FieldError, FieldHint, Form, FormField, Input, Spinner, toast } from '../../../ui'
 import { PathText } from '../../../ui/PathText'
 import { moveTaskStorage, resumeIfFailed } from '../model/actions'
-import { limitKibText, parseTaskSegments, taskLimitsParams } from '../model/taskEdit'
+import { shareUrl } from '../model/task'
+import { limitKibText, parseTaskSegments, taskLimitsParams, taskRecoverySource } from '../model/taskEdit'
+import type { BrowserRecoverySource } from '../model/taskEdit'
 import { FsPickerDialog } from './FsPickerDialog'
 import { closeAddWebSeed, closeChangeSegments, closeChangeUrl, closeMoveStorage, closeRename, closeTaskLimits } from './store'
 import { mapEngineError } from './utils'
@@ -33,6 +37,8 @@ const CHANGE_URL_ERRORS: Readonly<Record<string, string>> = {
   'bt-unsupported': 'webChangeUrlErrBtUnsupported',
   'protocol-unsupported': 'webChangeUrlErrProtocolUnsupported',
   'protocol-mismatch': 'webChangeUrlErrProtocolMismatch',
+  'credential-origin-mismatch': 'errReasonChangeUrlCredentialOrigin',
+  'checkpoint-unsupported': 'errReasonChangeUrlCheckpoint',
   'not-found': 'webChangeUrlErrNotFound',
 }
 
@@ -53,6 +59,9 @@ function SingleFieldDialog({
   errors,
   timeoutKey,
   onClose,
+  intro,
+  afterField,
+  describeError = rpcErrorText,
 }: {
   title: string
   label: string
@@ -64,6 +73,9 @@ function SingleFieldDialog({
   errors: Readonly<Record<string, string>>
   timeoutKey?: string
   onClose: () => void
+  intro?: ReactNode
+  afterField?: string
+  describeError?: (error: unknown, t: TFunction) => string
 }) {
   const t = useT()
   const [value, setValue] = useState(initial)
@@ -84,7 +96,7 @@ function SingleFieldDialog({
       onClose()
     } catch (err) {
       const key = err instanceof RpcError && err.is('timeout') && timeoutKey ? timeoutKey : mapEngineError(err, errors)
-      setError(key ? t(key) : rpcErrorText(err, t))
+      setError(key ? t(key) : describeError(err, t))
       setPending(false)
     }
   }
@@ -98,6 +110,7 @@ function SingleFieldDialog({
       footer={<ConfirmFooter okLabel={okLabel} okDisabled={value.trim() === ''} loading={pending} onCancel={onClose} onOk={() => void confirm()} />}
     >
       <Form onSubmit={() => void confirm()}>
+        {intro}
         <FormField label={label} htmlFor="task-edit-field">
           <Input
             id="task-edit-field"
@@ -107,11 +120,15 @@ function SingleFieldDialog({
             autoFocus
             autoComplete="off"
             onFocus={(event) => event.target.select()}
-            onChange={(event) => setValue(event.target.value)}
+            onChange={(event) => {
+              setValue(event.target.value)
+              setError('')
+            }}
           />
         </FormField>
         {hint ? <FieldHint>{hint}</FieldHint> : null}
         {error ? <FieldError className="break-all">{error}</FieldError> : null}
+        {afterField ? <FieldHint>{afterField}</FieldHint> : null}
         {/* 让回车提交：隐藏的提交按钮 */}
         <button type="submit" className="hidden" tabIndex={-1} aria-hidden />
       </Form>
@@ -172,31 +189,88 @@ export function ChangeUrlDialog({ taskId }: { taskId: string }) {
     <TaskScoped
       taskId={taskId}
       onClose={closeChangeUrl}
-      render={(task) => <ChangeUrlBody taskId={taskId} url={task.url} failed={task.status === TASK_STATUS.error} />}
+      render={(task) => <ChangeUrlBody taskId={taskId} task={task} />}
     />
   )
 }
 
 /** 换链成功后失败任务自动重试（提交时刻的状态；暂停 / 等待保持原状态）。 */
-function ChangeUrlBody({ taskId, url, failed }: { taskId: string; url: string; failed: boolean }) {
+function ChangeUrlBody({ taskId, task }: { taskId: string; task: TaskDto }) {
   const t = useT()
+  const http = /^https?:\/\//i.test(task.url)
+  const taskUrl = shareUrl(task)
   return (
     <SingleFieldDialog
       title={t('webChangeUrlTitle')}
       label={t('webChangeUrlLabel')}
       placeholder={t('webChangeUrlPlaceholder')}
       okLabel={t('webChangeUrl')}
-      initial={url}
+      initial={http ? '' : task.url}
+      intro={http ? <BrowserRecoveryContext key={taskUrl} taskId={taskId} taskUrl={taskUrl} /> : undefined}
+      hint={http ? t('webChangeUrlPasteHint') : undefined}
+      afterField={t(http ? 'webChangeUrlProgressHint' : 'webChangeUrlRestartHint')}
+      describeError={describeChangeUrlError}
       errors={CHANGE_URL_ERRORS}
       onClose={closeChangeUrl}
       submit={async (next) => {
+        if (next === task.url) return
         await rpc.daemon.task.changeUrl({ taskId, url: next })
-        await resumeIfFailed(taskId, failed)
+        await resumeIfFailed(taskId, task.status === TASK_STATUS.error)
       }}
     />
   )
 }
 
+// Older hosts can include the URL or request credentials in diagnostic messages.
+function describeChangeUrlError(error: unknown, t: TFunction): string {
+  if (!(error instanceof RpcError)) return t('localServiceActionFailed')
+  switch (error.data?.reason) {
+    case 'changeUrlCredentialOrigin': return t('errReasonChangeUrlCredentialOrigin')
+    case 'changeUrlCheckpoint': return t('errReasonChangeUrlCheckpoint')
+    default: return t(RPC_ERROR_KEYS[rpcErrorKind(error)])
+  }
+}
+
+function BrowserRecoveryContext({ taskId, taskUrl }: { taskId: string; taskUrl: string }) {
+  const t = useT()
+  const [source, setSource] = useState<BrowserRecoverySource | null>()
+  useEffect(() => {
+    let active = true
+    void rpc.daemon.task.editInfo({ taskId }).then(
+      (snapshot) => { if (active) setSource(taskRecoverySource(snapshot, taskId, taskUrl)) },
+      () => { if (active) setSource(null) },
+    )
+    return () => { active = false }
+  }, [taskId, taskUrl])
+
+  if (!source) {
+    return <FieldHint>{t(source === undefined ? 'webChangeUrlSourceLoading' : 'webChangeUrlNoSource')}</FieldHint>
+  }
+
+  const { firstRequest, origin, url } = source
+  return (
+    <FormField
+      label={t(firstRequest ? 'webChangeUrlFirstRequest' : 'webChangeUrlBrowserPage')}
+      hint={t(firstRequest ? 'webChangeUrlFirstRequestHint' : 'webChangeUrlBrowserPageHint')}
+    >
+      <div className="min-w-0 truncate text-sm" title={origin}>{origin}</div>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}>
+          {t(firstRequest ? 'webChangeUrlOpenFirstRequest' : 'detailOpenSourcePage')}
+        </Button>
+        <Button type="button" onClick={async () => {
+          if (await copyText(url)) {
+            toast.key(firstRequest ? 'webChangeUrlFirstRequestCopied' : 'detailSourcePageCopied', 'success')
+          } else {
+            toast.key('copyFileFailed', 'error')
+          }
+        }}>
+          {t(firstRequest ? 'webChangeUrlCopyFirstRequest' : 'detailCopySourcePage')}
+        </Button>
+      </div>
+    </FormField>
+  )
+}
 
 export function ChangeSegmentsDialog({ taskId }: { taskId: string }) {
   return (

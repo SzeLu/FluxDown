@@ -744,9 +744,9 @@ mod tests {
         }
         async fn submit_external(
             &self,
-            _req: fluxdown_protocol::daemon::DownloadRequest,
-        ) -> Result<(), ApiError> {
-            Ok(())
+            _requests: Vec<fluxdown_protocol::daemon::DownloadRequest>,
+        ) -> Result<Value, ApiError> {
+            Ok(Value::Null)
         }
         async fn get_config(&self) -> Result<HashMap<String, String>, ApiError> {
             Ok(self.config.clone())
@@ -771,12 +771,15 @@ mod tests {
             downloaded_bytes: 0,
             total_bytes: 100,
             error_message: String::new(),
+            offline_failure_revision: None,
             created_at: "1700000000".to_string(),
             proxy_url: String::new(),
             queue_id: String::new(),
             checksum: String::new(),
             ignore_tls_errors: false,
             file_missing: false,
+            is_directory: false,
+            duplicate_download: false,
             completed_at: String::new(),
             file_hash: String::new(),
             referrer: String::new(),

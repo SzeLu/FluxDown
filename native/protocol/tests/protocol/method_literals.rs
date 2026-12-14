@@ -14,15 +14,21 @@ fn canonical_capability_literals_are_exact_and_unique() {
         "daemon.webhooks",
         "daemon.selections",
         "daemon.files",
+        "daemon.createFromTorrent",
     ];
     let agent = &[
         "agent.gateway",
         "agent.deviceLink",
         "agent.externalCapture",
+        "agent.systemOpenBatch",
         "agent.openTaskFiles",
         "agent.copyTaskFiles",
     ];
-    let client = &["client.selections"];
+    let client = &[
+        "client.selections",
+        "client.uiReady",
+        "client.captureBatchNotices",
+    ];
     assert_eq!(DAEMON_CAPABILITIES, daemon);
     assert_eq!(AGENT_CAPABILITIES, agent);
     assert_eq!(CLIENT_CAPABILITIES, client);

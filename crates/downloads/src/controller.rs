@@ -8,8 +8,8 @@ use std::{
 
 use fluxdown_protocol::{
     AgentEvent, AgentSnapshot, DaemonEvent, DaemonRuntimeStatsDto, DaemonSnapshot, GroupDto,
-    QueueDto, ServiceEvent, TaskActivityPage, TaskActivityQuery, TaskDto, TaskRuntimeDto,
-    WsServerMsg,
+    LinkDispatchParams, QueueDto, ServiceEvent, TaskActivityPage, TaskActivityQuery, TaskDto,
+    TaskRuntimeDto, WsServerMsg,
 };
 
 use crate::model::{
@@ -35,7 +35,7 @@ pub const CATEGORY_SAVE_DIR_HISTORY_PREF: &str = "download.category_save_dir_his
 pub const SPEED_LIMIT_RECENT_PREF: &str = "download.speed_limit_recent_kbps";
 /// 本机偏好：上传限速最近自定义值（KB/s 整数数组，最新在前；设备本地，设备本地）。
 pub const UPLOAD_LIMIT_RECENT_PREF: &str = "download.upload_limit_recent_kbps";
-/// 本机偏好：新建下载「下载到」上次选择的目标（`local` / `cloud:<id>` / `link:<fp>`），
+/// 本机偏好：新建下载「下载到」上次选择的目标（`local` / `link:<fp>`），
 /// 设备本地，设备本地。
 pub const LAST_DOWNLOAD_TARGET_PREF: &str = "download.last_target";
 /// 本机偏好：新建下载「下载到」是否恢复上次的目标设备（缺省关闭 = 总是默认本机；设备
@@ -123,8 +123,15 @@ pub enum DownloadsCommand {
     BtGuardEvidence {
         ip_group: String,
     },
+    /// Read the saved task row without depending on delivery of task table events.
+    ReadPersistedTask {
+        task_id: String,
+    },
     /// Unified task properties editor snapshot.
     TaskEditInfo {
+        task_id: String,
+    },
+    TaskRecoverySource {
         task_id: String,
     },
     /// Save changed properties in one optimistic transaction.
@@ -175,17 +182,22 @@ pub enum DownloadsCommand {
     VerifyTask {
         task_id: String,
     },
-    /// 已完成任务的文件哈希（`daemon.task.hash`，慢方法）：结果为
-    /// [`DownloadsResult::TaskHash`]；同一任务计算在途时为 `conflict`。
+    /// 已完成任务的文件哈希（`daemon.task.hash`，慢方法）。提供期望值时由主机读盘核对。
+    /// 结果为 [`DownloadsResult::TaskHash`]；同一任务计算在途时为 `conflict`。
     HashTask {
         task_id: String,
         algorithm: String,
+        expected_hex: Option<String>,
     },
     /// BT 任务的分享材料（`daemon.task.torrentShare`）：结果为
     /// [`DownloadsResult::TorrentShare`]。
     TorrentShare {
         task_id: String,
         include_torrent: bool,
+    },
+    /// Create a BT task from a completed torrent artifact on the service host.
+    CreateFromTorrent {
+        task_id: String,
     },
     /// BT 任务文件表（`daemon.task.btFiles`），详情「文件」页签轮询；结果为
     /// [`DownloadsResult::BtFiles`]。
@@ -297,7 +309,10 @@ pub enum DownloadsCommand {
     },
     ResolveSelection(fluxdown_protocol::SelectionResolutionDto),
     /// 外部捕获确认 / 忽略；确认时携带表单产出的建任务参数，由 agent 与捕获原请求合并。
-    CaptureResolve(Box<fluxdown_protocol::CaptureResolveParams>),
+    CaptureResolve(
+        Box<fluxdown_protocol::CaptureResolveParams>,
+        Option<crate::submission::CaptureSendBoundary>,
+    ),
     /// 只读插件清单预解析；外部捕获上下文仍由 agent 持有。
     ResolvePreview {
         request: Box<fluxdown_protocol::CreateTaskRequest>,
@@ -322,6 +337,10 @@ pub enum DownloadsCommand {
     DefaultFileExists {
         file_name: String,
     },
+    /// Advisory duplicate URL and destination checks for the single-link download draft.
+    PreflightCreate(fluxdown_protocol::TaskCreatePreflightParams),
+    /// 下发到局域网已配对设备（`agent.link.dispatch`）。
+    LinkDispatch(LinkDispatchParams),
     OpenTask {
         task_id: String,
     },
@@ -380,12 +399,24 @@ impl DownloadsCommand {
     }
 }
 
+/// Only `origin` is safe for display; `url` is for explicit open/copy actions.
+pub struct BrowserRecoverySource {
+    pub task_url: String,
+    pub url: String,
+    pub origin: String,
+    pub first_request: bool,
+}
+
 pub enum DownloadsResult {
     Unit,
+    /// `Redownload` restarted the original task without creating a replacement.
+    RestartedInPlace,
     /// 实际移除的未完成任务数，不含跳过项。
     CleanedUnfinished(usize),
     Value(serde_json::Value),
+    PersistedTask(Box<TaskDto>),
     TaskEditInfo(Box<fluxdown_protocol::TaskEditSnapshot>),
+    TaskRecoverySource(Option<BrowserRecoverySource>),
     TaskActivity(TaskActivityPage),
     /// 无记录（从未下载或已重新下载重置）时为 `None`。
     TaskSpeedHistory(Option<fluxdown_protocol::TaskSpeedHistoryDto>),
@@ -401,13 +432,15 @@ pub enum DownloadsResult {
     BtGuardEvidence(BtGuardEvidence),
     /// Rare, metadata-heavy payload stays boxed so every command result remains small.
     Preview(Box<fluxdown_protocol::ResolvePreviewResponse>),
+    /// Read-only advisory result for [`DownloadsCommand::PreflightCreate`].
+    CreatePreflight(fluxdown_protocol::TaskCreatePreflightResult),
     /// `FileIcon` 的 PNG 字节。
     FileIcon(Vec<u8>),
     /// `CreateMany` 的逐条结果（与请求条目同序）。
     CreateMany(fluxdown_protocol::DaemonCreateTasksResult),
     /// `VerifyTask` 的校验报告。
     TaskVerify(fluxdown_protocol::TaskVerifyResult),
-    /// `HashTask` 写入的文件哈希（`algo=hex`）。
+    /// `HashTask` 写入的文件哈希（`algo=hex`）及可选的主机核对结果。
     TaskHash(fluxdown_protocol::TaskHashResult),
     /// `TorrentShare` 的磁力链接与（按需）已解码的 `.torrent` 字节。
     TorrentShare(TorrentShare),
@@ -498,6 +531,8 @@ pub struct DownloadsController {
     categories: Rc<CategoryIndex>,
     /// 待确认的「文件已存在」请求；任务行角标由它派生，随快照 / 选择事件增量维护。
     conflicts: FileConflictSet,
+    /// 已配对局域网设备：新建下载「下载到」的目标候选。
+    linked_devices: Vec<fluxdown_protocol::LinkDeviceInfo>,
     stale: bool,
 }
 
@@ -522,6 +557,7 @@ impl DownloadsController {
             preferences: BTreeMap::new(),
             categories: Rc::new(CategoryIndex::from_preference(None)),
             conflicts: FileConflictSet::default(),
+            linked_devices: Vec::new(),
             stale: true,
         }
     }
@@ -531,12 +567,19 @@ impl DownloadsController {
         self.local.clone_from(&snapshot.daemon.tasks);
         self.note_loading(&snapshot.daemon);
         self.absorb_daemon_context(&snapshot.daemon);
+        self.linked_devices.clone_from(&snapshot.linked_devices);
         self.set_preferences(&snapshot.preferences.values);
         self.stale = !snapshot.daemon_connected;
         if self.stale {
             self.task_runtime.clear();
         }
         self.rebuild_all();
+    }
+
+    /// 新建下载「下载到」的候选设备（已配对、未解除、已去重）。
+    #[must_use]
+    pub(crate) fn other_devices(&self) -> Vec<crate::model::devices::DeviceEntry> {
+        crate::model::devices::other_devices(&self.linked_devices, !self.stale)
     }
 
     /// 应用事件；返回 `true` 表示任务行 / 队列 / 组等表格可见数据有变化。
@@ -562,6 +605,10 @@ impl DownloadsController {
                 }
                 self.rebuild_all();
                 true
+            }
+            AgentEvent::LinkedDevicesChanged(devices) => {
+                self.linked_devices.clone_from(devices);
+                false
             }
             AgentEvent::PreferencesChanged(preferences) => {
                 self.set_preferences(&preferences.values);

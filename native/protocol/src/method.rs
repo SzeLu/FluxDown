@@ -1,6 +1,9 @@
 //! 本机服务 JSON-RPC 方法名与能力标识。
 
 pub const SYSTEM_HELLO: &str = "system.hello";
+/// Negotiated desktop UIs can acknowledge completed bootstrap with `{ "uiReady": true }`;
+/// the reply includes `taskWindowIds` and, for typed starts/resumes, `taskWindowLaunches`.
+/// See [`CAPABILITY_CLIENT_UI_READY`].
 pub const SYSTEM_PING: &str = "system.ping";
 pub const SYSTEM_SNAPSHOT: &str = "system.snapshot";
 /// 分页拉取 `system.snapshot` / 重载事件宣告「待载入」的任务表与队列位置表
@@ -25,8 +28,12 @@ pub const DAEMON_TASK_ACTIVITY: &str = "daemon.task.activity";
 /// 单任务速度历史（`TaskSpeedHistoryQuery` → `Option<TaskSpeedHistoryDto>`）。
 pub const DAEMON_TASK_SPEED_HISTORY: &str = "daemon.task.speedHistory";
 pub const DAEMON_TASK_CREATE: &str = "daemon.task.create";
+/// Read-only duplicate URL and target checks for a single draft.
+pub const DAEMON_TASK_PREFLIGHT_CREATE: &str = "daemon.task.preflightCreate";
 /// Replay a failed HTML response as a new task (`{taskId}` → `CreatedTask`).
 pub const DAEMON_TASK_SAVE_HTML: &str = "daemon.task.saveHtml";
+/// Create an interactive BT task from a completed `.torrent` task (`{taskId}` → `{taskId}`).
+pub const DAEMON_TASK_CREATE_FROM_TORRENT: &str = "daemon.task.createFromTorrent";
 /// 浏览器代管下载（POST / `blob:` / `data:`）生命周期：建任务 / 镜像进度 / 落盘归档 / 中断失败。
 pub const DAEMON_TASK_BROWSER_START: &str = "daemon.task.browserStart";
 pub const DAEMON_TASK_BROWSER_PROGRESS: &str = "daemon.task.browserProgress";
@@ -37,6 +44,10 @@ pub const DAEMON_TASK_RESUME: &str = "daemon.task.resume";
 pub const DAEMON_TASK_RENAME: &str = "daemon.task.rename";
 /// 更换任务下载源地址（`{taskId, url}`，语义同旧 `PUT /api/v1/tasks/{id}/url`）。
 pub const DAEMON_TASK_CHANGE_URL: &str = "daemon.task.changeUrl";
+/// Install freshly issued FluxCloud delivery addresses and restart the failed fetch (local agent only).
+pub const DAEMON_TASK_RENEW_OFFLINE: &str = "daemon.task.renewOffline";
+/// Whether a failed FluxCloud pair's published video allows renewing audio alone.
+pub const DAEMON_TASK_OFFLINE_RENEWAL_TARGET: &str = "daemon.task.offlineRenewalTarget";
 /// 修改任务线程数（`SetTaskSegmentsParams`），已下进度保留；完成或不存在的任务返回 `not-found`。
 pub const DAEMON_TASK_SET_SEGMENTS: &str = "daemon.task.setSegments";
 /// 修改任务代理并立即重建活跃连接（`SetTaskProxyParams`），不重启宿主。
@@ -61,9 +72,10 @@ pub const DAEMON_TASK_SET_PIECE_PICKING: &str = "daemon.task.setPiecePicking";
 /// 非已完成 BT 任务返回 `invalidArgument`，任务不存在返回 `notFound`。
 pub const DAEMON_TASK_VERIFY: &str = "daemon.task.verify";
 /// 已完成任务落盘文件的哈希（`DaemonTaskHashParams` → `TaskHashResult`）：读整个文件计算
-/// 摘要并记入任务的 `fileHash`（随任务行发布）。慢方法：耗时与文件大小成正比，同一任务同时
-/// 只跑一个（`conflict`）；未完成 / 文件丢失 / 产物不是单个文件返回 `invalidArgument`，计算
-/// 期间任务被重新下载返回 `taskStateConflict`，任务不存在返回 `notFound`。
+/// 摘要并记入任务的 `fileHash`（随任务行发布）。提供 `expectedHex` 时另返回 `matches`；
+/// 摘要不匹配仍是成功结果。慢方法，同一任务同时只跑一个（`conflict`）；期望摘要非法、
+/// 未完成、文件丢失或产物不是单个文件返回 `invalidArgument`，核对期间任务或文件变化返回
+/// `taskStateConflict`，任务不存在返回 `notFound`。
 pub const DAEMON_TASK_HASH: &str = "daemon.task.hash";
 /// 本机做种（`DaemonSeedLocalParams` → `{taskId}`）：把 daemon 主机上已有的文件 / 文件夹
 /// （可选现成 `.torrent`）登记为已完成并开始做种。无现成种子时需要为数据做哈希，慢方法；
@@ -367,6 +379,7 @@ pub const AGENT_PLATFORM_BROWSER_EXTENSION_STATUS: &str = "agent.platform.browse
 pub const AGENT_PLATFORM_INSTALL_BROWSER_EXTENSION: &str = "agent.platform.installBrowserExtension";
 /// `SoundPreviewParams` → `{ "ok": true }`：由 agent 在本机播放一次提示音偏好值（`off` / `system` / `file:<绝对路径>`）。
 pub const AGENT_SOUND_PREVIEW: &str = "agent.sound.preview";
+/// With [`CAPABILITY_AGENT_SYSTEM_OPEN_BATCH`], also accepts a silent system-open `items` array.
 pub const AGENT_CAPTURE_SUBMIT: &str = "agent.capture.submit";
 /// 从本机 `.torrent` 文件建任务：agent 读文件、上传 daemon blob 后调用 `daemon.task.create`。
 pub const AGENT_CAPTURE_SUBMIT_TORRENT_FILE: &str = "agent.capture.submitTorrentFile";
@@ -411,9 +424,14 @@ pub const CAPABILITY_DAEMON_COMPONENTS: &str = "daemon.components";
 pub const CAPABILITY_DAEMON_WEBHOOKS: &str = "daemon.webhooks";
 pub const CAPABILITY_DAEMON_SELECTIONS: &str = "daemon.selections";
 pub const CAPABILITY_DAEMON_FILES: &str = "daemon.files";
+/// The host exposes `daemon.task.createFromTorrent`, directly or through the agent gateway.
+pub const CAPABILITY_DAEMON_CREATE_FROM_TORRENT: &str = "daemon.createFromTorrent";
 pub const CAPABILITY_AGENT_GATEWAY: &str = "agent.gateway";
 pub const CAPABILITY_AGENT_DEVICE_LINK: &str = "agent.deviceLink";
 pub const CAPABILITY_AGENT_EXTERNAL_CAPTURE: &str = "agent.externalCapture";
+/// This connection accepts the silent batch form of `agent.capture.submit`.
+/// Local torrent paths remain limited to desktop-host sessions.
+pub const CAPABILITY_AGENT_SYSTEM_OPEN_BATCH: &str = "agent.systemOpenBatch";
 /// 本连接可调用 `agent.platform.openTask` / `revealTask`，在 agent 所在主机上打开 / 定位任务
 /// 产物。按连接下发：Windows / macOS / Linux 桌面宿主恒有，嵌入式移动宿主没有；headless
 /// server 只给本机来源（见 agent `server_mode::ServerHandle::local_platform_permitted`）。
@@ -424,6 +442,11 @@ pub const CAPABILITY_AGENT_OPEN_TASK_FILES: &str = "agent.openTaskFiles";
 /// 写进系统剪贴板，客户端据此隐藏「复制文件」）。
 pub const CAPABILITY_AGENT_COPY_TASK_FILES: &str = "agent.copyTaskFiles";
 pub const CAPABILITY_CLIENT_SELECTIONS: &str = "client.selections";
+/// Desktop acknowledges completed bootstrap paging with [`SYSTEM_PING`].
+/// The gateway echoes this capability only when it negotiated the acknowledgement.
+pub const CAPABILITY_CLIENT_UI_READY: &str = "client.uiReady";
+/// Client understands the notice-only event for a batch with one confirmed creation.
+pub const CAPABILITY_CLIENT_CAPTURE_BATCH_NOTICES: &str = "client.captureBatchNotices";
 
 /// 规范ALL_METHODS。
 pub const ALL_METHODS: &[&str] = &[
@@ -437,12 +460,16 @@ pub const ALL_METHODS: &[&str] = &[
     DAEMON_TASK_ACTIVITY,
     DAEMON_TASK_SPEED_HISTORY,
     DAEMON_TASK_CREATE,
+    DAEMON_TASK_CREATE_FROM_TORRENT,
+    DAEMON_TASK_PREFLIGHT_CREATE,
     DAEMON_TASK_CREATE_MANY,
     DAEMON_TASK_SAVE_HTML,
     DAEMON_TASK_PAUSE,
     DAEMON_TASK_RESUME,
     DAEMON_TASK_RENAME,
     DAEMON_TASK_CHANGE_URL,
+    DAEMON_TASK_RENEW_OFFLINE,
+    DAEMON_TASK_OFFLINE_RENEWAL_TARGET,
     DAEMON_TASK_SET_SEGMENTS,
     DAEMON_TASK_SET_PROXY,
     DAEMON_TASK_EDIT_INFO,
@@ -687,6 +714,8 @@ pub const SLOW_DAEMON_METHODS: &[&str] = &[
     DAEMON_TASK_CLEAR_FILE,
     DAEMON_TASK_RESTART_FILE,
     DAEMON_TASK_EDIT,
+    DAEMON_TASK_CREATE_FROM_TORRENT,
+    DAEMON_TASK_PREFLIGHT_CREATE,
     DAEMON_EGRESS_PLAN,
     DAEMON_NET_INTERFACES,
     DAEMON_NET_MEASURE_ROUTES,
@@ -724,20 +753,34 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAPABILITY_DAEMON_WEBHOOKS,
     CAPABILITY_DAEMON_SELECTIONS,
     CAPABILITY_DAEMON_FILES,
+    CAPABILITY_DAEMON_CREATE_FROM_TORRENT,
 ];
 
 /// 规范 `AGENT_CAPABILITIES`。
 ///
 /// 声明 agent 可能下发能力的规范全集（用于字面量断言与能力全景索引）。
-/// 注意：[`CAPABILITY_AGENT_OPEN_TASK_FILES`] / [`CAPABILITY_AGENT_COPY_TASK_FILES`] 属于连接级条件能力，
-/// 仅向本机来源或显式授权连接下发，服务级基线 hello 并不无条件包含它们。
+/// 连接级条件能力（打开、复制任务产物和批量系统打开）由各连接的 hello 按权限下发。
 pub const AGENT_CAPABILITIES: &[&str] = &[
     CAPABILITY_AGENT_GATEWAY,
     CAPABILITY_AGENT_DEVICE_LINK,
     CAPABILITY_AGENT_EXTERNAL_CAPTURE,
+    CAPABILITY_AGENT_SYSTEM_OPEN_BATCH,
     CAPABILITY_AGENT_OPEN_TASK_FILES,
     CAPABILITY_AGENT_COPY_TASK_FILES,
 ];
 
 /// 规范CLIENT_CAPABILITIES。
-pub const CLIENT_CAPABILITIES: &[&str] = &[CAPABILITY_CLIENT_SELECTIONS];
+pub const CLIENT_CAPABILITIES: &[&str] = &[
+    CAPABILITY_CLIENT_SELECTIONS,
+    CAPABILITY_CLIENT_UI_READY,
+    CAPABILITY_CLIENT_CAPTURE_BATCH_NOTICES,
+];
+
+/// Location of the required task ID in a successful cross-device or cloud creation reply.
+#[must_use]
+pub fn dispatch_task_id_pointer(method: &str) -> Option<&'static str> {
+    match method {
+        AGENT_LINK_DISPATCH => Some("/taskId"),
+        _ => None,
+    }
+}

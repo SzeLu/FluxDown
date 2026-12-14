@@ -14,6 +14,7 @@ import type {
 import type { RulePack, RevocationDoc, SniffRuleV1 } from "@/rules/schema";
 import type { RulesListItem } from "./rule-view";
 import type { DashManifest } from "@/utils/dash-manifest";
+import type { DownloadNameHints } from "@/utils/download-name-hints";
 import type { HlsPlaylistInfo } from "@/utils/hls-playlist";
 import type { MediaCandidate } from "@/utils/media-candidates";
 import type { ManualServerChange } from "@/utils/manual-servers";
@@ -252,8 +253,19 @@ export interface SendResult {
   success: boolean;
   /** 用户取消选择目标，尚未投递。 */
   cancelled?: true;
+  /** 已经可能投递，不能自动回退或再次发送。 */
+  deliveryUncertain?: true;
+  failedCount?: number;
+  uncertainCount?: number;
+  pendingCount?: number;
+  /** Acknowledgment is not necessarily dispatch; ask the user to check before retrying. */
+  warning?: string;
   message?: string;
   channel?: SendChannel;
+  /** Confirmed acceptance, including partial batch submissions. */
+  acceptedBatchItems?: number;
+  /** Links left unsubmitted when batch delivery stopped. */
+  skippedBatchItems?: number;
   /** 桌面端直接建好的任务 ID；交给桌面确认框（尚未建任务）或批量发送时为空。 */
   taskId?: string;
 }
@@ -315,7 +327,7 @@ export interface MessageMap {
     res: { ok: boolean };
   };
   hlsObserved: {
-    req: { url: string; playlist: HlsPlaylistInfo; pageUrl: string };
+    req: { url: string; playlist: HlsPlaylistInfo; pageUrl: string; via?: "fetch" | "xhr" };
     res: { ok: boolean };
   };
   bodyObserved: {
@@ -349,6 +361,9 @@ export interface MessageMap {
   bypassClick: { req: { href?: string }; res: { ok: boolean } };
   /** sensor 上报一次真实链接按下（响应头到达前）；像下载时 background 预热 NMH。见 messages.linkPress。 */
   linkPress: { req: { href: string; download: boolean }; res: { ok: boolean } };
+  /** Provisional evidence from a trusted link click; unusable before dispatch is confirmed. */
+  downloadLinkClick: { req: { href: string; clickId: string } & DownloadNameHints; res: { ok: boolean } };
+  downloadLinkClickFinished: { req: { clickId: string; canceled: boolean }; res: { ok: boolean } };
   /** 页面探测降级时由 UI 触发：刷新该 tab（内容脚本内的面板没有 tabs API）。 */
   reloadTab: { req: { tabId?: number }; res: { ok: boolean } };
   contextTarget: { req: { elementKey: string | null }; res: { ok: boolean } };
@@ -367,7 +382,7 @@ export interface MessageMap {
     res: SendResult;
   };
   downloadUrls: {
-    req: { urls: string[]; referrer?: string; tabId?: number; channel?: SendChannel };
+    req: { urls: string[]; pageUrl?: string; tabId?: number; channel?: SendChannel };
     res: SendResult;
   };
   interceptMagnet: { req: { url: string; referrer: string }; res: SendResult };

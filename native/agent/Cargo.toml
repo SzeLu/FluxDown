@@ -26,6 +26,7 @@ fluxdown_protocol = { path = "../protocol" }
 fluxdown_ui_i18n = { version = "0.1.0", path = "../../crates/i18n", optional = true }
 fs2 = "0.4.3"
 futures-util = "0.3.32"
+h2 = "0.4"
 hex = "0.4"
 # 桌面应用图标 / 系统文件图标（app_icon、platform/file_icon，随 `desktop` 启用）。
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"], optional = true }
@@ -46,6 +47,9 @@ tracing-subscriber = { version = "0.3.23", features = ["fmt", "env-filter"] }
 tray-icon = { version = "0.24.2", default-features = false, features = ["gtk"], optional = true }
 uuid = { version = "1.23.4", features = ["v4", "serde"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tokio = { version = "1.52.3", features = ["test-util"] }
 
 # 阻止系统休眠仅在桌面三平台存在（keepawake 不支持 Android / iOS）。
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
@@ -98,7 +102,13 @@ x11rb = { version = "0.13.2", features = ["xinput"], optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "0.6.2", optional = true }
 objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSWorkspace", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "NSGraphics", "NSEvent", "block2"], optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "NSPasteboard", "NSWorkspace", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "NSGraphics", "NSEvent", "block2",
+    # 原生托盘浮层，随 desktop 启用。
+    "NSBox", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSControl", "NSFont", "NSFontDescriptor",
+    "NSImageView", "NSParagraphStyle", "NSPopover", "NSResponder", "NSStatusBarButton", "NSStatusItem",
+    "NSTextField", "NSView", "NSViewController", "NSWindow", "objc2-core-foundation",
+], optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSDictionary", "NSGeometry", "NSBundle", "NSArray", "NSSet", "NSError", "NSObject", "NSURL"], optional = true }
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationTrigger"], optional = true }
 

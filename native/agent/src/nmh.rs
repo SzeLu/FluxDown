@@ -143,6 +143,29 @@ impl PipeResponse {
         }
     }
 
+    fn capture_error(msg_id: u64, error: crate::capture::CaptureError) -> Self {
+        use crate::capture::CaptureError;
+        match error {
+            CaptureError::Stopping | CaptureError::NotDelivered => {
+                Self::error(msg_id, "app_not_reached")
+            }
+            CaptureError::Daemon(_) => Self::error_with_data(
+                msg_id,
+                error.to_string(),
+                serde_json::json!({ "deliveryStatus": "uncertain" }),
+            ),
+            error => Self::error(msg_id, error.to_string()),
+        }
+    }
+
+    /// 失败应答带结构化 `data`（如嗅探规则分享的 `{ code, issues? }`）。
+    fn error_with_data(msg_id: u64, message: impl Into<String>, data: Value) -> Self {
+        Self {
+            data: Some(data),
+            ..Self::error(msg_id, message)
+        }
+    }
+
     fn tasks(msg_id: u64, tasks: Vec<TaskBrief>) -> Self {
         Self {
             success: true,
@@ -155,11 +178,46 @@ impl PipeResponse {
 
     fn ok_data(msg_id: u64, message: impl Into<String>, data: Value) -> Self {
         Self {
-            success: true,
-            message: Some(message.into()),
-            msg_id,
-            tasks: None,
             data: Some(data),
+            ..Self::ok(msg_id, message)
+        }
+    }
+
+    fn capture(
+        msg_id: u64,
+        message: impl Into<String>,
+        submission: crate::capture::CaptureSubmission,
+    ) -> Self {
+        use crate::capture::{CaptureError, CaptureSubmission};
+        match submission {
+            CaptureSubmission::Prompt(Ok(value)) => Self::ok_data(msg_id, message, value),
+            CaptureSubmission::Prompt(Err(error)) => Self::capture_error(msg_id, error),
+            CaptureSubmission::Quiet {
+                receipt,
+                error,
+                quiet,
+            } => {
+                let mut data = serde_json::json!(receipt);
+                if quiet {
+                    data["quiet"] = Value::Bool(true);
+                }
+                match error {
+                    None => Self::ok_data(msg_id, message, data),
+                    Some(CaptureError::NotDelivered) if !receipt.unsafe_to_replay => {
+                        Self::error_with_data(msg_id, "app_not_reached", data)
+                    }
+                    Some(error) => {
+                        // Older extensions use this guard even when they cannot read the receipt.
+                        data["deliveryStatus"] = Value::from("uncertain");
+                        let message = if receipt.outcome_unknown {
+                            crate::notification::english_text("captureBatchResultUnknown", None)
+                        } else {
+                            error.to_string()
+                        };
+                        Self::error_with_data(msg_id, message, data)
+                    }
+                }
+            }
         }
     }
 }
@@ -243,14 +301,13 @@ impl NmhService {
         match message.action.as_str() {
             "ping" => PipeResponse::ok(message.msg_id, "pong"),
             "download" => match serde_json::from_value::<DownloadRequest>(message.payload) {
-                Ok(request) => match self
-                    .capture
-                    .submit(request, crate::capture::CaptureOrigin::External)
-                    .await
-                {
-                    Ok(value) => PipeResponse::ok_data(message.msg_id, "download accepted", value),
-                    Err(error) => PipeResponse::error(message.msg_id, error.to_string()),
-                },
+                Ok(request) => PipeResponse::capture(
+                    message.msg_id,
+                    "download accepted",
+                    self.capture
+                        .submit_with_receipt(vec![request], crate::capture::CaptureOrigin::External)
+                        .await,
+                ),
                 Err(error) => PipeResponse::error(message.msg_id, error.to_string()),
             },
             "batch_download" => self.batch_download(message.msg_id, message.payload).await,
@@ -305,16 +362,13 @@ impl NmhService {
             Err(error) => return PipeResponse::error(msg_id, error.to_string()),
         };
         let count = batch.items.len();
-        match self
-            .capture
-            .submit_many(batch.items, crate::capture::CaptureOrigin::External)
-            .await
-        {
-            Ok(value) => {
-                PipeResponse::ok_data(msg_id, format!("batch accepted ({count} items)"), value)
-            }
-            Err(error) => PipeResponse::error(msg_id, error.to_string()),
-        }
+        PipeResponse::capture(
+            msg_id,
+            format!("batch accepted ({count} items)"),
+            self.capture
+                .submit_with_receipt(batch.items, crate::capture::CaptureOrigin::External)
+                .await,
+        )
     }
 
     /// plugin 层嗅探规则包；daemon 不支持（未编入插件）或查询失败时按「无插件规则」降级。
@@ -415,6 +469,7 @@ impl NmhService {
                 Ok(params) => params,
                 Err(error) => return PipeResponse::error(msg_id, error.to_string()),
             };
+        let resume_after = self.capture.task_window_cursor();
         match self
             .daemon
             .call_detailed::<_, fluxdown_protocol::PluginPageInvokeResultDto>(
@@ -424,8 +479,11 @@ impl NmhService {
             .await
         {
             Ok(result) => {
-                self.capture
-                    .announce_page_started(&result.created_task_ids, &result.resumed_task_ids);
+                self.capture.announce_page_started(
+                    &result.created_task_ids,
+                    &result.resumed_task_ids,
+                    Some(resume_after),
+                );
                 PipeResponse::ok_data(msg_id, "ok", serde_json::json!({ "value": result.value }))
             }
             Err(error) => PipeResponse::error(msg_id, error.message),
@@ -465,8 +523,11 @@ impl NmhService {
             .await
         {
             Ok(created) => {
-                self.capture
-                    .announce_page_started(std::slice::from_ref(&created.task_id), &[]);
+                self.capture.announce_page_started(
+                    std::slice::from_ref(&created.task_id),
+                    &[],
+                    None,
+                );
                 PipeResponse::ok_data(
                     msg_id,
                     "browser download started",
@@ -3172,8 +3233,25 @@ mod tests {
     fn service_with(
         daemon: Arc<crate::daemon_client::DaemonClient>,
     ) -> (NmhService, Arc<crate::capture::CaptureService>) {
-        let events =
-            crate::event_hub::AgentEventHub::new(fluxdown_protocol::AgentSnapshot::default());
+        service_with_snapshot(daemon, fluxdown_protocol::AgentSnapshot::default())
+    }
+
+    fn service_with_silent_download(
+        daemon: Arc<crate::daemon_client::DaemonClient>,
+    ) -> (NmhService, Arc<crate::capture::CaptureService>) {
+        let mut snapshot = fluxdown_protocol::AgentSnapshot::default();
+        snapshot
+            .preferences
+            .values
+            .insert(crate::capture::SILENT_DOWNLOAD_PREF.to_owned(), json!(true));
+        service_with_snapshot(daemon, snapshot)
+    }
+
+    fn service_with_snapshot(
+        daemon: Arc<crate::daemon_client::DaemonClient>,
+        snapshot: fluxdown_protocol::AgentSnapshot,
+    ) -> (NmhService, Arc<crate::capture::CaptureService>) {
+        let events = crate::event_hub::AgentEventHub::new(snapshot);
         let shell = crate::shell::ShellState::new(
             crate::shell::TrayAvailability::Unavailable(
                 fluxdown_protocol::TrayUnavailableReason::NotBuilt,
@@ -3211,6 +3289,230 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nmh_distinguishes_unwritten_from_a_partially_delivered_batch() {
+        use crate::daemon_client::DaemonClient;
+
+        let request = || {
+            json!({
+                "action": "batch_download",
+                "msg_id": 11,
+                "items": [{"url":"https://example.test/first"}, {"url":"https://example.test/second"}],
+            })
+        };
+        let (service, capture) =
+            service_with_silent_download(Arc::new(DaemonClient::disconnected()));
+        let (mut client, server) = tokio::io::duplex(4096);
+        let server = tokio::spawn(handle_stream(server, service));
+        let unwritten = exchange(&mut client, request()).await;
+        assert_eq!(unwritten["message"], "app_not_reached");
+        assert_eq!(unwritten["success"], false);
+        assert!(unwritten["data"].get("deliveryStatus").is_none());
+        assert!(unwritten["data"].get("unsafeToReplay").is_none());
+        assert!(capture.list().await.is_empty());
+        drop(client);
+        server.await.unwrap().unwrap();
+
+        let (daemon, mut calls) = DaemonClient::controlled_capture_calls();
+        let (service, _) = service_with_silent_download(Arc::new(daemon));
+        let (mut client, server) = tokio::io::duplex(4096);
+        let server = tokio::spawn(handle_stream(server, service));
+        let reply = tokio::spawn(async move { exchange(&mut client, request()).await });
+        calls
+            .recv()
+            .await
+            .unwrap()
+            .send(Ok(json!({"taskId":"first"})))
+            .unwrap();
+        drop(calls.recv().await.unwrap());
+        let partial = reply.await.unwrap();
+        assert_eq!(partial["success"], false);
+        assert_eq!(partial["data"]["taskIds"], json!(["first", null]));
+        assert_eq!(partial["data"]["transactionIds"], json!([null, null]));
+        assert_eq!(partial["data"]["uncertainCount"], 1);
+        assert_eq!(partial["data"]["outcomeUnknown"], true);
+        assert_eq!(partial["data"]["unsafeToReplay"], true);
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejected_silent_download_claims_receipt_only_with_visible_tray() {
+        use crate::shell::{ShellState, TrayAvailability, shell_status};
+        use fluxdown_protocol::{
+            AgentPreferencesDto, AgentSnapshot,
+            TrayUnavailableReason::{InitFailed, NoDisplay, NoHost, NotBuilt},
+        };
+
+        for (availability, close_to_tray, expect_quiet) in [
+            (TrayAvailability::Available, true, cfg!(feature = "desktop")),
+            (TrayAvailability::Available, false, false),
+            (TrayAvailability::Unavailable(NoHost), true, false),
+            (TrayAvailability::Unavailable(InitFailed), true, false),
+            (TrayAvailability::Unavailable(NoDisplay), true, false),
+            (TrayAvailability::Unavailable(NotBuilt), true, false),
+        ] {
+            let preferences = AgentPreferencesDto {
+                revision: 1,
+                values: [
+                    (crate::capture::SILENT_DOWNLOAD_PREF.to_owned(), json!(true)),
+                    ("close_to_tray".to_owned(), json!(close_to_tray)),
+                ]
+                .into(),
+            };
+            let events = crate::event_hub::AgentEventHub::new(AgentSnapshot {
+                shell: shell_status(availability, &preferences),
+                preferences,
+                ..AgentSnapshot::default()
+            });
+            // A disconnected daemon deterministically rejects the silent intake.
+            let daemon = Arc::new(crate::daemon_client::DaemonClient::disconnected());
+            let shell = ShellState::new(availability, daemon.clone(), events.clone());
+            let capture = Arc::new(crate::capture::CaptureService::new(
+                daemon.clone(),
+                events,
+                shell,
+            ));
+            let (mut client, server) = tokio::io::duplex(4096);
+            let server_task = tokio::spawn(handle_stream(server, NmhService::new(daemon, capture)));
+            let reply = exchange(
+                &mut client,
+                json!({"action": "download", "msg_id": 7, "url": "https://example.com/a.zip"}),
+            )
+            .await;
+            assert_eq!(reply["success"], false);
+            assert_eq!(
+                reply["data"]["quiet"].as_bool(),
+                expect_quiet.then_some(true),
+                "{availability:?}, close_to_tray={close_to_tray}"
+            );
+            drop(client);
+            server_task
+                .await
+                .expect("join NMH handler")
+                .expect("client closed");
+        }
+    }
+
+    #[tokio::test]
+    async fn native_capture_receipt_separates_rejection_lost_reply_and_legacy_creation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use fluxdown_protocol::{
+            AgentSnapshot, ApplicationErrorCode, ErrorReason, RpcErrorData, RpcErrorObject, method,
+        };
+
+        use crate::capture::CaptureService;
+        use crate::daemon_client::DaemonClient;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let daemon = Arc::new(DaemonClient::answering({
+            let calls = Arc::clone(&calls);
+            move |method_name| {
+                assert_eq!(method_name, method::DAEMON_TASK_CREATE);
+                match calls.fetch_add(1, Ordering::Relaxed) {
+                    0 | 2 => Err(RpcErrorObject::application(
+                        "reply lost",
+                        RpcErrorData::new(ApplicationErrorCode::Unavailable, true)
+                            .with_reason(ErrorReason::RpcReplyLost),
+                    )),
+                    1 | 3 => Ok(json!({"taskId": "known-task", "created": true})),
+                    4 => Err(RpcErrorObject::application(
+                        "invalid URL",
+                        RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false),
+                    )),
+                    5 | 6 => Ok(json!({"taskId": "existing-task"})),
+                    _ => panic!("unexpected create after batch stopped"),
+                }
+            }
+        }));
+        let mut snapshot = AgentSnapshot::default();
+        snapshot
+            .preferences
+            .values
+            .insert(crate::capture::SILENT_DOWNLOAD_PREF.to_owned(), json!(true));
+        let events = crate::event_hub::AgentEventHub::new(snapshot);
+        let shell = crate::shell::ShellState::new(
+            crate::shell::TrayAvailability::Available,
+            Arc::clone(&daemon),
+            events.clone(),
+        );
+        let capture = Arc::new(CaptureService::new(
+            Arc::clone(&daemon),
+            events,
+            Arc::clone(&shell),
+        ));
+        let (mut client, server) = tokio::io::duplex(4096);
+        let handler = tokio::spawn(handle_stream(server, NmhService::new(daemon, capture)));
+        let lost = exchange(
+            &mut client,
+            json!({"action": "download", "msg_id": 1, "url": "https://example.com/one"}),
+        )
+        .await;
+        assert_eq!(lost["success"], false);
+        assert_eq!(lost["data"]["outcomeUnknown"], true);
+        assert_eq!(lost["data"]["rejected"], 0);
+        assert_eq!(lost["data"]["unattempted"], 0);
+        assert!(lost["data"].get("quiet").is_none());
+
+        for (msg_id, unknown) in [(2, true), (3, false)] {
+            let reply = exchange(
+                &mut client,
+                json!({
+                    "action": "batch_download", "msg_id": msg_id, "items": [
+                        {"url": "https://example.com/known"},
+                        {"url": "https://example.com/failing"},
+                        {"url": "https://example.com/not-attempted"},
+                    ]
+                }),
+            )
+            .await;
+            assert_eq!(reply["success"], false);
+            let receipt = &reply["data"];
+            assert_eq!(receipt["taskIds"], json!(["known-task", null, null]));
+            assert_eq!(receipt["createdCount"], 1);
+            assert_eq!(receipt["rejected"], usize::from(!unknown));
+            assert_eq!(receipt["unknown"], usize::from(unknown));
+            assert_eq!(receipt["unattempted"], 1);
+            assert_eq!(receipt["unsafeToReplay"], true);
+            assert_eq!(receipt["outcomeUnknown"].as_bool(), unknown.then_some(true));
+        }
+
+        let legacy = exchange(
+            &mut client,
+            json!({
+                "action": "batch_download", "msg_id": 4, "items": [
+                    {"url": "https://example.com/existing"},
+                    {"url": "https://example.com/existing"},
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(legacy["success"], true);
+        assert_eq!(
+            legacy["data"]["taskIds"],
+            json!(["existing-task", "existing-task"])
+        );
+        assert_eq!(legacy["data"]["accepted"], 2);
+        assert_eq!(legacy["data"]["createdCount"], 0);
+        assert_eq!(legacy["data"]["creationUnknown"], 2);
+        assert!(legacy["data"].get("quiet").is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 7);
+        if let Some(receipts) = shell.quiet_batches() {
+            let batch = tokio::time::timeout(std::time::Duration::from_secs(2), receipts.next())
+                .await
+                .expect("confirmed outcomes appear in the tray");
+            assert_eq!(
+                batch.label(|key, count| crate::notification::english_text(key, Some(count))),
+                "Added: 2 · Not added: 3",
+            );
+        }
+        drop(client);
+        handler
+            .await
+            .expect("join NMH handler")
+            .expect("client closed");
+    }
+
+    #[tokio::test]
     async fn download_reply_carries_transaction_ids_and_capture_status_follows_resolution() {
         let daemon = Arc::new(crate::daemon_client::DaemonClient::disconnected());
         let (service, capture) = service_with(daemon);
@@ -3237,7 +3539,7 @@ mod tests {
         assert_eq!(status["data"]["statuses"]["missing"], "unknown");
 
         capture
-            .resolve(&id, false, false, None)
+            .resolve(&id, false, false, false, false, None)
             .await
             .expect("reject");
         let status = exchange(
@@ -3260,6 +3562,34 @@ mod tests {
             .await
             .expect("join")
             .expect("clean client EOF closes NMH stream");
+    }
+
+    #[tokio::test]
+    async fn download_reply_keeps_a_missing_daemon_receipt_uncertain() {
+        use crate::daemon_client::DaemonClient;
+        use fluxdown_protocol::{ApplicationErrorCode, RpcErrorData, RpcErrorObject};
+
+        let daemon = DaemonClient::answering(|_| {
+            Err(RpcErrorObject::application(
+                "daemon cannot confirm creation",
+                RpcErrorData::new(ApplicationErrorCode::Unavailable, true),
+            ))
+        });
+        let (service, _) = service_with_silent_download(Arc::new(daemon));
+        let (mut client, server) = tokio::io::duplex(4096);
+        let server_task = tokio::spawn(handle_stream(server, service));
+        let reply = exchange(
+            &mut client,
+            json!({"action": "download", "msg_id": 1, "url": "https://example.test/a.zip"}),
+        )
+        .await;
+        assert_eq!(reply["success"], false);
+        assert_eq!(reply["data"]["deliveryStatus"], "uncertain");
+        assert_eq!(reply["data"]["outcomeUnknown"], true);
+        assert_eq!(reply["data"]["unknown"], 1);
+        assert_eq!(reply["data"]["rejected"], 0);
+        drop(client);
+        server_task.await.expect("join").expect("serve response");
     }
 
     #[tokio::test]

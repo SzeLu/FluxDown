@@ -2,7 +2,7 @@
 //! 按设备本地偏好 [`NOTIFY_ON_FAIL_PREF`] 发一条系统通知。
 //!
 //! - `task.failed` 只在引擎自动重试**彻底放弃**后发出（重试期间静默），因此这里不会因网络抖动连发；
-//! - `TaskNotice` 经 [`crate::cloud_notify::route_daemon_event`] 分流到本模块的有界通道，仍不进入
+//! - `TaskNotice` 经 [`crate::task_notice::route_daemon_event`] 分流到本模块的有界通道，仍不进入
 //!   UI 事件流；通道满则丢弃（通知是尽力而为的旁路效果）；
 //! - 合并与发送由 [`crate::background_effects::BackgroundEffects`] 完成（与完成通知同一套防抖与文案目录）。
 

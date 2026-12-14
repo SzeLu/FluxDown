@@ -1,5 +1,5 @@
 ---
-description: 按改动范围跑 FluxDown 的门禁（fmt、改动行严格 lint、crate clippy、精准测试、镜像契约、CI 路径），报告实际跑了什么
+description: 按改动范围检查 FluxDown 的形式化证明、记忆、镜像、静态检查、精准测试和 CI 路径，报告实际结果
 argument-hint: "[crate / 子项目 / 路径，留空 = 自 origin/main 分叉以来的全部改动]"
 ---
 验证当前 FluxDown 工作区的改动。范围：$ARGUMENTS（留空 = `git merge-base HEAD origin/main` 以来的已提交、暂存、未暂存与未跟踪改动）。

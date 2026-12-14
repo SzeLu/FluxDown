@@ -3451,6 +3451,7 @@ dependencies = [
  "fs2",
  "futures-util",
  "gtk",
+ "h2",
  "hex 0.4.3",
  "image",
  "keepawake",
@@ -3534,6 +3535,7 @@ dependencies = [
  "fluxdown_engine_protocol",
  "fluxdown_protocol",
  "futures-util",
+ "libc",
  "mimalloc",
  "serde",
  "serde_json",
@@ -3542,6 +3544,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+ "windows-sys 0.59.0",
  "winresource",
  "zip",
 ]
@@ -3579,6 +3582,7 @@ dependencies = [
  "md-5 0.10.6",
  "md4",
  "psl",
+ "quick-xml 0.41.0",
  "quickjs-jit",
  "rand 0.9.5",
  "regex",
@@ -3591,6 +3595,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "suppaftp",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -3736,6 +3741,7 @@ dependencies = [
  "fluxdown_ui_i18n",
  "fluxdown_ui_icon_pack",
  "fluxdown_ui_theme",
+ "futures-channel",
  "gpui-base",
  "gpui-component",
  "gpui-fast",
@@ -9521,6 +9527,7 @@ version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
 dependencies = [
+ "encoding_rs",
  "memchr",
  "serde",
 ]

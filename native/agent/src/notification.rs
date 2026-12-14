@@ -174,6 +174,12 @@ impl Notifier {
         self.send(title, body, None, false)
     }
 
+    pub(crate) fn show_passive(&self, title: &str, body: &str) {
+        if let Err(error) = self.send(title, body, None, true) {
+            tracing::warn!(%error, "could not show quiet download notification");
+        }
+    }
+
     pub(crate) fn show_completion(
         &self,
         title: &str,
@@ -469,6 +475,13 @@ pub fn english_text(key: &str, count: Option<usize>) -> String {
         "batchDownloadFailed" => "{count} Downloads Failed",
         "openFile" => "Open File",
         "openFolder" => "Open Folder",
+        "newDownload" => "New Download",
+        "quietBatchTitle" => "Silent Downloads",
+        "quietBatchAdded" => "Added: {count}",
+        "quietBatchNotAdded" => "Not added: {count}",
+        "captureBatchResultUnknown" => {
+            "Could not confirm which downloads were added. Check the download list before sending again."
+        }
         "batchDownloadCompleted" => "{count} Downloads Complete",
         "andMoreFiles" => "and {count} more",
         "duplicateTorrentDoneTitle" => "Torrent Already Downloaded",
@@ -480,6 +493,12 @@ pub fn english_text(key: &str, count: Option<usize>) -> String {
         "ed2kLinkAssociation" => "Associate ed2k Links",
         "associationOffIgnored" => {
             "This association is turned off in Settings, so FluxDown did not add a download."
+        }
+        "captureRoutingDeliveryUncertain" => {
+            "Delivery could not be confirmed. Check the destination before trying again."
+        }
+        "captureRoutingDispatchFailed" => {
+            "The download was not sent. Retry or choose another destination."
         }
         "doctorTestNotificationTitle" => "FluxDown test notification",
         "doctorTestNotificationBody" => "If you can see this, download notifications work.",
