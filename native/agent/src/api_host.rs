@@ -125,6 +125,10 @@ impl AgentApiHost {
 
 #[async_trait]
 impl ApiHost for AgentApiHost {
+    async fn dht_radar_stats(&self) -> Result<Value, ApiError> {
+        self.rpc(method::DAEMON_DHT_RADAR_STATS, json!({})).await
+    }
+
     async fn list_tasks(&self) -> Result<Vec<TaskDto>, ApiError> {
         Ok(self
             .events

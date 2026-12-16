@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.zerx-lab/fluxdown",
   "title": "FluxDown",
-  "description": "Manage FluxDown downloads and named queues with 12 tools: add, list, get, pause, resume, pause_all, resume_all, remove, verify, selection_list, selection_resolve, queue_list.",
+  "description": "Manage FluxDown downloads, named queues and DHT seed radar stats with 13 tools: add, list, get, pause, resume, pause_all, resume_all, remove, verify, selection_list, selection_resolve, queue_list, radar_stats.",
   "websiteUrl": "https://fluxdown.com",
   "repository": {
     "url": "https://github.com/zerx-lab/FluxDown",
@@ -37,7 +37,9 @@
         "download_pause_all",
         "download_resume_all",
         "download_remove",
-        "queue_list"
+        "download_verify",
+        "queue_list",
+        "radar_stats"
       ]
     }
   }

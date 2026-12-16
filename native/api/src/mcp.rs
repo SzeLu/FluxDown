@@ -226,6 +226,11 @@ fn tool_definitions() -> Value {
             "name": "queue_list",
             "description": "List the named download queues and their settings — concurrency limit, speed limit and default directory. Takes no arguments; returns `{ queues }`. Use a queue's ID as the `queueId` of download_add.",
             "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "radar_stats",
+            "description": "Read DHT seed radar collection statistics. Returns `{ running, port, packetsReceived, packetsSent, queries, responses, nodes, instances, infohashes, peers, metadataOk, metadataFailed, lastPacket, saved, torrents, withMetadata }`. `saved` is the cumulative count of torrents whose names were successfully resolved (the on-disk archive); `torrents` is the count currently retained in memory. Takes no arguments; read-only.",
+            "inputSchema": { "type": "object", "properties": {} }
         }
     ])
 }
@@ -397,6 +402,10 @@ async fn call_tool(name: &str, args: &Value, host: &dyn ApiHost) -> Result<Value
         "queue_list" => {
             let queues = host.list_queues().await.map_err(|e| e.to_string())?;
             Ok(json!({ "queues": queues }))
+        }
+        "radar_stats" => {
+            let stats = host.dht_radar_stats().await.map_err(|e| e.to_string())?;
+            Ok(stats)
         }
         other => Err(format!("unknown tool: {other}")),
     }
@@ -601,6 +610,12 @@ mod tests {
 
     #[async_trait]
     impl ApiHost for FakeHost {
+        async fn dht_radar_stats(&self) -> Result<Value, ApiError> {
+            Ok(json!({
+                "running": true, "port": 6881, "saved": 42, "torrents": 40,
+                "withMetadata": 38, "infohashes": 100, "peers": 500
+            }))
+        }
         async fn list_tasks(&self) -> Result<Vec<TaskDto>, ApiError> {
             Ok(self.tasks.clone())
         }
@@ -953,7 +968,7 @@ mod tests {
             .await
             .unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12);
+        assert_eq!(tools.len(), 13);
         let schema = |name: &str| &tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
         let list = schema("download_selection_list");
         assert_eq!(list["properties"]["taskId"]["type"], "string");
@@ -976,6 +991,16 @@ mod tests {
             verify["inputSchema"]["required"],
             json!(["taskId", "algorithm", "expectedHex"])
         );
+    }
+
+    #[tokio::test]
+    async fn radar_stats_returns_daemon_snapshot() {
+        let host = FakeHost::default();
+        let stats: Value = invoke(&host, "radar_stats", json!({}), false).await;
+        assert_eq!(stats["saved"], 42);
+        assert_eq!(stats["torrents"], 40);
+        assert_eq!(stats["withMetadata"], 38);
+        assert_eq!(stats["running"], true);
     }
 
     #[tokio::test]

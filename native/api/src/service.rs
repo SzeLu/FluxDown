@@ -323,6 +323,17 @@ pub trait ApiHost: Send + Sync {
         ))
     }
 
+    /// DHT 种子雷达采集统计（对应 daemon `daemon.dht.radar.stats`）。
+    ///
+    /// 供 MCP 工具 `radar_stats` 读取：含已解析出名字的种子累计数 `saved`、
+    /// 当前保留数 `torrents`、报文/查询/应答计数等。默认实现返回不支持错误，
+    /// 由桌面 / server 宿主接到 daemon RPC。
+    async fn dht_radar_stats(&self) -> Result<Value, ApiError> {
+        Err(ApiError::Internal(
+            "DHT radar stats not supported by this host".to_owned(),
+        ))
+    }
+
     /// 全部任务的实时速率快照（task_id → 速率）。
     ///
     /// 数据来自宿主对引擎进度事件的内存态缓存，不落库；

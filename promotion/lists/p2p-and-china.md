@@ -184,7 +184,7 @@ FluxDown 用 Rust + Tokio 写下载引擎，桌面端使用 GPUI，把 HTTP/FTP�
 1. 分段策略是 IDM 那套「运行时再切分」，不是常见的 aria2 式固定 -x N 连接，慢节点不拖累整体；
 2. 引擎是零 FFI 的纯 Rust crate（native/engine）；GPUI 经 agent/daemon 链路使用；
 3. 内置 aria2 JSON-RPC 兼容层，覆盖官方 36 个方法全集、27 个真实实现，AriaNg 和各种「发送到 aria2」油猴脚本可以直接对接；
-4. 内置 MCP server（Streamable HTTP，12 个工具），Claude Desktop / Cursor 这类 AI 客户端能直接管理下载任务、选择画质和 BT 文件；
+4. 内置 MCP server（Streamable HTTP，13 个工具），Claude Desktop / Cursor 这类 AI 客户端能直接管理下载任务、选择画质和 BT 文件，还能读取 DHT 种子雷达统计；
 5. 共享 Rust 核心服务桌面（Win/macOS/Linux）与 headless 服务端（fluxdown-agent --server + fluxdownd + Web UI，支持群晖 spk / QNAP qpkg / OpenWrt ipk / Unraid / CasaOS）。
 ```
 

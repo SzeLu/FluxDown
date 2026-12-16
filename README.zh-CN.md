@@ -62,7 +62,7 @@
 | **批量导出 TXT** | 在下载列表多选或全选，或在新建下载的链接批次与解析出的文件清单中，选择「导出任务信息（.txt）」。支持桌面与 Web；解析后的插件清单同样在两端提供。 |
 | **种子雷达** | 桌面与 Web 端被动采集 DHT 上出现的种子并浏览（默认关闭）。每累计 1000 条新发现的种子（可配置）会复制为可重新导入的 gzip JSON，放在应用数据目录下的 `dht_radar_archive/`；副本不会被自动删除 |
 | **远程设备** | 局域网设备配对与直连，无需账号 |
-| **API 与 CLI** | REST/OpenAPI、aria2 兼容 JSON-RPC、含 9 个工具的 MCP，以及用于脚本或独立下载的 CLI |
+| **API 与 CLI** | REST/OpenAPI、aria2 兼容 JSON-RPC、含 13 个工具的 MCP，以及用于脚本或独立下载的 CLI |
 
 下载列表可导出选中的当前主机任务。
 
@@ -164,7 +164,7 @@ FluxDown 内置 **MCP 服务器**，AI 智能体（Claude Desktop、Cursor、Cli
 - **鉴权**：Bearer token（`Authorization: Bearer <token>` 或 `X-FluxDown-Token`），与管理 API 共用
 - **开启方式**：设置 → API 服务 → 打开 *MCP 端点*（自动生成 token）；headless 服务器默认开启
 
-### 工具（15 个）
+### 工具（13 个）
 
 | 工具 | 说明 |
 |---|---|
@@ -178,6 +178,7 @@ FluxDown 内置 **MCP 服务器**，AI 智能体（Claude Desktop、Cursor、Cli
 | `download_remove` | 删除任务，可选同时删除磁盘文件 |
 | `download_verify` | 将已完成文件的哈希与预期值比较 |
 | `queue_list` | 列出命名队列及其配置 |
+| `radar_stats` | 读取 DHT 种子雷达统计（`saved` 为已解析出名字的种子数，另含 `torrents`、报文、节点等） |
 
 无人值守时，在 `download_add` 中设置 `autoSelect: true`，即可跳过弹窗，自动选择全部 BT 文件、带宽最高的 HLS 画质和插件默认项。该参数默认为 `false`。只有桌面端、Web 界面或托盘订阅了选择请求时，才会出现待处理请求。无人订阅时，FluxDown 会立即采用默认值。
 

@@ -62,7 +62,7 @@ For a single local download in Desktop, **Use a named subfolder** reuses or crea
 | **Batch TXT Export** | Select tasks or select all in the download list, or use **Export task information (.txt)** from the new-download batch or resolved file list. Available in desktop and Web; resolved plugin lists are available in desktop and Web. |
 | **Torrent Radar** | Desktop and Web passively collect torrents announced on the DHT and let you browse them (off by default). Every 1,000 newly discovered entries (configurable) are copied into re-importable gzip JSON under `dht_radar_archive/` in the app data directory; copies are kept until you delete them |
 | **Remote Devices** | LAN device pairing and direct connections, no account required |
-| **APIs & CLI** | REST/OpenAPI, aria2-compatible JSON-RPC, MCP with 9 tools, and a CLI for scripts or standalone downloads |
+| **APIs & CLI** | REST/OpenAPI, aria2-compatible JSON-RPC, MCP with 13 tools, and a CLI for scripts or standalone downloads |
 
 Download-list exports include selected tasks from the current host.
 
@@ -165,7 +165,7 @@ FluxDown ships a built-in **MCP server** so AI agents (Claude Desktop, Cursor, C
 - **Auth**: Bearer token (`Authorization: Bearer <token>` or `X-FluxDown-Token`), shared with the management API
 - **Enable**: Settings → API Service → toggle *MCP endpoint* (a token is generated automatically); the headless server enables it by default
 
-### Tools (15)
+### Tools (13)
 
 | Tool | Description |
 |---|---|
@@ -179,6 +179,7 @@ FluxDown ships a built-in **MCP server** so AI agents (Claude Desktop, Cursor, C
 | `download_remove` | Remove a task, optionally deleting downloaded files |
 | `download_verify` | Compare a completed file with an expected digest |
 | `queue_list` | List named queues and their configuration |
+| `radar_stats` | Read DHT seed radar statistics (`saved` = resolved-name torrents, `torrents`, packets, nodes, …) |
 
 For headless downloads, set `autoSelect: true` on `download_add` to select all torrent files, the highest-bandwidth HLS stream and plugin defaults without prompts. The default is `false`. Pending choices appear only while a desktop, web or tray client is listening for them. Otherwise FluxDown applies defaults immediately.
 
