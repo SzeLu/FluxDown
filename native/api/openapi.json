@@ -3446,7 +3446,7 @@
           "mcp"
         ],
         "summary": "调用 MCP 接口",
-        "description": "通过 MCP（Model Context Protocol）供 AI 客户端查询和调用下载工具。\n\n**鉴权**：必须提供访问令牌，使用 `Authorization: Bearer <token>`\n或 `X-FluxDown-Token` 请求头，与管理 API 使用相同的鉴权规则。\n\n**响应**：带 `id` 的请求返回 HTTP 200 与 JSON-RPC 响应\n（`Content-Type: application/json`）；不带 `id` 的通知返回 HTTP 202，无响应体。",
+        "description": "通过 MCP（Model Context Protocol）供 AI 客户端查询和调用下载工具。\n\n**鉴权**：必须提供访问令牌，使用 `Authorization: Bearer <token>`\n或 `X-FluxDown-Token` 请求头，与管理 API 使用相同的鉴权规则。\n令牌缺失/无效返回 401，并按 MCP 授权规范附带 `WWW-Authenticate: Bearer` 挑战。\n\n**响应**：带 `id` 的请求返回 HTTP 200 与 JSON-RPC 响应\n（`Content-Type: application/json`）；不带 `id` 的通知返回 HTTP 202，无响应体。",
         "operationId": "mcp",
         "responses": {
           "200": {

@@ -2810,3 +2810,87 @@ async fn openapi_spec_404_when_management_disabled() {
         .await;
     assert_eq!(resp.status, 404);
 }
+
+// ---------------------------------------------------------------------------
+// MCP 端点（/mcp）
+// ---------------------------------------------------------------------------
+
+fn mcp_ping_body() -> String {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string()
+}
+
+/// MCP 授权规范：令牌缺失/无效回 401，并带 Bearer 挑战供客户端识别并提示输入令牌。
+#[tokio::test]
+async fn mcp_unauthorized_returns_401_with_bearer_challenge() {
+    let server = TestServer::start(MockHost::new(), |c| {
+        c.mcp_enabled = true;
+        c.token.set("MCP-TOKEN");
+    })
+    .await;
+    let body = mcp_ping_body();
+
+    for headers in [
+        &[][..],
+        &[("Authorization", "Bearer wrong")][..],
+        &[("X-FluxDown-Token", "wrong")][..],
+    ] {
+        let resp = server
+            .send(&request("POST", routes::MCP, headers, &body))
+            .await;
+        assert_eq!(resp.status, 401);
+        assert_eq!(
+            resp.headers.get("www-authenticate").map(String::as_str),
+            Some("Bearer realm=\"FluxDown\""),
+        );
+        assert_eq!(resp.json()["success"], false);
+    }
+}
+
+/// 服务端未配置令牌时 MCP 端点拒绝全部请求（403），与管理 API 同一策略。
+#[tokio::test]
+async fn mcp_returns_403_when_token_unset() {
+    let server = TestServer::start(MockHost::new(), |c| c.mcp_enabled = true).await;
+    let resp = server
+        .send(&request("POST", routes::MCP, &[], &mcp_ping_body()))
+        .await;
+    assert_eq!(resp.status, 403);
+    assert_eq!(resp.json()["success"], false);
+}
+
+/// 两种受支持令牌头都能调通 MCP；成功响应不得夹带鉴权失败状态码。
+#[tokio::test]
+async fn mcp_accepts_bearer_or_x_fluxdown_token_header() {
+    let server = TestServer::start(MockHost::new(), |c| {
+        c.mcp_enabled = true;
+        c.token.set("MCP-TOKEN");
+    })
+    .await;
+    let body = mcp_ping_body();
+
+    for headers in [
+        &[("Authorization", "Bearer MCP-TOKEN")][..],
+        &[("X-FluxDown-Token", "MCP-TOKEN")][..],
+    ] {
+        let resp = server
+            .send(&request("POST", routes::MCP, headers, &body))
+            .await;
+        assert_eq!(resp.status, 200);
+        assert!(!resp.headers.contains_key("www-authenticate"));
+        assert_eq!(resp.json()["result"], json!({}));
+    }
+}
+
+/// MCP 子开关关闭时端点不可达，即使带了正确令牌。
+#[tokio::test]
+async fn mcp_404_when_disabled() {
+    let server = TestServer::start(MockHost::new(), |c| c.token.set("MCP-TOKEN")).await;
+    let resp = server
+        .send(&request(
+            "POST",
+            routes::MCP,
+            &[("Authorization", "Bearer MCP-TOKEN")],
+            &mcp_ping_body(),
+        ))
+        .await;
+    assert_eq!(resp.status, 404);
+}

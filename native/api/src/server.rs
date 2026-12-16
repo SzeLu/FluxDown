@@ -8,6 +8,7 @@
 //! | 脚本接管 | `POST /download`、`/download/batch`、`/download/status` | `takeover_enabled` | `X-FluxDown-Client` 头 + 可选 token |
 //! | aria2 兼容 | `POST /jsonrpc`、`GET /jsonrpc`（WS 升级） | `jsonrpc_enabled` | 可选 token（头或 `token:xxx`；WS 仅 `token:xxx`） |
 //! | 管理 API | `/api/v1/*` | `management_enabled` | **强制** token（Bearer 或头） |
+//! | MCP | `POST /mcp` | `mcp_enabled` | **强制** token（Bearer 或头；401 带 Bearer 挑战） |
 //!
 //! 服务器只依赖 [`ApiHost`] trait，宿主形态（桌面 App / headless server）无关。
 //! 安全模型详见 [`crate::auth`] 模块文档。
@@ -1705,6 +1706,7 @@ pub(crate) async fn jsonrpc_ws(State(state): State<AppState>, ws: WebSocketUpgra
 ///
 /// **鉴权**：必须提供访问令牌，使用 `Authorization: Bearer <token>`
 /// 或 `X-FluxDown-Token` 请求头，与管理 API 使用相同的鉴权规则。
+/// 令牌缺失/无效返回 401，并按 MCP 授权规范附带 `WWW-Authenticate: Bearer` 挑战。
 ///
 /// **响应**：带 `id` 的请求返回 HTTP 200 与 JSON-RPC 响应
 /// （`Content-Type: application/json`）；不带 `id` 的通知返回 HTTP 202，无响应体。
@@ -1723,7 +1725,16 @@ pub(crate) async fn mcp(
     body: Bytes,
 ) -> Response {
     if let Err((code, msg)) = check_management_auth(&headers, &state.config.token.get()) {
-        return result_response(status_from(code), false, msg);
+        let mut resp = result_response(status_from(code), false, msg);
+        if code == 401 {
+            // MCP 授权规范：访问令牌缺失/无效必须回 401 并带 Bearer 挑战，
+            // 客户端据此提示用户输入或刷新令牌（静态 token 部署用 realm 标明服务）。
+            resp.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Bearer realm=\"FluxDown\""),
+            );
+        }
+        return resp;
     }
     match handle_mcp(state.host.as_ref(), &state.config.app_version, &body).await {
         Some(resp) => ([(header::CACHE_CONTROL, "no-store")], Json(resp)).into_response(),
