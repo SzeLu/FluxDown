@@ -21,7 +21,7 @@ use fluxdown_protocol::{
     ApplicationErrorCode, CancelRequestParams, DaemonEvent, DaemonSnapshot, ErrorReason,
     EventFrame, FrameVerdict, METHOD_NOT_FOUND_CODE, RequestId, RpcErrorData, RpcErrorObject,
     RpcNotification, RpcRequest, RpcResponse, ServiceEvent, ServiceHello, ServiceRole, Snapshot,
-    SnapshotBody, TablePage, TableSync, WsServerMsg, judge_frame,
+    SnapshotBody, TablePage, TableSync, WsServerMsg,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
@@ -664,6 +664,10 @@ impl Drop for SettleOnExit {
     }
 }
 
+/// 测试用记录客户端收到的 `(method, params)` 序列。
+#[cfg(test)]
+pub(crate) type RecordedCalls = Arc<tokio::sync::Mutex<Vec<(String, Option<Value>)>>>;
+
 #[cfg(test)]
 pub(crate) type CapturedCalls = mpsc::Receiver<CallAck>;
 
@@ -704,6 +708,34 @@ impl DaemonClient {
             },
             calls,
         )
+    }
+
+    /// 已连接的客户端：记录每次调用的方法与参数并回 `{}`，供断言 agent 发给 daemon 的命令。
+    pub(crate) fn recording() -> (Self, RecordedCalls) {
+        let (commands, mut receiver) = mpsc::channel::<ClientCommand>(16);
+        let calls = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let sink = calls.clone();
+        tokio::spawn(async move {
+            while let Some(command) = receiver.recv().await {
+                sink.lock().await.push((command.method, command.params));
+                if command
+                    .ack
+                    .send(Ok(Value::Object(serde_json::Map::new())))
+                    .is_err()
+                {
+                    tracing::trace!("recorded daemon caller dropped its response receiver");
+                }
+            }
+        });
+        let client = Self {
+            commands,
+            connected: Arc::new(AtomicBool::new(true)),
+            torrent_import: watch::Sender::new(false),
+            settled: Arc::new(AtomicBool::new(true)),
+            ready: Arc::new(Notify::new()),
+            cancel: CancellationToken::new(),
+        };
+        (client, calls)
     }
 
     /// 已连接的客户端：每次调用都按 `reply` 现算应答，供断言 agent 对 daemon 应答的处理。
@@ -1612,10 +1644,12 @@ const TABLE_PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const TABLE_PAGE_REQUEST_ID: i64 = 5;
 
 /// 快照以前的通知可跳过；快照以后的缺口或 epoch 更换必须重新握手。判定见
-/// [`judge_frame`]：转发者合并过的帧覆盖区间可以越过游标，不再要求恰好 `cursor + 1`。
+/// [`EventFrame::transition`]：转发者合并过的帧覆盖区间可以越过游标，不再要求恰好 `cursor + 1`。
 /// `Ok(None)` = 已被覆盖、丢弃；`Ok(Some)` = 接受并已推进游标。
 fn admit_frame(cursor: &mut (String, u64), frame: EventFrame) -> Result<Option<EventFrame>, ()> {
-    match judge_frame(&cursor.0, cursor.1, &frame) {
+    let (verdict, next) = frame.transition(&cursor.0, cursor.1);
+    cursor.1 = next;
+    match verdict {
         FrameVerdict::Skip => return Ok(None),
         FrameVerdict::Resync => {
             if frame.epoch == cursor.0 {
@@ -1632,7 +1666,6 @@ fn admit_frame(cursor: &mut (String, u64), frame: EventFrame) -> Result<Option<E
         }
         FrameVerdict::Accept => {}
     }
-    cursor.1 = frame.sequence;
     Ok(Some(frame))
 }
 

@@ -1,5 +1,5 @@
 ---
-description: 按改动范围检查 FluxDown 的形式化证明、记忆、镜像、静态检查、精准测试和 CI 路径，报告实际结果
+description: 按改动范围检查 FluxDown 的记忆、镜像、静态检查、精准测试和 CI 路径，报告实际结果
 argument-hint: "[crate / 子项目 / 路径，留空 = 自 origin/main 分叉以来的全部改动]"
 ---
 验证当前 FluxDown 工作区的改动。范围：$ARGUMENTS（留空 = `git merge-base HEAD origin/main` 以来的已提交、暂存、未暂存与未跟踪改动）。
@@ -20,7 +20,8 @@ argument-hint: "[crate / 子项目 / 路径，留空 = 自 origin/main 分叉以
    - `fluxDown/`：`bun test && npm run typecheck && npm run build`
    - `packages/plugin-sdk/`：`bun run gen:check && bun run typecheck && bun run test`
    - `website-v2/`：`bun run test`
-5. 配置有改动：
+5. 项目记忆与配置：
+   - 按 `rule://agent-docs-maintenance` 核对保留、替换与撤销，运行 `task check:memory`。
 6. 提交前的全量静态门禁只跑一次：`cargo clippy --workspace --all-targets -- -D warnings`（改动只在单 crate 且第 2 步已过时可跳过并说明）。
 
 最后报告：每条命令 → 通过 / 失败（附错误摘录）/ 未跑（原因）；UI 改动注明「未做 GUI 验证」及建议的人工检查步骤。不要声称没跑过的检查通过。
