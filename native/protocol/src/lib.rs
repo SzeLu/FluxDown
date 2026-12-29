@@ -19,6 +19,7 @@ pub mod handshake;
 pub mod local_service;
 pub mod method;
 pub mod net_diag;
+pub mod onboarding;
 pub mod plugin_i18n;
 pub mod plugin_view;
 pub mod proxy_rules;
@@ -34,6 +35,7 @@ pub use task_edit::{EditTaskParams, TaskEditCapabilities, TaskEditSnapshot, Task
 pub mod task_notice;
 pub mod update_prompt;
 pub mod user_agent_presets;
+pub mod version;
 pub use net_diag::{
     NetAddressScope, NetDnsServerDto, NetInterfaceDto, NetInterfaceKind, NetInterfacesDto,
     NetMeasureParams, NetMeasureResultDto, NetMeasureSourceDto, NetRouteMeasureDto,
@@ -119,7 +121,8 @@ pub use daemon::{
     PluginDesktopEntryDto, PluginDto, PluginInstallPrivateParams, PluginPageScriptDeclDto,
     PluginPageScriptDto, PluginPageScriptSourceDto, PluginPageScriptSourceParams,
     PluginPageScriptsDto, PluginRevokePrivateParams, PluginSetSiteDefaultParams,
-    PluginSiteDefaultDto, PluginSniffRulesDto, PluginViewDeclDto, PreviewItemDto,
+    PluginSiteDefaultDto, PluginSniffRulesDto, PluginUiEntryDto, PluginUiFileDto,
+    PluginUiPackageDto, PluginUiPackageParams, PluginViewDeclDto, PreviewItemDto,
     PreviewVariantDto, PrivateRevocationDto, ProxyRouteMatchDto, ProxyRouteRequest,
     ProxyRouteResponse, ProxyRuleIssueDto, ProxyTestRequest, ProxyTestResponse, QueueDto,
     QueueOrderEntryDto, QueuePositionDto, QueueScheduleRequest, RenameTaskRequest,
@@ -159,7 +162,7 @@ pub use event::{
 };
 pub use plugin_view::{
     NAV_BUILTIN_TARGETS, PluginCommandParams, PluginInvokeParams, PluginPageInvokeParams,
-    PluginPageInvokeResultDto, PluginViewEventParams, PluginViewFrameDto,
+    PluginPageInvokeResultDto, PluginViewEventParams, PluginViewFrameDto, PluginViewImageParams,
     PluginViewKeepaliveParams, PluginViewLocaleParams, PluginViewOpenParams, PluginViewOpenedDto,
     PluginViewSessionParams, PluginViewSnapshotDto, VIEW_CLOSE_REASON_REQUESTED, VIEW_ERROR_PROP,
     VIEW_ROOT_ID, VIEW_SCHEMA_JSON, VIEW_TONES_JSON, ViewEffect, ViewError, ViewEventDto,

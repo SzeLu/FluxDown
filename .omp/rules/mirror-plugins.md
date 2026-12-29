@@ -6,9 +6,12 @@ globs:
   - '**/native/engine/src/plugin/**'
   - '**/packages/plugin-sdk/**'
   - '**/native/protocol/src/plugin_view/**'
+  - '**/native/protocol/src/version.rs'
+  - '**/native/engine-protocol/src/**'
   - '**/native/protocol/tests/fixtures/plugin_view_apply.json'
   - '**/web/src/lib/rpc/protocol/{pluginView,plugin}.ts'
   - '**/crates/plugin_ui/src/**'
+  - '**/packages/plugin-ui/**'
   - '**/web/src/pages/plugins/**'
   - '**/crates/extensions/src/market.rs'
   - '**/crates/extensions/tests/fixtures/**'
@@ -29,6 +32,10 @@ interruptMode: never
 ## 插件 manifest 规则（`native/engine/src/plugin/manifest.rs`：`main` / `contributes` / 权限 / `risk()` / `network_hosts()` / sniffRules 内容）与安装限制（`install.rs` / `market.rs`）
 
 → 先改跨实现夹具 `native/engine/src/plugin/fixtures/manifest_cases.json`；SDK `packages/plugin-sdk/src/manifest.ts` 逐条对齐（`manifest.test.ts` 共用夹具；包内容检查只加在 `validatePackage`、审核摘要只加在 `reviewOf`），发布 SDK（`plugin-sdk-v*` tag）后插件索引仓 `sync-validator` 工作流自动同步 `vendor/fluxdown-plugin-manifest.mjs`（索引仓禁止手改，CI 校验与 npm 发布物逐字节一致）；官网 `website-v2/src/content/docs/{en,zh}/plugins/{manifest,permissions}.md`
+
+## 插件版本门槛与市场选版（`native/protocol/src/version.rs`：三段比较、`UNRELEASED_APP_VERSION` 放行、取装得上的最新版）
+
+→ 引擎同值实现 `native/engine/src/plugin/semver.rs`（引擎不依赖 protocol，由 `native/engine-protocol` 的对照测试锁住）↔ Web `web/src/pages/settings/sections/extensions/logic.ts::supportsMinAppVersion`；GPUI `crates/extensions/src/market.rs` 直接用 protocol 实现；官网 `plugins/manifest.md` 的 `minAppVersion` 一节
 
 ## 插件视图协议（`native/protocol/src/plugin_view/`：`normalize_view` / `diff_view` / `apply_view_ops`；节点表 `plugin_view_schema.json`、色调 `plugin_view_tones.json`）
 
@@ -53,3 +60,11 @@ interruptMode: never
 ## 扩展规则校验 / 求值（`fluxDown/rules/{schema,validate,engine,glob,url}.ts` 与 `builtin.json`；社区规则产出地址 / mirror 站点范围约束）与云端审核检查器（`scripts/sniff-rules/cloud-checker.ts`）
 
 → FluxCloud 内嵌检查器 `server/crates/server/assets/sniff-rules/checker.js`：改动扩展规则源（含 `builtin.json` 与 `official.json` 快照，`seed` 之后同样要重跑）或检查器入口后 `bun scripts/sniff-rules/sync-cloud.ts checker --cloud <FluxCloud 仓库>` 重新生成并随 FluxCloud 发布（`--check` 校验漂移；FluxCloud 无 CI，交付前手动跑），否则云端自动审核与扩展判定不一致。检查器 op（`info` / `review` / `pack`）与检查码 ↔ FluxCloud `sniff_checker.rs`（QuickJS 宿主，注入 `URL`；无 DOM，选择器只做括号 / 引号配平检查，浏览器端 `validatePack` 仍可能剔除单条）/ `sniff_rules/` ↔ 扩展分享对话框按同一组 code 本地化。站点专属规则只进 FluxCloud 后台「嗅探规则 → 官方规则」；官方包发布后 `sync-cloud.ts seed` 刷新扩展快照 `fluxDown/rules/official.json`（勿手改）。社区 id `community.<作者命名空间>.<本地名>` 由 FluxCloud 分配。
+
+## 插件脚本抛出的原因（`native/daemon/src/plugin_host_rpc.rs::host_error`：错误码 `invalidArgument` + `pluginDetail.scriptError`；超时、内存超限是 `internal`，不算脚本抛出）
+
+-> 只有前者把原文显示给用户：Web `web/src/lib/rpc/error.ts` 的 `RpcError.scriptMessage`、GPUI `crates/extensions/src/lib.rs::error_text` 与 `crates/app/src/plugin_contributions.rs::command_failed`
+
+## GPUI Shell 兼容层（升级 gpui-shell 时）
+
+→ 重跑 `cargo run -p fluxdown_ui_plugin_ui --example gen_gpui_styles` 与 `packages/plugin-ui/scripts/gen-surface.ts`、`gen-icons.ts`，`nsh test tests/gpui/surface.test.tsx` 列出的新接口在 `src/gpui/components/` 实现，做不到的登记进该组 `support.ts`

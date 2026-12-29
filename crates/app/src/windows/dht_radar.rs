@@ -745,6 +745,7 @@ impl DhtRadarView {
                         fluxdown_ui_settings::SettingsTarget {
                             page: "dht_radar",
                             tab: "",
+                            group: None,
                             row: None,
                         },
                     );

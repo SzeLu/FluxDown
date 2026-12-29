@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::SectionContext;
 use crate::store::{self, SettingsStore};
-use crate::ui::{Control, SettingsPage, SettingsSection};
+use crate::ui::{Control, NavGroup, SettingsPage, SettingsRow, SettingsSection};
 
 /// 从缓存的 DTO 读一个布尔字段（缺失 / 类型不符 = false）。
 fn bool_field(store: &SettingsStore, key: &str) -> bool {
@@ -102,90 +102,108 @@ pub(crate) fn page(ctx: &SectionContext, cx: &mut App) -> SettingsPage {
         let port = ctx.store();
         SettingsSection::new()
             .title(ctx.t("dhtRadarSettingsGroupCollection"))
-            .row(ctx.item(
-                "dhtRadarEnable",
-                Some("dhtRadarEnableDesc"),
-                Control::switch(
-                    {
-                        let store = enabled.clone();
-                        move |cx| bool_field(store.read(cx), "enabled")
-                    },
-                    move |value, cx| set_bool(&enabled, "enabled", value, cx),
-                ),
-            ))
-            .row(ctx.item(
-                "dhtRadarPort",
-                Some("dhtRadarPortDesc"),
-                Control::number(
-                    0.0,
-                    65535.0,
-                    1.0,
-                    {
-                        let store = port.clone();
-                        move |cx| number_field(store.read(cx), "port", 0.0)
-                    },
-                    move |value, cx| set_number(&port, "port", value, cx),
-                ),
-            ))
-            .row(ctx.item(
-                "dhtRadarNodes",
-                Some("dhtRadarNodesDesc"),
-                Control::number(
-                    1.0,
-                    u32::MAX as f64,
-                    1.0,
-                    {
-                        let store = nodes.clone();
-                        move |cx| number_field(store.read(cx), "nodes", 1.0)
-                    },
-                    move |value, cx| set_number(&nodes, "nodes", value, cx),
-                ),
-            ))
-            .row(ctx.item(
-                "dhtRadarCapacity",
-                Some("dhtRadarCapacityDesc"),
-                Control::number(
-                    16.0,
-                    u32::MAX as f64,
-                    1.0,
-                    {
-                        let store = capacity.clone();
-                        move |cx| number_field(store.read(cx), "capacity", 16.0)
-                    },
-                    move |value, cx| set_number(&capacity, "capacity", value, cx),
-                ),
-            ))
-            .row(ctx.item(
-                "dhtRadarArchiveLimitLabel",
-                Some("dhtRadarArchiveLimitDesc"),
-                Control::number(
-                    0.0,
-                    u32::MAX as f64,
-                    1.0,
-                    {
-                        let store = archive.clone();
-                        move |cx| number_field(store.read(cx), "archiveThreshold", 0.0)
-                    },
-                    move |value, cx| set_number(&archive, "archiveThreshold", value, cx),
-                ),
-            ))
-            .row(ctx.item(
-                "dhtRadarWithMetadata",
-                Some("dhtRadarMetadataDesc"),
-                Control::switch(
-                    {
-                        let store = metadata.clone();
-                        move |cx| bool_field(store.read(cx), "metadata")
-                    },
-                    move |value, cx| set_bool(&metadata, "metadata", value, cx),
-                ),
-            ))
+            .row(
+                SettingsRow::new(
+                    ctx.t("dhtRadarEnable"),
+                    Control::switch(
+                        {
+                            let store = enabled.clone();
+                            move |cx| bool_field(store.read(cx), "enabled")
+                        },
+                        move |value, cx| set_bool(&enabled, "enabled", value, cx),
+                    ),
+                )
+                .description(ctx.t("dhtRadarEnableDesc"))
+                .keywords([ctx.t("dhtRadarEnable")]),
+            )
+            .row(
+                SettingsRow::new(
+                    ctx.t("dhtRadarPort"),
+                    Control::number(
+                        0.0,
+                        65535.0,
+                        1.0,
+                        {
+                            let store = port.clone();
+                            move |cx| number_field(store.read(cx), "port", 0.0)
+                        },
+                        move |value, cx| set_number(&port, "port", value, cx),
+                    ),
+                )
+                .description(ctx.t("dhtRadarPortDesc"))
+                .keywords([ctx.t("dhtRadarPort")]),
+            )
+            .row(
+                SettingsRow::new(
+                    ctx.t("dhtRadarNodes"),
+                    Control::number(
+                        1.0,
+                        u32::MAX as f64,
+                        1.0,
+                        {
+                            let store = nodes.clone();
+                            move |cx| number_field(store.read(cx), "nodes", 1.0)
+                        },
+                        move |value, cx| set_number(&nodes, "nodes", value, cx),
+                    ),
+                )
+                .description(ctx.t("dhtRadarNodesDesc"))
+                .keywords([ctx.t("dhtRadarNodes")]),
+            )
+            .row(
+                SettingsRow::new(
+                    ctx.t("dhtRadarCapacity"),
+                    Control::number(
+                        16.0,
+                        u32::MAX as f64,
+                        1.0,
+                        {
+                            let store = capacity.clone();
+                            move |cx| number_field(store.read(cx), "capacity", 16.0)
+                        },
+                        move |value, cx| set_number(&capacity, "capacity", value, cx),
+                    ),
+                )
+                .description(ctx.t("dhtRadarCapacityDesc"))
+                .keywords([ctx.t("dhtRadarCapacity")]),
+            )
+            .row(
+                SettingsRow::new(
+                    ctx.t("dhtRadarArchiveLimitLabel"),
+                    Control::number(
+                        0.0,
+                        u32::MAX as f64,
+                        1.0,
+                        {
+                            let store = archive.clone();
+                            move |cx| number_field(store.read(cx), "archiveThreshold", 0.0)
+                        },
+                        move |value, cx| set_number(&archive, "archiveThreshold", value, cx),
+                    ),
+                )
+                .description(ctx.t("dhtRadarArchiveLimitDesc"))
+                .keywords([ctx.t("dhtRadarArchiveLimitLabel")]),
+            )
+            .row(
+                SettingsRow::new(
+                    ctx.t("dhtRadarWithMetadata"),
+                    Control::switch(
+                        {
+                            let store = metadata.clone();
+                            move |cx| bool_field(store.read(cx), "metadata")
+                        },
+                        move |value, cx| set_bool(&metadata, "metadata", value, cx),
+                    ),
+                )
+                .description(ctx.t("dhtRadarMetadataDesc"))
+                .keywords([ctx.t("dhtRadarWithMetadata")]),
+            )
     };
 
     SettingsPage::new(
         "dht_radar",
-        ctx.t("settingsCatDhtRadar"),
-        ctx.t("settingsCatDhtRadarDesc"),
+        NavGroup::Network,
+        ctx.t("dhtRadarTitle"),
         FluxIcon::Network,
     )
     .sections([collection])

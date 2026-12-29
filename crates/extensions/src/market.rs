@@ -1,13 +1,16 @@
 //! 插件市场目录的纯逻辑：按插件归并版本条目、判定安装 / 更新动作、权限增量与撤回标记。
 //!
 //! 版本选择与引擎 `MarketClient::latest_entry` 同一规则（`yanked == "none"` 中 sequence
-//! 最大者），保证列表展示的版本就是 `daemon.plugin.marketInstall` 实际装上的版本。
+//! 最大者），保证列表展示的版本就是 `daemon.plugin.marketInstall` 实际装上的版本。条目来源
+//! （daemon `marketList` / agent 私有目录）已剔除宿主装不上而另有可装版本的条目；剩下装不上的
+//! 按 `minAppVersion` 提示升级。
 
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
 };
 
+use fluxdown_protocol::version::{parse_semver, supports_min_app_version};
 use fluxdown_protocol::{MarketEntryDto, PluginDto};
 
 /// 引擎只安装 `yanked == "none"` 的条目（`MarketClient::install_latest` 不放行任何撤回版本）。
@@ -63,6 +66,10 @@ pub fn filter_market<'a>(entries: &'a [MarketEntryDto], query: &str) -> Vec<&'a 
             hit(&entry.name)
                 || hit(&entry.plugin_id)
                 || hit(&entry.description)
+                || entry.localizations.values().any(|text| {
+                    text.name.as_deref().is_some_and(hit)
+                        || text.description.as_deref().is_some_and(hit)
+                })
                 || hit(&entry.author)
                 || entry.tags.iter().any(|tag| hit(tag))
         })
@@ -70,7 +77,7 @@ pub fn filter_market<'a>(entries: &'a [MarketEntryDto], query: &str) -> Vec<&'a 
 }
 
 /// 分页切片：`items` 的前 `limit` 条可见，`remaining` = 其后还没展开的条数（0 = 不再显示「显示更多」）。
-/// `limit` 超过总数时全部可见、`remaining` 为 0。
+/// 公开市场与专属插件区共用；`limit` 超过总数时全部可见、`remaining` 为 0。
 pub fn page_of<T>(items: &[T], limit: usize) -> (&[T], usize) {
     let shown = limit.min(items.len());
     (&items[..shown], items.len() - shown)
@@ -120,22 +127,6 @@ pub fn arrange_market(mut entries: Vec<&MarketEntryDto>, sort: MarketSort) -> Ve
     entries
 }
 
-/// 解析 `MAJOR.MINOR.PATCH`（可带前导 `v`，忽略预发布 / 构建后缀），与引擎
-/// `plugin::semver::parse_semver` 同语义；UI crate 不依赖引擎，故本地保留一份。
-fn parse_semver(version: &str) -> Option<(u64, u64, u64)> {
-    let version = version.trim();
-    let version = version.strip_prefix('v').unwrap_or(version);
-    let core = version.split(['-', '+']).next().unwrap_or(version);
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((major, minor, patch))
-}
-
 /// `candidate` 严格新于 `current` 时为真；任一侧无法解析视为不可比较（不提示更新）。
 pub fn version_newer(candidate: &str, current: &str) -> bool {
     match (parse_semver(candidate), parse_semver(current)) {
@@ -152,16 +143,26 @@ pub enum MarketAction {
     Installed,
     /// 市场只剩撤回版本：引擎会拒绝安装。
     Unavailable,
+    /// 没有宿主装得上的版本（`minAppVersion`）：提示升级，不给安装按钮。
+    NeedsAppUpdate,
 }
 
-/// 开发模式插件的源码由本地目录管理，不从市场覆盖。
-pub fn market_action(entry: &MarketEntryDto, installed: Option<&PluginDto>) -> MarketAction {
+/// 开发模式插件的源码由本地目录管理，不从市场覆盖。`host_version` = 插件宿主版本
+/// （见 [`supports_min_app_version`]）；已装插件遇到装不上的版本按「已安装」处理。
+pub fn market_action(
+    entry: &MarketEntryDto,
+    installed: Option<&PluginDto>,
+    host_version: &str,
+) -> MarketAction {
+    let supported = supports_min_app_version(host_version, &entry.min_app_version);
     match installed {
-        None if installable(entry) => MarketAction::Install,
-        None => MarketAction::Unavailable,
+        None if !installable(entry) => MarketAction::Unavailable,
+        None if !supported => MarketAction::NeedsAppUpdate,
+        None => MarketAction::Install,
         Some(plugin)
             if !plugin.dev_mode
                 && installable(entry)
+                && supported
                 && version_newer(&entry.version, &plugin.version) =>
         {
             MarketAction::Update
@@ -174,8 +175,9 @@ pub fn market_action(entry: &MarketEntryDto, installed: Option<&PluginDto>) -> M
 pub fn available_update<'a>(
     plugin: &PluginDto,
     entry: Option<&'a MarketEntryDto>,
+    host_version: &str,
 ) -> Option<&'a MarketEntryDto> {
-    entry.filter(|entry| market_action(entry, Some(plugin)) == MarketAction::Update)
+    entry.filter(|entry| market_action(entry, Some(plugin), host_version) == MarketAction::Update)
 }
 
 /// 需要用户确认的权限：新装取条目全部权限，更新只取已安装版本没有的新增权限。
@@ -340,6 +342,8 @@ mod tests {
         permissions_to_confirm, version_newer,
     };
 
+    const HOST: &str = "1.0.0";
+
     #[test]
     fn market_reloads_when_never_requested_retrying_or_expired() {
         use std::time::{Duration, Instant};
@@ -462,6 +466,7 @@ mod tests {
             min_app_version: String::new(),
             name: String::new(),
             description: String::new(),
+            localizations: Default::default(),
             author: String::new(),
             homepage: String::new(),
             mirrors: Vec::new(),
@@ -548,22 +553,22 @@ mod tests {
     #[test]
     fn action_offers_update_only_for_newer_non_dev_installs() {
         let latest = entry("a@x", "1.2.0", 3, "none");
-        assert_eq!(market_action(&latest, None), MarketAction::Install);
+        assert_eq!(market_action(&latest, None, HOST), MarketAction::Install);
         assert_eq!(
-            market_action(&latest, Some(&plugin("a@x", "1.0.0", false, &[]))),
+            market_action(&latest, Some(&plugin("a@x", "1.0.0", false, &[])), HOST),
             MarketAction::Update
         );
         assert_eq!(
-            market_action(&latest, Some(&plugin("a@x", "1.2.0", false, &[]))),
+            market_action(&latest, Some(&plugin("a@x", "1.2.0", false, &[])), HOST),
             MarketAction::Installed
         );
         // 本地比市场新（如作者本地调试版）不降级。
         assert_eq!(
-            market_action(&latest, Some(&plugin("a@x", "2.0.0", false, &[]))),
+            market_action(&latest, Some(&plugin("a@x", "2.0.0", false, &[])), HOST),
             MarketAction::Installed
         );
         assert_eq!(
-            market_action(&latest, Some(&plugin("a@x", "1.0.0", true, &[]))),
+            market_action(&latest, Some(&plugin("a@x", "1.0.0", true, &[])), HOST),
             MarketAction::Installed
         );
     }
@@ -624,15 +629,35 @@ mod tests {
     }
 
     #[test]
-    fn installed_update_comes_from_the_catalog() {
-        let latest = entry("a@acme", "9.0.0", 9, "none");
-        let installed = plugin("a@acme", "1.0.0", false, &[]);
-        let picked = available_update(&installed, Some(&latest));
-        assert_eq!(picked.map(|e| e.version.as_str()), Some("9.0.0"));
-        // 目录没有该插件 / 已是最新 / dev 插件：无更新。
-        assert!(available_update(&installed, None).is_none());
-        assert!(available_update(&plugin("a@acme", "9.0.0", false, &[]), Some(&latest)).is_none());
-        assert!(available_update(&plugin("a@acme", "1.0.0", true, &[]), Some(&latest)).is_none());
+    fn versions_needing_a_newer_app_are_never_offered() {
+        let mut latest = entry("a@x", "2.0.0", 2, "none");
+        latest.min_app_version = "0.7.0".to_owned();
+        let installed = plugin("a@x", "1.0.0", false, &[]);
+        // 目录里只剩装不上的版本：新装提示升级，已装旧版不提示更新。
+        assert_eq!(
+            market_action(&latest, None, "0.6.15"),
+            MarketAction::NeedsAppUpdate
+        );
+        assert_eq!(
+            market_action(&latest, Some(&installed), "0.6.15"),
+            MarketAction::Installed
+        );
+        assert!(available_update(&installed, Some(&latest), "0.6.15").is_none());
+        // 预览版按同号正式版计。
+        assert_eq!(
+            market_action(&latest, None, "0.7.0-rc.1"),
+            MarketAction::Install
+        );
+        assert_eq!(
+            market_action(&latest, Some(&installed), "0.7.0-rc.1"),
+            MarketAction::Update
+        );
+        // 撤回优先于版本门槛。
+        latest.yanked = "deprecated".to_owned();
+        assert_eq!(
+            market_action(&latest, None, "0.6.15"),
+            MarketAction::Unavailable
+        );
     }
 
     #[test]

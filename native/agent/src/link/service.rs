@@ -1448,7 +1448,7 @@ impl LinkService {
                 return Err(LinkOpError::SaveDirUnavailable);
             }
         }
-        Ok(manager
+        let sent = manager
             .dispatch_with_delivery(
                 fingerprint,
                 url,
@@ -1457,7 +1457,18 @@ impl LinkService {
                 name_is_hint,
                 may_have_sent,
             )
-            .await?)
+            .await;
+        // 对端已不在原来的地址上：立刻标为离线，不等下一轮探测。
+        if matches!(
+            sent,
+            Err(LinkError::Unreachable | LinkError::IdentityMismatch(_))
+        ) {
+            let was_online = lock(&self.online).insert(fingerprint.to_owned(), false);
+            if was_online == Some(true) {
+                self.publish_devices().await;
+            }
+        }
+        Ok(sent?)
     }
 
     /// `agent.link.*` RPC 分发：解析参数、调用对应操作、按稳定 `reason` 映射错误。

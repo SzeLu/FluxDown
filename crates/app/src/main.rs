@@ -25,6 +25,8 @@ mod lifecycle;
 mod linux_ime;
 mod logging;
 mod menus;
+mod onboarding;
+
 mod plugin_contributions;
 mod plugin_notices;
 #[cfg(windows)]

@@ -3,10 +3,6 @@ name = "fluxdown_engine"
 version = "0.1.0"
 edition = "2024"
 
-[package.metadata.cargo-machete]
-# 包名 `md-5` 的 lib 名是 `md5`（`file_hash.rs`），machete 按包名匹配会误报。
-ignored = ["md-5"]
-
 [lints]
 workspace = true
 
@@ -35,7 +31,6 @@ md-5 = "0.10"
 librqbit-upnp = { version = "9", default-features = false, optional = true }
 md4 = { version = "0.10", optional = true }
 rand = "0.9"
-# DASH / Smooth Streaming 清单嗅探（remux 产物识别）按命名空间解析 XML。
 quick-xml = { version = "0.41", features = ["encoding"] }
 regex = "1"
 # 全平台 rustls（Windows 同样不用 native-tls / schannel：其 ClientHello 缺 status_request 与 ALPN，
@@ -46,7 +41,8 @@ regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls-native-roots", "rustls-tls-webpki-roots", "fluxdown-legacy-tls", "cookies", "json", "socks", "charset", "http2", "system-proxy", "macos-system-configuration"] }
 # 与 gpui-shell 同一 Longbridge `quickjs-jit` 分叉（rquickjs API；以 `rquickjs` 名引用）。禁止叠加
 # `rust-alloc` / `allocator`（`set_memory_limit` 会静默失效）；`parallel` 必带（Async* 的 Send/Sync）。
-rquickjs = { package = "quickjs-jit", version = "0.14.1", features = ["full-async", "parallel"], optional = true }
+# 不用 `full-async`：它带的 `dyn-load`（加载原生模块）引擎用不到，且依赖的 dlopen2 在 Android 上编译不过。
+rquickjs = { package = "quickjs-jit", version = "0.15.3", features = ["futures", "parallel"], optional = true }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
@@ -80,18 +76,24 @@ windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32
 winreg = "0.55"
 
 [target."cfg(not(windows))".dependencies]
-# 固定 0.2.189（全工作区经此统一）：放开前先跑全平台 workaround 回归验证。
-libc = "=0.2.189"
+# 固定 0.2.192（全工作区经此统一）：`nsh-js` 要求 getrandom ≥ 0.4.4，后者要求 libc ≥ 0.2.190
+# （cargo 解析计入全部目标平台），不能退回原先的 0.2.189。
+libc = "=0.2.192"
 librqbit = { version = "9", default-features = false, features = ["rust-tls"], optional = true }
 
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 if-addrs = "0.15"
 
+# quickjs-jit 没有 Android / iOS 的预生成绑定，编译时由 bindgen 生成（用 NDK / Xcode 自带的 libclang）。
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+rquickjs = { package = "quickjs-jit", version = "0.15.3", features = ["bindgen"], optional = true }
+
 [dev-dependencies]
 http = "1.4.0"
+tokio = { version = "1.45.0", features = ["test-util"] }
 
 [features]
-# 默认关闭；desktop/server 构建显式开启，mobile（Android/iOS）保持关闭以免背 JS 引擎债。
+# 默认关闭；desktop / server 与移动端完整版构建显式开启，iOS 商店版与 CLI 关闭。
 plugins = ["dep:rquickjs", "dep:zip", "dep:ed25519-dalek", "dep:file-format"]
 # 组件托管安装（ffmpeg 下载/解压）；desktop/server 开启，mobile/CLI 关闭。
 components = ["dep:zip"]
@@ -102,6 +104,9 @@ components = ["dep:zip"]
 default = ["bt", "ed2k"]
 # BitTorrent：librqbit 会话、做种、tracker 订阅、种子元数据探测。
 bt = ["dep:librqbit", "dep:tempfile"]
+# 离线下载节点的有界窗口 BT 取数（`bt_window`）：独立会话关闭上传（fork 的 `disable-upload`，
+# 只多出一个默认 false 的会话选项，桌面会话不受影响）。只有 offline_worker 开启。
+bt-window = ["bt", "librqbit/disable-upload"]
 # eD2K / Kad：协议栈、服务器订阅、端口映射（UPnP / NAT-PMP / PCP，与 BT 共用 rqbit fork 的 PortMapper）。
 ed2k = ["dep:librqbit-upnp", "dep:md4"]
 

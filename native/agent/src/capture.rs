@@ -1718,6 +1718,13 @@ impl BlobKind {
             Self::Plugin => "/blobs/plugins",
         }
     }
+
+    pub(crate) const fn max_bytes(self) -> usize {
+        match self {
+            Self::Torrent => 4 * 1024 * 1024,
+            Self::Plugin => 10 * 1024 * 1024,
+        }
+    }
 }
 
 impl DaemonBlobClient {

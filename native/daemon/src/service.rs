@@ -23,7 +23,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::actor::{
-    ActorCallError, ActorError, ActorOperation, ActorResult, DaemonActorHandle, SeedLocalOptions,
+    ActorCallError, ActorError, ActorOperation, ActorResult, DaemonActorHandle, NewTask,
+    RestartFallback, SeedLocalOptions,
 };
 use crate::blob_store::{BlobKind, BlobStore};
 use crate::config::demo_allows;
@@ -33,6 +34,38 @@ use crate::selection::DaemonSelection;
 /// `daemon.task.seedLocal` 读取现成 `.torrent` 的大小上限。
 #[cfg(feature = "bt")]
 const SEED_LOCAL_TORRENT_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// 写出 `.torrent`。内容必须是种子；已有文件只有是空的或本身是种子才覆盖：路径由客户端给出，
+/// 不能借此改写主机上的其他文件。
+#[cfg(feature = "bt")]
+async fn write_torrent_output(path: &std::path::Path, bytes: &[u8]) -> Result<(), RpcErrorObject> {
+    let is_torrent =
+        |bytes: &[u8]| fluxdown_engine::bt_local_seed::torrent_share(bytes, &[]).is_ok();
+    let failed = |error: std::io::Error| invalid_argument("torrentOutput", &error.to_string());
+    if !is_torrent(bytes) {
+        return Err(invalid_argument(
+            "torrentPath",
+            "torrentPath is not a valid .torrent file",
+        ));
+    }
+    match tokio::fs::metadata(path).await {
+        Ok(existing) => {
+            let replaceable = existing.is_file()
+                && (existing.len() == 0
+                    || (existing.len() <= SEED_LOCAL_TORRENT_MAX_BYTES
+                        && is_torrent(&tokio::fs::read(path).await.map_err(failed)?)));
+            if !replaceable {
+                return Err(invalid_argument(
+                    "torrentOutput",
+                    "torrentOutput already exists and is not a .torrent file",
+                ));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(failed(error)),
+    }
+    tokio::fs::write(path, bytes).await.map_err(failed)
+}
 
 /// `daemon.task.seedLocal` 的生成种子参数 → 引擎选项；不合法的字段在哈希之前就报出来。
 #[cfg(feature = "bt")]
@@ -83,6 +116,7 @@ pub struct DaemonService {
     plugin_manager: Option<Arc<fluxdown_engine::plugin::PluginManager>>,
     /// 宿主自身外网请求的统一出口（组件下载、agent 自更新等的代理与插件改写）。
     egress: fluxdown_engine::egress::Egress,
+    dht_radar: Option<Arc<fluxdown_engine::dht_radar::Radar>>,
     blobs: Arc<BlobStore>,
     #[cfg(feature = "components")]
     ffmpeg_installing: AtomicBool,
@@ -93,8 +127,6 @@ pub struct DaemonService {
     /// BT 防吸血宿主（`daemon.bt.guard.*`）；未接线时这些方法答 `unavailable`。
     #[cfg(feature = "bt")]
     bt_guard: Option<Arc<fluxdown_engine::bt_guard::BtGuardHost>>,
-    /// DHT 种子雷达（`daemon.dht.radar.*`）；未接线时这些方法答 `unavailable`。
-    dht_radar: Option<Arc<fluxdown_engine::dht_radar::Radar>>,
     /// 各连接施加的纯内存临时限速租约（连接断开时自动清除）。
     throttle_overrides: Mutex<HashMap<String, ThrottleOverrideParams>>,
 }
@@ -120,13 +152,14 @@ impl DaemonService {
         let egress = fluxdown_engine::egress::Egress::new(db.clone());
         #[cfg(feature = "plugins")]
         let egress = match &plugin_manager {
-            Some(manager) => egress.with_plugins(Arc::clone(manager)),
+            Some(manager) => egress.with_rewriter(manager.clone()),
             None => egress,
         };
         Self {
             hello,
             events,
             selections,
+            dht_radar: None,
             blobs,
             db,
             data_dir,
@@ -141,9 +174,14 @@ impl DaemonService {
             demo_url: None,
             #[cfg(feature = "bt")]
             bt_guard: None,
-            dht_radar: None,
             throttle_overrides: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[must_use]
+    pub fn with_dht_radar(mut self, dht_radar: Arc<fluxdown_engine::dht_radar::Radar>) -> Self {
+        self.dht_radar = Some(dht_radar);
+        self
     }
 
     /// 启用演示模式：任务 / 任务组创建只放行 `demo_url`（见 [`demo_allows`]）。
@@ -201,13 +239,6 @@ impl DaemonService {
     #[must_use]
     pub fn with_bt_guard(mut self, bt_guard: Arc<fluxdown_engine::bt_guard::BtGuardHost>) -> Self {
         self.bt_guard = Some(bt_guard);
-        self
-    }
-
-    /// 接入 DHT 种子雷达（`daemon.dht.radar.*` 的数据面）。
-    #[must_use]
-    pub fn with_dht_radar(mut self, dht_radar: Arc<fluxdown_engine::dht_radar::Radar>) -> Self {
-        self.dht_radar = Some(dht_radar);
         self
     }
 
@@ -332,7 +363,7 @@ impl DaemonService {
                 let query = parse_params::<TaskActivityQuery>(params)?;
                 let page = self
                     .db
-                    .query_task_activity(&fluxdown_engine::task_activity::TaskActivityQuery {
+                    .query_task_activity(&fluxdown_engine::model::TaskActivityQuery {
                         task_id: query.task_id,
                         before_id: query.before_id,
                         after_id: query.after_id,
@@ -340,7 +371,7 @@ impl DaemonService {
                     })
                     .await
                     .map_err(|error| match error {
-                        fluxdown_engine::db::DbError::InvalidActivityQuery(message) => {
+                        fluxdown_engine::error::DbError::InvalidActivityQuery(message) => {
                             invalid_argument("params", message)
                         }
                         other => internal_error(other.to_string()),
@@ -723,18 +754,25 @@ impl DaemonService {
             }
             method::DAEMON_TASK_RESTART_FILE => {
                 let params = parse_params::<RestartFileParams>(params)?;
+                let fallback = match params.recreate {
+                    Some(recreate) => {
+                        RestartFallback::Replace(Box::new(self.new_task(*recreate).await?))
+                    }
+                    None if params.recreate_if_present => RestartFallback::DeleteOnly,
+                    None => RestartFallback::Refuse,
+                };
                 let operation = ActorOperation::RestartMissingFile {
                     task_id: params.id,
-                    recreate_if_present: params.recreate_if_present,
+                    fallback,
                 };
-                if params.recreate_if_present {
-                    match self.actor.execute(operation).await {
-                        Ok(ActorResult::Boolean(recreate)) => Ok(json!(recreate)),
-                        Ok(_) => Err(internal_error("unexpected actor result".to_owned())),
-                        Err(error) => Err(actor_error(error)),
+                match self.actor.execute(operation).await {
+                    Ok(ActorResult::Unit) => Ok(json!({ "ok": true })),
+                    Ok(ActorResult::Boolean(recreate)) => Ok(json!(recreate)),
+                    Ok(ActorResult::Created(task_id) | ActorResult::ExistingTask(task_id)) => {
+                        Ok(json!({ "taskId": task_id }))
                     }
-                } else {
-                    self.execute_unit(operation).await
+                    Ok(_) => Err(internal_error("unexpected actor result".to_owned())),
+                    Err(error) => Err(actor_error(error)),
                 }
             }
             method::DAEMON_TASK_PAUSE_ALL => self.execute_unit(ActorOperation::PauseAll).await,
@@ -1150,20 +1188,20 @@ impl DaemonService {
                     .map_err(|error| internal_error(format!("{error:#}")))?;
                 if let Some(rules) = params.rules {
                     map.insert(
-                        fluxdown_engine::proxy_rules::PROXY_RULES_KEY.to_owned(),
+                        fluxdown_engine::proxy_config::rules::PROXY_RULES_KEY.to_owned(),
                         rules,
                     );
                 }
                 let url = params.url;
                 let response = tokio::task::spawn_blocking(move || {
                     let raw = map
-                        .get(fluxdown_engine::proxy_rules::PROXY_RULES_KEY)
+                        .get(fluxdown_engine::proxy_config::rules::PROXY_RULES_KEY)
                         .map(String::as_str)
                         .unwrap_or_default();
-                    let issues = fluxdown_engine::proxy_rules::validate(raw);
+                    let issues = fluxdown_engine::proxy_config::rules::validate(raw);
                     let url = url.trim();
                     let explanation = (!url.is_empty()).then(|| {
-                        fluxdown_engine::proxy_rules::explain(
+                        fluxdown_engine::proxy_config::rules::explain(
                             &fluxdown_engine::proxy_config::ProxyConfig::from_config_map(&map),
                             url,
                         )
@@ -1398,6 +1436,19 @@ impl DaemonService {
                 })
             }
             #[cfg(feature = "plugins")]
+            method::DAEMON_PLUGIN_UI_PACKAGE => {
+                let params = parse_params::<fluxdown_protocol::PluginUiPackageParams>(params)?;
+                let plugins = self.plugin_manager()?.list().await;
+                let package = fluxdown_engine::plugin::ui_package::load(
+                    &plugins,
+                    &params.identity,
+                    &params.view,
+                )
+                .await
+                .map_err(|error| invalid_argument("view", &error.to_string()))?;
+                to_value(plugin_host_rpc::ui_package_to_dto(package))
+            }
+            #[cfg(feature = "plugins")]
             method::DAEMON_PLUGIN_AUTH => {
                 let request = parse_params::<fluxdown_protocol::PluginAuthRequest>(params)?;
                 let result = self
@@ -1413,7 +1464,7 @@ impl DaemonService {
                         },
                     )
                     .await
-                    .map_err(|error| invalid_argument("auth", &error.to_string()))?;
+                    .map_err(|error| plugin_host_rpc::host_error("auth", &error))?;
                 to_value(fluxdown_protocol::PluginAuthResponse {
                     status: result.status,
                     session_id: result.session_id,
@@ -1512,7 +1563,7 @@ impl DaemonService {
                 let params = parse_params::<PluginSettingsParams>(params)?;
                 let entries = params.entries.into_iter().collect::<Vec<_>>();
                 if params.lenient {
-                    // 插件配置写入：逐键校验，合法键写入，被拒的键逐条返回。
+                    // 云同步应用插件配置：逐键校验，合法键写入，被拒的键逐条返回。
                     let rejected = self
                         .plugin_manager()?
                         .update_settings_lenient(&params.identity, &entries)
@@ -1762,6 +1813,7 @@ impl DaemonService {
             | method::DAEMON_PLUGIN_VIEW_EVENT
             | method::DAEMON_PLUGIN_VIEW_CLOSE
             | method::DAEMON_PLUGIN_VIEW_SNAPSHOT
+            | method::DAEMON_PLUGIN_VIEW_IMAGE
             | method::DAEMON_PLUGIN_VIEW_SET_LOCALE
             | method::DAEMON_PLUGIN_VIEW_KEEPALIVE
             | method::DAEMON_PLUGIN_COMMAND
@@ -1772,6 +1824,7 @@ impl DaemonService {
             | method::DAEMON_PLUGIN_VIEW_EVENT
             | method::DAEMON_PLUGIN_VIEW_CLOSE
             | method::DAEMON_PLUGIN_VIEW_SNAPSHOT
+            | method::DAEMON_PLUGIN_VIEW_IMAGE
             | method::DAEMON_PLUGIN_VIEW_SET_LOCALE
             | method::DAEMON_PLUGIN_VIEW_KEEPALIVE
             | method::DAEMON_PLUGIN_COMMAND
@@ -1784,6 +1837,7 @@ impl DaemonService {
             | method::DAEMON_PLUGIN_SNIFF_RULES
             | method::DAEMON_PLUGIN_PAGE_SCRIPTS
             | method::DAEMON_PLUGIN_PAGE_SCRIPT_SOURCE
+            | method::DAEMON_PLUGIN_UI_PACKAGE
             | method::DAEMON_PLUGIN_SET_ENABLED
             | method::DAEMON_PLUGIN_UPDATE_SETTINGS
             | method::DAEMON_PLUGIN_INSTALL
@@ -1950,6 +2004,13 @@ impl DaemonService {
                     Err(error) => Err(actor_error(error)),
                 }
             }
+            method::DAEMON_DHT_RADAR_LIST
+            | method::DAEMON_DHT_RADAR_STATS
+            | method::DAEMON_DHT_RADAR_CONFIG
+            | method::DAEMON_DHT_RADAR_CONFIG_SET
+            | method::DAEMON_DHT_RADAR_CLEAR
+            | method::DAEMON_DHT_RADAR_EXPORT
+            | method::DAEMON_DHT_RADAR_IMPORT => self.dht_radar_call(method_name, params).await,
             #[cfg(feature = "bt")]
             method::DAEMON_BT_GUARD_STATE
             | method::DAEMON_BT_GUARD_ENTRIES_LIST
@@ -1977,13 +2038,6 @@ impl DaemonService {
             | method::DAEMON_BT_GUARD_EVIDENCE_DRAIN => Err(unsupported_error(
                 "daemon was built without BitTorrent support",
             )),
-            method::DAEMON_DHT_RADAR_LIST
-            | method::DAEMON_DHT_RADAR_STATS
-            | method::DAEMON_DHT_RADAR_CONFIG
-            | method::DAEMON_DHT_RADAR_CONFIG_SET
-            | method::DAEMON_DHT_RADAR_CLEAR
-            | method::DAEMON_DHT_RADAR_EXPORT
-            | method::DAEMON_DHT_RADAR_IMPORT => self.dht_radar_call(method_name, params).await,
             method::DAEMON_BT_TRACKER_SUBSCRIPTION_REFRESH => {
                 match self
                     .actor
@@ -2222,18 +2276,9 @@ impl DaemonService {
         };
         match self
             .actor
-            .execute(ActorOperation::CreateTask {
-                request: Box::new(request),
-                torrent_file_bytes: bytes,
-                fresh_download: false,
-                hls_hint: false,
-                hint_file_size: 0,
-                name_hint: String::new(),
-                name_is_hint: false,
-                browser_source: None,
-                unattended: false,
-                category_route: None,
-            })
+            .execute(ActorOperation::CreateTask(Box::new(NewTask::new(
+                request, bytes,
+            ))))
             .await
         {
             Ok(ActorResult::Created(task_id) | ActorResult::ExistingTask(task_id)) => {
@@ -2274,8 +2319,8 @@ impl DaemonService {
         })
     }
 
-    async fn create_task(&self, params: Option<Value>) -> Result<Value, RpcErrorObject> {
-        let params = parse_params::<DaemonCreateTaskParams>(params)?;
+    /// 校验新建参数并读出上传的种子内容。
+    async fn new_task(&self, params: DaemonCreateTaskParams) -> Result<NewTask, RpcErrorObject> {
         self.demo_guard(&params.request.url)?;
         if params.torrent_blob_id.is_some()
             || params.request.torrent_b64.is_some()
@@ -2303,24 +2348,27 @@ impl DaemonService {
             }
             None => Vec::new(),
         };
-        let result = self
-            .actor
-            .execute(ActorOperation::CreateTask {
-                request: Box::new(params.request),
-                torrent_file_bytes: bytes,
-                hint_file_size: params.hint_file_size.filter(|size| *size > 0).unwrap_or(0),
-                hls_hint: params.hls_hint,
-                name_hint: params.name_hint.unwrap_or_default(),
-                name_is_hint: params.name_is_hint,
-                browser_source: params.browser_source,
-                unattended: params.unattended,
-                fresh_download: params.fresh_download,
-                category_route: params.category_route,
-            })
-            .await;
-        match result {
+        Ok(NewTask {
+            request: params.request,
+            torrent_file_bytes: bytes,
+            hint_file_size: params.hint_file_size.filter(|size| *size > 0).unwrap_or(0),
+            hls_hint: params.hls_hint,
+            name_hint: params.name_hint.unwrap_or_default(),
+            name_is_hint: params.name_is_hint,
+            browser_source: params.browser_source,
+            unattended: params.unattended,
+            fresh_download: params.fresh_download,
+            category_route: params.category_route,
+        })
+    }
+
+    async fn create_task(&self, params: Option<Value>) -> Result<Value, RpcErrorObject> {
+        let params = parse_params::<DaemonCreateTaskParams>(params)?;
+        let torrent_blob_id = params.torrent_blob_id.clone();
+        let task = Box::new(self.new_task(params).await?);
+        match self.actor.execute(ActorOperation::CreateTask(task)).await {
             Ok(ActorResult::Created(task_id)) => {
-                if let Some(blob_id) = params.torrent_blob_id
+                if let Some(blob_id) = torrent_blob_id
                     && let Err(error) = self.blobs.consume(&blob_id, BlobKind::Torrent).await
                 {
                     // The task has committed; blob cleanup cannot revoke its receipt.
@@ -2409,9 +2457,7 @@ impl DaemonService {
             }
         };
         if !torrent_output.is_empty() {
-            tokio::fs::write(torrent_output, &torrent_bytes)
-                .await
-                .map_err(|error| invalid_argument("torrentOutput", &error.to_string()))?;
+            write_torrent_output(std::path::Path::new(torrent_output), &torrent_bytes).await?;
         }
         if params.create_only {
             return to_value(fluxdown_protocol::SeedLocalResultDto {
@@ -2624,7 +2670,7 @@ impl DaemonService {
             ignore_tls_errors: request.ignore_tls_errors,
             start_paused: request.start_paused,
             browser_source: request.browser_source.and_then(|source| {
-                fluxdown_engine::task_edit::BrowserSource::from_urls(
+                fluxdown_engine::model::BrowserSource::from_urls(
                     source.page_url.as_deref(),
                     source.first_url.as_deref(),
                 )
@@ -2759,7 +2805,10 @@ impl DaemonService {
         if flag.swap(true, Ordering::SeqCst) {
             return Err(conflict_error("component install already in progress"));
         }
-        let _guard = ComponentInstallGuard(flag);
+        let _guard = ComponentInstallGuard::new(
+            flag,
+            crate::event_hub::DaemonEngineEventSink(self.events.clone()),
+        );
         let component_name = component_name(component);
         let progress_events = self.events.clone();
         let progress = move |downloaded: u64, total: u64| {
@@ -2862,12 +2911,28 @@ impl DaemonService {
 }
 
 #[cfg(feature = "components")]
-struct ComponentInstallGuard<'a>(&'a AtomicBool);
+struct ComponentInstallGuard<'a> {
+    flag: &'a AtomicBool,
+    sink: crate::event_hub::DaemonEngineEventSink,
+}
+
+/// 安装期间计为本机仍在工作：完成后关机会等它，手机据此保活。
+#[cfg(feature = "components")]
+impl<'a> ComponentInstallGuard<'a> {
+    fn new(flag: &'a AtomicBool, sink: crate::event_hub::DaemonEngineEventSink) -> Self {
+        use fluxdown_engine::events::{EngineEvent, EventSink as _};
+        sink.emit(EngineEvent::LocalWorkChanged { active: true });
+        Self { flag, sink }
+    }
+}
 
 #[cfg(feature = "components")]
 impl Drop for ComponentInstallGuard<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        use fluxdown_engine::events::{EngineEvent, EventSink as _};
+        self.sink
+            .emit(EngineEvent::LocalWorkChanged { active: false });
+        self.flag.store(false, Ordering::SeqCst);
     }
 }
 
@@ -3116,6 +3181,8 @@ struct RestartFileParams {
     id: String,
     #[serde(default)]
     recreate_if_present: bool,
+    /// 不能原地重启时，主机在同一次操作里按它新建；缺省时只删除，由调用方接着新建。
+    recreate: Option<Box<DaemonCreateTaskParams>>,
 }
 
 #[derive(Deserialize)]
@@ -3407,7 +3474,7 @@ fn actor_error(error: ActorCallError) -> RpcErrorObject {
         }
         ActorCallError::Operation(ActorError::BrowserRequestRequired) => {
             RpcErrorObject::application(
-                fluxdown_engine::downloader::POST_ONLY_RESUME_MESSAGE,
+                fluxdown_engine::error::POST_ONLY_RESUME_MESSAGE,
                 RpcErrorData::new(ApplicationErrorCode::Conflict, false)
                     .with_reason(fluxdown_protocol::ErrorReason::BrowserRequestRequired),
             )
@@ -3492,7 +3559,7 @@ fn plugin_package_error(
     let mut data = RpcErrorData::new(ApplicationErrorCode::InvalidArgument, false)
         .with_reason(fluxdown_protocol::ErrorReason::PluginPackageInvalid);
     data.field = field.map(str::to_owned);
-    data.plugin_detail = fluxdown_engine::plugin::PluginFailureDiagnostic::from_error(error)
+    data.plugin_detail = fluxdown_engine::model::PluginFailureDiagnostic::from_error(error)
         .map(fluxdown_engine_protocol::plugin_failure_detail_to_dto);
     RpcErrorObject::application("invalid plugin package", data)
 }
@@ -3601,10 +3668,6 @@ mod plugin_host_rpc;
 #[cfg(feature = "bt")]
 #[path = "bt_guard_rpc.rs"]
 mod bt_guard_rpc;
-
-/// DHT 种子雷达 RPC（`daemon.dht.radar.*`）。同样作为子模块编译。
-#[path = "dht_radar_rpc.rs"]
-mod dht_radar_rpc;
 
 #[cfg(test)]
 mod tests {
@@ -4152,16 +4215,13 @@ mod tests {
                 .expect("bounded actor request")
                 .expect("create command");
             let DaemonCommand::Execute {
-                operation:
-                    ActorOperation::CreateTask {
-                        torrent_file_bytes, ..
-                    },
+                operation: ActorOperation::CreateTask(task),
                 ack,
             } = command
             else {
                 panic!("expected a torrent create");
             };
-            assert_eq!(torrent_file_bytes.as_slice(), bytes);
+            assert_eq!(task.torrent_file_bytes.as_slice(), bytes);
             tokio::fs::remove_file(&blob_path)
                 .await
                 .expect("remove staged file");
@@ -4186,8 +4246,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restart_file_hands_the_replacement_to_the_actor() {
+        use crate::actor::{
+            ActorOperation, ActorResult, DaemonActorHandle, DaemonCommand, RestartFallback,
+        };
+        use fluxdown_protocol::method;
+
+        let dir = std::env::temp_dir().join(format!("fluxdown_restart_{}", uuid::Uuid::new_v4()));
+        let events = crate::event_hub::DaemonEventHub::new(Default::default(), 16);
+        let (actor, mut commands) = DaemonActorHandle::test_channel();
+        let service = DaemonService::new(
+            crate::service_hello("restart-test", Vec::new()),
+            events.clone(),
+            crate::selection::DaemonSelection::new(events),
+            std::sync::Arc::new(
+                crate::blob_store::BlobStore::open(dir.join("blobs"))
+                    .await
+                    .expect("open blobs"),
+            ),
+            actor,
+            fluxdown_engine::db::Db::connect("sqlite::memory:")
+                .await
+                .expect("open database"),
+            dir.clone(),
+            #[cfg(feature = "plugins")]
+            None,
+        );
+        let restart = service.call_inner(
+            "restart-test",
+            true,
+            method::DAEMON_TASK_RESTART_FILE,
+            Some(json!({
+                "taskId": "old",
+                "recreateIfPresent": true,
+                "recreate": {
+                    "request": {"url": "https://example.test/a.bin", "fileName": "a.bin"},
+                    "freshDownload": true,
+                    "nameIsHint": true,
+                },
+            })),
+        );
+        let commit = async {
+            let command = tokio::time::timeout(std::time::Duration::from_secs(3), commands.recv())
+                .await
+                .expect("bounded actor request")
+                .expect("restart command");
+            let DaemonCommand::Execute {
+                operation:
+                    ActorOperation::RestartMissingFile {
+                        task_id,
+                        fallback: RestartFallback::Replace(task),
+                    },
+                ack,
+            } = command
+            else {
+                panic!("expected a replacement");
+            };
+            assert_eq!(task_id, "old");
+            assert_eq!(task.request.url, "https://example.test/a.bin");
+            assert_eq!(task.request.file_name, "a.bin");
+            assert!(task.fresh_download && task.name_is_hint);
+            assert!(ack.send(Ok(ActorResult::Created("new".into()))).is_ok());
+        };
+        let (response, ()) = tokio::join!(restart, commit);
+        assert_eq!(
+            response.expect("replacement receipt"),
+            json!({"taskId": "new"})
+        );
+        tokio::fs::remove_dir_all(dir).await.expect("test cleanup");
+    }
+
+    #[tokio::test]
     async fn redownload_projection_preserves_name_intent_without_loading_credentials() {
-        use fluxdown_engine::{db::NewTaskRow, task_edit::BrowserSource};
+        use fluxdown_engine::db::NewTaskRow;
+        use fluxdown_engine::model::BrowserSource;
         use fluxdown_protocol::method;
 
         let dir =
@@ -4340,6 +4472,35 @@ mod tests {
         tokio::fs::remove_dir_all(&dir)
             .await
             .expect("remove proxy route dir");
+    }
+
+    /// 写出种子的路径来自客户端：不是种子的内容不写，不是种子的已有文件不覆盖。
+    #[cfg(feature = "bt")]
+    #[tokio::test]
+    async fn torrent_output_never_replaces_other_files() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("fluxdown_torrent_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)?;
+        let content = dir.join("data.bin");
+        std::fs::write(&content, b"content")?;
+        let torrent = fluxdown_engine::bt_local_seed::build_torrent(&content, &Default::default())
+            .await
+            .map_err(|error| error.to_string())?;
+        let write = async |name: &str, bytes: &[u8]| {
+            super::write_torrent_output(&dir.join(name), bytes)
+                .await
+                .is_ok()
+        };
+
+        assert!(!write("new.torrent", b"not a torrent").await);
+        assert!(!dir.join("new.torrent").exists());
+        assert!(!write("data.bin", &torrent).await);
+        assert_eq!(std::fs::read(&content)?, b"content");
+        for _ in 0..2 {
+            assert!(write("new.torrent", &torrent).await);
+        }
+        assert_eq!(std::fs::read(dir.join("new.torrent"))?, torrent);
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 
     #[tokio::test]
@@ -5221,3 +5382,6 @@ mod plugin_consent_audit_tests {
         assert!(second.get("nextBeforeId").is_none());
     }
 }
+
+#[path = "dht_radar_rpc.rs"]
+mod dht_radar_rpc;

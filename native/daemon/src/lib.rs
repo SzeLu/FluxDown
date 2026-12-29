@@ -3,6 +3,9 @@
 //! 本 crate 只承载本地下载、任务管理与下载功能装配；宿主能力与 UI 状态属于
 //! `fluxdown_agent` 或具体客户端。
 
+/// 进程内嵌入本服务的宿主建运行时用的线程栈大小。
+pub use fluxdown_engine::WORKER_STACK_SIZE;
+
 pub mod actor;
 pub mod blob_store;
 pub mod config;
@@ -40,6 +43,15 @@ pub fn service_hello(instance_id: impl Into<String>, capabilities: Vec<String>) 
         capabilities,
     )
 }
+
+/// Active in-process Android engine log directory, including runtime fallback.
+#[cfg(target_os = "android")]
+pub fn active_android_log_dir() -> Option<&'static std::path::Path> {
+    fluxdown_engine::logger::active_android_log_dir()
+}
+
+#[cfg(target_os = "android")]
+pub use fluxdown_engine::logger::write_embedded_event as write_android_engine_event;
 
 #[cfg(test)]
 mod tests {

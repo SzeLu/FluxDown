@@ -12,9 +12,7 @@ use gpui_component::{h_flex, scroll::ScrollableElement as _, v_flex};
 
 use crate::sections::{SectionContext, webhook};
 use crate::store::{SettingsErrorKind, SettingsStore};
-use crate::ui::{
-    CONTENT_PADDING_LEFT, CONTENT_PADDING_RIGHT, field_layout_of, meta_text, page_heading,
-};
+use crate::ui::{CONTENT_PADDING_LEFT, CONTENT_PADDING_RIGHT, meta_text, page_heading};
 
 /// 宿主 / 页面内的窗口动作回调。
 pub type WindowAction = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -70,19 +68,19 @@ impl Render for PushView {
             store: &self.store,
             translator: &translator,
             open_update_prompt: None,
+            navigate: None,
         };
         let sections = [
             webhook::endpoints_group(&ctx, None, cx),
             webhook::delivery_log_group(&ctx, cx),
         ];
-        let layout = field_layout_of(&sections, window, cx);
         let body =
             v_flex()
                 .w_full()
                 .gap(tokens.spacing.lg)
                 .children(sections.iter().enumerate().map(|(index, section)| {
                     section
-                        .render("webhooks", index, layout, window, cx)
+                        .render("webhooks", index, window, cx)
                         .into_any_element()
                 }));
         v_flex()

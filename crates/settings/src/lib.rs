@@ -30,7 +30,9 @@ pub use update_prompt::{
 pub use version_button::{
     VERSION_WIDGET_ID, VERSION_WIDGET_LABEL_KEY, VersionButton, VersionHost, VersionHostAction,
 };
-pub use view::{ActivityBarToggle, SettingsContentSlots, SettingsView};
+pub use view::{
+    ActivityBarToggle, CrumbSlot, SettingsContentSlots, SettingsView, SlotVisibility, VisibleSlot,
+};
 
 /// 打开分类编辑对话框（`id = None` 新建；未知 id 视为新建）。供 app 把下载侧栏的
 /// 「编辑分类」接到设置能力，而不让下载 crate 依赖设置 crate。

@@ -113,6 +113,8 @@ pub struct ExtensionsController {
     config_revision: u64,
     manual_paths: [String; 2],
     component_mirror: String,
+    /// 插件宿主（可能是远端主机）的 App 版本，市场按它判断 `minAppVersion`；未知为空串。
+    host_version: String,
     stale: bool,
 }
 
@@ -125,14 +127,21 @@ impl ExtensionsController {
             config_revision: 0,
             manual_paths: [String::new(), String::new()],
             component_mirror: String::new(),
+            host_version: String::new(),
             stale: true,
         }
+    }
+
+    pub fn host_version(&self) -> &str {
+        &self.host_version
     }
 
     pub fn replace_snapshot(&mut self, snapshot: &AgentSnapshot) {
         self.plugins.clone_from(&snapshot.daemon.plugins);
         self.components.clone_from(&snapshot.daemon.components);
         self.apply_config(&snapshot.daemon.config);
+        self.host_version
+            .clone_from(&snapshot.update.current_version);
         self.stale = !snapshot.daemon_connected;
     }
 
